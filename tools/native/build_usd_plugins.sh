@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# Buduje natywne pluginy USD z źródeł dxvk-remix (RemixCategories, RemixParticleSystem)
+# i instaluje je w pakiecie rtx-remix-hdremix używanym przez Toolkit.
+#
+# Pluginy w pakiecie NVIDIA są tylko dla Windows (.dll). Schematy są codeless,
+# więc wystarczy zarejestrować TfType natywną biblioteką .so.
+#
+# Użycie: tools/native/build_usd_plugins.sh
+
+set -euo pipefail
+
+_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+# shellcheck source=/dev/null
+source "$_SCRIPT_DIR/../env.sh"
+
+PLUGINS_SRC="$RTX_REMIX_RTX_DIR/dxvk-remix/src/usd-plugins"
+USD_SRC="$RTX_REMIX_DATA_DIR/src/OpenUSD-25.11"
+TBB_INC="$RTX_REMIX_DATA_DIR/src/oneTBB-2021.13.0/include"
+USD_LIBS="$(ls -d "$RTX_REMIX_BUILD_DIR"/linux-x86_64/release/extscache/omni.usd.libs-*/bin 2>/dev/null | head -1)"
+OUT_DIR="$RTX_REMIX_DATA_DIR/native/usd-plugins"
+HDREMIX_DIR="$PM_PACKAGES_ROOT/chk/rtx-remix-hdremix"
+
+if [[ ! -d "$USD_SRC/pxr/usd/usd" ]]; then
+    echo "Brak źródeł OpenUSD w $USD_SRC (potrzebne nagłówki USD)." >&2
+    exit 1
+fi
+if [[ ! -d "$USD_LIBS" ]]; then
+    echo "Brak bibliotek USD w $USD_LIBS (uruchom najpierw build)." >&2
+    exit 1
+fi
+
+build_plugin() {
+    local name="$1"
+    mkdir -p "$OUT_DIR/$name"
+    g++ -std=c++17 -fPIC -shared -O2 -w \
+        -I/tmp/usdinc -I"$USD_SRC" -I"$TBB_INC" -I"$PLUGINS_SRC/$name" \
+        "$PLUGINS_SRC/$name"/*.cpp -o "$OUT_DIR/$name/$name.so" \
+        -L"$USD_LIBS" \
+        -lusd_tf -lusd_usd -lusd_usdGeom -lusd_sdf -lusd_vt -lusd_gf -lusd_arch -lusd_plug
+    echo "Zbudowano $OUT_DIR/$name/$name.so"
+}
+
+install_plugin() {
+    local name="$1"
+    local target
+    target="$(ls -d "$HDREMIX_DIR"/*/usd/plugins/"$name" 2>/dev/null | head -1)"
+    if [[ -z "$target" ]]; then
+        echo "Nie znaleziono katalogu pluginu $name w pakiecie hdremix." >&2
+        return 1
+    fi
+    cp "$OUT_DIR/$name/$name.so" "$target/$name.so"
+    # USD ładuje bibliotekę wskazaną w LibraryPath; na Linuksie to .so.
+    local pluginfo="$target/plugInfo.json"
+    [[ -f "$pluginfo" ]] || pluginfo="$target/resources/plugInfo.json"
+    python3 - "$pluginfo" "$name" <<'PY'
+import json, pathlib, sys
+path, name = pathlib.Path(sys.argv[1]), sys.argv[2]
+data = json.loads(path.read_text(encoding="utf-8"))
+for plugin in data.get("Plugins", []):
+    plugin["LibraryPath"] = f"{name}.so"
+path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+print(f"Zaktualizowano {path} (LibraryPath={name}.so)")
+PY
+}
+
+build_plugin RemixCategories
+build_plugin RemixParticleSystem
+install_plugin RemixCategories || true
+install_plugin RemixParticleSystem || true

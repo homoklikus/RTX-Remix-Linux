@@ -106,10 +106,14 @@ Test integracji z Toolkit (`/tmp/comfy_probe.py` w aplikacji):
 
 ## 4. Brakujące komponenty Windows
 
-* **RemixCategories** — schemat codeless USD (plugInfo + generatedSchema.usda)
-  z minimalną biblioteką rejestrującą `TfType`. Analogicznie do
-  `RemixParticleSystem` da się zbudować natywnie; nie zaimplementowano w tym
-  etapie (priorytet: renderer RTX i ComfyUI).
+* **RemixCategories** — schemat codeless USD. Zbudowano natywną bibliotekę
+  `RemixCategories.so` z `sources/dxvk-remix/src/usd-plugins/RemixCategories`
+  (`tools/native/build_usd_plugins.sh`), zainstalowano w pakiecie
+  `rtx-remix-hdremix` (LibraryPath = `.so`) i zarejestrowano w
+  `lightspeed.trex.schemas`. Weryfikacja: `Tf.Type.FindByName(
+  "RemixCategoriesRemixInstanceCategoryAPI")` zwraca typ, plugin widoczny w
+  `Plug.Registry` (testy schematów: 23/23). Analogicznie zbudowano i
+  zweryfikowano `RemixParticleSystem.so`.
 * **USDG** (`.usdg`, resolver i file format) — realny kod C++ zależny od
   `rtx_asset_package` i API USD; wymaga portu, nie da się zastąpić atrapą.
   Pozostaje zablokowany do etapu portowania runtime.
@@ -169,6 +173,7 @@ tools/run-toolkit.sh --/app/renderer/backend=storm
 | Wybór renderera w GUI | menu + okno, zapis wyboru, restart, powody niedostępności |
 | ComfyUI — połączenie, workflow, błędy | działa |
 | ComfyUI — generowanie tekstur | nieprzetestowane (brak modeli; integracja gotowa) |
+| RemixCategories (natywny plugin USD) | **działa** (TfType zarejestrowany) |
 | USDG | zablokowane (brak natywnego odpowiednika) |
 | RemixCategories | do zbudowania natywnie (analogicznie do ParticleSystem) |
 | Lokalizacja PL/EN | 100 % katalogu, nowe teksty przetłumaczone |
