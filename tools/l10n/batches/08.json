@@ -1,0 +1,15 @@
+{
+  "Rendering backend": "Mechanizm renderowania",
+  "Choose the 3D viewport renderer. The change takes effect after restarting the application. When a backend is unavailable, the application falls back to Pixar Storm.": "Wybierz mechanizm renderowania widoku 3D. Zmiana zostanie zastosowana po ponownym uruchomieniu aplikacji. Przy niedostępnym mechanizmie aplikacja automatycznie użyje Pixar Storm.",
+  "Available": "Dostępny",
+  "Apply and restart": "Zastosuj i uruchom ponownie",
+  "Rendering backend change": "Zmiana mechanizmu renderowania",
+  "The 3D viewport will render with: {renderer}. Restart the application to apply.": "Widok 3D będzie renderowany przez: {renderer}. Uruchom aplikację ponownie, aby zmiana zadziałała.",
+  "Later": "Później",
+  "Quit application": "Zamknij aplikację",
+  "HdRemix (RTX Remix)": "HdRemix (RTX Remix)",
+  "Omniverse RTX": "Omniverse RTX",
+  "Pixar Storm": "Pixar Storm",
+  "Requires the HdRemix library, which is available only on Windows.": "Wymaga biblioteki HdRemix, dostępnej tylko w systemie Windows.",
+  "Requires the omni.hydra.rtx extension, which is not installed.": "Wymaga rozszerzenia omni.hydra.rtx, które nie jest zainstalowane."
+}
