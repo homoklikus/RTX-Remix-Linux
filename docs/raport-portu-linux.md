@@ -388,6 +388,10 @@ Sprawdzenie: `tools/patches/apply_packman_patches.py --check --strict`.
 | Lokalizacja interfejsu (EN/PL) | działa: 100 % katalogu (1575/1575), patrz `docs/lokalizacja.md` |
 | Polskie znaki diakrytyczne | działają (dołączone czcionki + mapowanie glifów) |
 | REST API / MCP w trybie PL | działa (`/status`, 35 narzędzi MCP) |
+| Renderer Omniverse RTX | **działa** (path tracing, PBR, cienie) — patrz `docs/etap-ii.md` |
+| Wybór renderera w GUI | menu „Mechanizm renderowania”, zapis wyboru, restart |
+| ComfyUI | połączenie i workflow działają; generowanie wymaga modeli |
+| Natywny RemixCategories | **działa** (`RemixCategories.so`, TfType zarejestrowany) |
 
 ## 15. Odtworzenie środowiska
 
