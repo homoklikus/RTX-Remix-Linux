@@ -1,0 +1,9 @@
+# Duże dane projektu (pakiety, build, instalacja Windows, cache) — odtwarzane skryptami.
+.data/
+logs/
+installer/
+wine/
+work/
+sources/
+__pycache__/
+*.pyc
