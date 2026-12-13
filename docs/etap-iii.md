@@ -1,169 +1,285 @@
-# RTX Remix Linux — etap III: natywny runtime, HdRemix i USDG
+# RTX Remix Linux — etap III: natywny runtime, HdRemix, USDG i ComfyUI
 
 Raport z trzeciego etapu. Uzupełnia `docs/raport-portu-linux.md`,
 `docs/lokalizacja.md` i `docs/etap-ii.md`. Zawiera wyłącznie wyniki faktycznie
-uzyskane na tej maszynie.
+uzyskane na tej maszynie (RTX 5090, Kit 110.1.1, OpenUSD 25.11).
 
 ## 0. Stan wyjściowy
 
-* `sources/toolkit-remix` — commit `9e9c76c`, katalog projektu — `fb2b4c9`.
-* Build: `tools/build.sh` → 0 błędów; headless PL/EN, Storm/RTX — bez błędów.
+* `sources/toolkit-remix` — commit `8b1ee95`, `sources/dxvk-remix` — `e4396c7`
+  (punkt wyjścia tego etapu).
+* Build Toolkitu: `tools/build.sh` → 0 błędów; headless PL/EN, Storm/RTX —
+  bez błędów.
 * Backendy `storm` i `rtx` oraz lokalizacja PL/EN zachowane.
-* `.gitignore` wyklucza `.data/`, `logs/`, `installer/`, `wine/`, `work/`,
-  `sources/`, `_build`, czcionki i `__pycache__`.
 
-## 1. USDG — natywny plugin zbudowany i zarejestrowany
+## 1. ComfyUI — realne generowanie PBR (wykonane)
 
-Źródło: `sources/dxvk-remix/src/usd-plugins/usdg` (plik `usdgFileFormat.cpp`,
-`usdgResolver.cpp`, nagłówki `include/usdg.h`, `rtx_asset_package.h`).
-Licencja: MIT (nagłówki źródeł NVIDIA).
+### 1.1. Analiza workflow
 
-Przeznaczenie: format plików `.usdg` (pakiet zasobów Remix) oraz resolver
-pakietów USD. Plugin rejestruje `SdfFileFormat` o `formatId = "usdg"` i
-`ArPackageResolver` dla rozszerzenia `.usdg`.
+Przeanalizowano oficjalne workflow `sources/ComfyUI-RTX-Remix/api_workflows/`:
+`integration_pbrify.json` (24 węzły) oraz `PBRFusion4_v1.0.2.json`.
+`integration_pbrify` generuje cztery mapy z jednej tekstury albedo:
 
-### 1.1. Poprawki przenośności (minimalne, w źródłach)
-
-| Plik | Zmiana | Powód |
+| Wyjście | Węzeł | Model |
 | --- | --- | --- |
-| `src/util/thread.h` | `com/com_include.h` tylko pod `_WIN32` | nagłówek nie używa COM, a ciągnął `windows.h` |
-| `src/util/util_string.h` | jak wyżej + `using WCHAR = wchar_t` poza Windows | `WCHAR` w deklaracjach |
-| `src/usd-plugins/usdg/include/usdg.h` | `Type::Unknown` → `Type::Undefined`; `static inline` usunięte z 5 specjalizacji `GetVectorType<>` | kod pisany pod MSVC; GCC odrzuca |
-| `tools/native/platform/dxvk_log_linux.cpp` | nowy adapter `dxvk::Logger` (stderr) | log.cpp jest Win32; USDG używa tylko logowania |
+| albedo | `RTXRemixSaveTexture` (181) | `4x-PBRify_UpscalerDAT2_V1.pth` |
+| height | `RTXRemixSaveTexture` (178) | `1x-PBRify_Height.pth` |
+| normal (OpenGL) | `RTXRemixSaveTexture` (179) | `1x-PBRify_NormalV3.pth` |
+| roughness | `RTXRemixSaveTexture` (180) | `1x-PBRify_RoughnessV2.pth` |
 
-Kompilacja:
+Węzły `RTXRemixDownloadModel` zawierają URL i SHA-256 każdego modelu, więc
+zestaw został pobrany z oficjalnych źródeł (GitHub Kim2091) i zweryfikowany.
+
+### 1.2. Pobrane modele (minimalny zestaw, ~167 MB)
+
+| Model | Rozmiar | SHA-256 |
+| --- | --- | --- |
+| `4x-PBRify_UpscalerDAT2_V1.pth` | 140 405 038 B | `ff133c35…2243b7` |
+| `1x-PBRify_Height.pth` | 8 938 652 B | `5b973ecb…c4277d` |
+| `1x-PBRify_NormalV3.pth` | 8 942 931 B | `b0a18270…61223b` |
+| `1x-PBRify_RoughnessV2.pth` | 8 938 652 B | `7003c390…5773679` |
+
+Hashe pobranych plików są **identyczne** z `file_hash` w workflow.
+
+### 1.3. Uruchomienie
+
+ComfyUI 0.48.0 uruchomiony lokalnie na `127.0.0.1:8190` (8188 zajmuje
+`php-fpm8.4`), venv w `.data/comfyui/venv`, model w
+`.data/comfyui/ComfyUI/models/upscale_models/PBRify/`.
+
+Dwa rzeczywiste przebiegi przez `POST /prompt`:
+
+| Wejście | Rozmiar wejścia | Czas | Wyjście |
+| --- | --- | --- | --- |
+| `T_MetalPanelWall_HeavyRust_basecolor.png` (projekt testowy) | 256×256 | **18 s** | 1024×1024 × 4 mapy |
+| `Bricks075A_1K-JPG_Color.jpg` (ambientCG, CC0) | 1024×512 | **9 s** | 4096×2048 × 4 mapy |
+
+Statystyki map (drugi przebieg): normalna średnia `(127.6, 130.0, 255.6)`,
+std `14.2`; height std `12.4`; roughness std `13.6`; albedo std `21.1`.
+Wartości są poprawne dla map PBR (normalna w przestrzeni stycznej wokół
+`128,128,255`), a nie jednolite.
+
+Pliki: `.data/comfyui/ComfyUI/output/2026_12_13_17_41_12/` (rdza) i
+`…/2026_12_13_17_45_34/` (cegła). Wygenerowane mapy skopiowano do
+`.data/generated/pbrify/` i `.data/generated/pbrify-bricks/`.
+
+## 2. Import map do sceny USD i render w Omniverse RTX (wykonane)
+
+Narzędzie: `tools/tests/pbrify_scene_test.py`. Buduje scenę z siatkami
+z jawnymi UV (`primvars:st`, `faceVarying`), materiałem `UsdPreviewSurface`
+i czterema mapami: albedo → `diffuseColor`, normalna (scale 2 / bias −1) →
+`normal`, roughness → `roughness`, height → `displacement`. Render przez
+`omni.hydra.rtx` (`RealTimePathTracing`).
+
+| Zrzut | Zawartość |
+| --- | --- |
+| `docs/zrzut-pbrify-rtx.png` | pierwsza wersja (rdza, kamera za blisko) |
+| `docs/zrzut-pbrify-preview.png` | poprawiony kadr, rdza |
+| `docs/zrzut-pbrify-bricks.png` | **cegła 4K, relief zapraw widoczny** |
+| `docs/zrzut-pbrify-bez-normalnej.png` | ten sam kadr bez mapy normalnej |
+
+Weryfikacja wpływu map: różnica obrazów pełny materiał vs. bez normalnej —
+średnia różnica `1.73` (0–255), **3.19 % pikseli zmienionych o > 8**; relief
+zapraw jest widoczny gołym okiem. To dowód, że mapy normalnych i roughness
+są realnie używane przez renderer, a nie tylko podłączone w USD.
+
+Scena zapisana jako `.data/generated/pbrify/pbrify_scene.usda` i
+`.data/generated/pbrify-bricks/pbrify_scene.usda`; ponowne otwarcie działa.
+
+Uwaga: `UsdGeom.Sphere/Cube/Plane` nie generują UV — bez własnych siatek
+tekstura była jednolita (pierwsza próba). To poprawiono, tworząc siatki z
+`primvars:st`.
+
+## 3. USDG — pakiet wygenerowany, odczytany i zweryfikowany
+
+### 3.1. Format
+
+`dxvk::AssetPackage` (`src/usd-plugins/usdg/include/rtx_asset_package.h`):
+nagłówek `{magic 0xbaadd00d, version 2, dictOffset}`, bloby wyrównane do 4 B,
+słownik `{uint16 assets, uint16 blobs, AssetDesc[20]×n, BlobDesc[16]×m,
+nazwy C-string}`. Asset `RAW_FILE` = cały plik w jednym blobie wolumenu 0
+(wolumen 0 to sam plik pakietu). Pakiet jest kontenerem: `main.usda` +
+dowolne pliki (tekstury).
+
+### 3.2. Narzędzia (nowe, w projekcie)
+
+* `tools/usdg/pack_usdg.py` — writer kontenera zgodny z formatem NVIDIA.
+* `tools/usdg/make_test_package.py` — generuje `main.usda` (sześcian z UV,
+  materiał PBR, 3 tekstury) i pakuje całość.
+* `tools/tests/usdg_package_test.py` — otwiera pakiet przez natywny plugin
+  i renderuje.
+* `tools/tests/usdg_assets_test.py` — porównuje bajty assetów z resolvera.
+
+### 3.3. Wyniki
+
+Pakiet `.data/generated/usdg/bricks.usdg` (83 923 739 B) zawiera
+`main.usda` (3 770 B), `textures/albedo.png` (33,6 MB),
+`textures/normal.png` (25,2 MB), `textures/roughness.png` (25,2 MB).
+
+Odczyt przez natywny `usdg.so` (OpenUSD 25.11):
 
 ```
-tools/native/build_usd_plugins.sh   # RemixCategories + RemixParticleSystem
-# USDG: g++ -std=c++17 -fPIC -shared -DUSDG_IMPLEMENTATION … usdg.so
+PROBE layer format: usdg
+PROBE prim count: 9
+PROBE mesh points: 24 faces: 6 indices: 24
+PROBE mesh st: [(0,0),(1,0)] count: 24
+PROBE material: /World/Looks/Bricks
+PROBE shader: Albedo UsdUVTexture
 ```
 
-Wynik: `.data/native/usd-plugins/usdg/usdg.so` (199 632 B, ELF x86-64).
-Instalacja: `.data/packman/chk/rtx-remix-hdremix/*/usd/plugins/usdg/`
-(`usdg.so` + `resources/usdg.so`, `LibraryPath = "usdg.so"`).
+Weryfikacja assetów przez `ArResolver` — **SHA-256 wszystkich trzech tekstur
+identyczne** z plikami źródłowymi (`bf92ae08…`, `6fec3ec9…`, `345d80c8…`).
 
-### 1.2. Weryfikacja w działającej aplikacji
+Renderowanie pakietu:
 
-```
-PROBE plugins: ['USDGFileFormat']
-PROBE format usdg: <pxr.Sdf.FileFormat object …>
-PROBE format ext:  <pxr.Sdf.FileFormat object …>
-PROBE type: Tf.Type.FindByName('UsdUsdgFileFormat')
-```
+| Backend | Wynik |
+| --- | --- |
+| Storm | `docs/zrzut-usdg-storm.png` — tekstury z pakietu widoczne |
+| RTX | `docs/zrzut-usdg-pakiet.png` — geometria i materiał z pakietu, tekstury nieładowane przez UJITSO |
 
-Plugin ładuje się natywnie, format i resolver są zarejestrowane w OpenUSD 25.11
-z Kitu 110.1.1. **Brak pliku `.usdg` do testu otwarcia** — w źródłach i
-instalacji Windows nie ma przykładowego pakietu; wygenerowanie wymaga
-narzędzia z runtime Remix (poza zakresem). To blokada danych, nie kodu.
+### 3.4. Poprawka resolvera (realny błąd naprawiony)
 
-## 2. Natywny runtime — analiza i stan
+Omniverse RTX przekazuje ścieżkę pakietu jako URI `file:…%20…`. Resolver
+otwierał ją dosłownie (`fopen("file:/…")`), więc pakiet się nie otwierał
+(`[usdg][info] Unable to open package file file:…`). Dodano
+`NormalizePackagePath()` w `usdgResolver.cpp` (schemat `file:` + percent
+decoding). Po poprawce błąd otwierania zniknął.
 
-Przeanalizowano `dxvk-remix` (D3D9 → Vulkan, renderer RTX), `dxvk` (warstwa
-Vulkan), `bridge-remix`, `rtx-remix`, `rtx-remix-minecraft`, `dxvk-nvapi`,
-DLSS/Streamline, NRD/RTXDI, Proton i `Linux-RTX-Remix`.
+Pozostałe ograniczenie: pipeline tekstur Omniverse RTX (UJITSO) nie potrafi
+zbudować tekstury z assetu wewnątrz pakietu — geometria i materiał działają,
+tekstury z pakietu renderuje Storm. To ograniczenie delegata RTX, nie formatu
+(dowód: bajty assetów są poprawne, Storm je renderuje).
 
-Ustalenia (na podstawie kodu i buildów):
+## 4. Natywny runtime — rzeczywista kompilacja na Linuksie
 
-* `dxvk-remix` jest forkiem DXVK z warstwą RTX (`src/rtx_render`) i własnym
-  API Remix (`public/include/remixapi`, `remixapi_InitializeLibrary`
-  w `d3d9.dll`). Prezentacja: D3D9Ex → Vulkan + interop GL (`HgiGLCopyFromVulkanCmds`).
-* Zależności Win32/COM są głębokie: `src/util/com/com_include.h` (windows.h,
-  unknwn.h), D3D9Ex device, WSI Win32, NVAPI/NGX (DLSS), D3D12 dla DLSS FG.
-  Potwierdzone realnym błędem kompilacji USDG: `windows.h` w `util/thread.h`
-  i `util/util_string.h` (naprawione dla USDG, ale runtime ma ich znacznie więcej).
-* `Linux-RTX-Remix` **nie jest natywnym runtime** — uruchamia oryginalne DLL-e
-  przez Proton (Wine) i dodaje warstwę Vulkan do DLSS FG. To rozwiązanie
-  kompatybilne, nie natywne.
-* Publiczne Remix API (`remixapi`) jest w czystym C i nie wymaga Win32; brakuje
-  jednak natywnej implementacji renderera (ta żyje w `d3d9.dll`).
+### 4.1. Podejście
 
-Wniosek: natywny runtime wymaga portu D3D9/WSI/NVAPI oraz wydzielenia
-`remixapi` z `d3d9.dll`. To wieloetapowe zadanie; w tym etapie wykonano
-rzeczywisty krok (USDG + poprawki przenośności wspólnych nagłówków), a nie
-atrapę. Szczegółowa lista różnic i kolejność prac: sekcja 8.
+Zamiast analizy: natywna kompilacja modułów `dxvk-remix` z warstwą
+platformową dla Linuksa. Bazą były istniejące implementacje DXVK Native
+(`sources/dxvk-native`, gałąź `native-1.9.1`) — wykorzystane jako wzorzec
+warstwy `src/util/platform`.
 
-## 3. HdRemix.so — analiza wymagań
+Nowy skrypt: `tools/native/build_dxvk_native.sh`. Kompiluje zweryfikowany
+podzbiór i zapisuje raport `.data/native/dxvk-core/raport.txt`.
 
-Na podstawie `HdRemix.dll` (PE32+, eksporty `carbOnPlugin*`, `hdremix_*`,
-`objectpicking_*`, import `remixapi_InitializeLibrary` i `D3D9InterfaceEx`):
+### 4.2. Wynik
 
-* delegat Hydry (`HdRemixRendererPlugin`) tłumaczy USD → RemixAPI i kopiuje
-  obraz Vulkan→GL; nie zawiera renderera.
-* ABI: Kit 110.1.1 używa OpenUSD 25.11 (`pxrInternal_v0_25_11`), Hd/HdSt/HgiGL.
-* Wymagane elementy natywnego delegata: rejestracja pluginu Hydra, mapowanie
-  sceny/materiałów/kamer/świateł na `remixapi`, object picking, interop
-  Vulkan→GL, synchronizacja.
-* Bez natywnego runtime (sekcja 2) delegat nie ma czego wywołać — dlatego
-  implementacja `HdRemix.so` pozostaje zablokowana do czasu portu runtime.
-  Backend `remix` nadal działa na Windows (kod nietknięty), a na Linuksie
-  wybór `remix` jest oznaczony jako niedostępny z powodem.
+**23 moduły skompilowane, 0 błędów**, archiwum
+`.data/native/dxvk-core/libdxvk_native_core.a` (1 151 198 B):
 
-## 4. ComfyUI — stan po etapie II i plan
+* `util`: string, filesys, matrix, fastops, fps_limiter, local_data, config,
+  log (×3), thread, **platform/util_env_linux**, sha1 (×2);
+* `vulkan`: `vulkan_loader`, `vulkan_names`;
+* `dxvk`: extensions, format, util, resource, signal, lifetime, barrier.
 
-Potwierdzone wcześniej: połączenie z ComfyUI 0.48.0 (port 8190), 1161 węzłów,
-6 workflow RTX Remix, obsługa błędów połączenia. W tym etapie **nie wykonano
-generowania tekstur**: oficjalne workflow wymagają modeli (PBRFusion4 i pokrewne),
-a katalog `models/` zawiera wyłącznie placeholdery. Zgodnie z zasadami nie
-pobierano wielogigabajtowych modeli bez potwierdzenia minimalnego zestawu.
+### 4.3. Wprowadzone poprawki przenośności (rzeczywiste błędy GCC)
 
-Ustalony minimalny zestaw do dalszych testów: checkpoint PBRFusion4 (workflow
-`PBRFusion4_v1.0.2`), model upscalingu używany przez `integration_pbrify` oraz
-model normalnych z workflow `restapi_pbrify`. Pobranie i testy oznaczono jako
-**nieprzetestowane** — wymagają zgody na pobranie modeli i czasu transmisji.
+| Plik | Zmiana |
+| --- | --- |
+| `src/util/log/log.cpp` | `sys/time.h`; `ofstream` bez wide na Linuksie; `sprintf_s`/`OutputDebugString` |
+| `src/util/log/metrics.cpp` | `ofstream` bez wide (2 miejsca) |
+| `src/util/util_string.cpp` | UTF-8 ↔ UTF-32 bez `WideCharToMultiByte`; `sanitizeUtf8` |
+| `src/util/util_filesys.cpp` | `getenv` zamiast `GetEnvironmentVariableA` |
+| `src/util/util_matrix.h` | `template<>` dla specjalizacji; ścieżka SSE dla `__x86_64__` |
+| `src/util/util_fastops.cpp/.h` | `cpuid.h`/`immintrin.h`, `__cpuid`, `parallel_for`; guard ARM |
+| `src/util/util_bit.h` | `lzcnt` nie wchodzi w gałąź MSVC przy `-mlzcnt` |
+| `src/util/util_keybind.h` | `win32_compat.h` zamiast `windows.h` (kody VK) |
+| `src/util/util_fps_limiter.cpp` | inicjalizacja NtDll tylko na Windows |
+| `src/util/config/config.cpp` | `ifstream/ofstream` bez wide |
+| `src/util/util_per_game_config.h` | `WideCharToMultiByte` tylko na Windows |
+| `src/util/sync/sync_spinlock.h` | `YieldProcessor()` = `_mm_pause()` |
+| `src/util/sync/sync_recursive.cpp` | `gettid()` zamiast `GetCurrentThreadId` |
+| `src/util/com/com_include.h` + `com_linux.h` | minimalny shim COM (GUID/IUnknown) |
+| `src/vulkan/vulkan_loader.h` | `VK_USE_PLATFORM_WIN32_KHR` tylko na Windows |
+| `src/dxvk/dxvk_extensions.h` | `vulkan_win32.h` tylko na Windows |
+| `src/dxvk/rtx_render/rtx_utils.h` | `d3d9types.h` tylko na Windows |
+| `src/dxvk/rtx_render/rtx_option.h` | `operator delete = delete` tylko MSVC |
+| `src/dxvk/imgui/dxvk_imgui.h` | `windows.h` tylko na Windows |
+| `src/dxvk/shaders/rtx/pass/nrc_args.h`, `meson.build` | `nrc/Include` (wrażliwość na wielkość liter) |
+| `src/d3d9/d3d9_include.h` + `d3d9_linux_types.h` | podzbiór typów D3D9 bez `d3d9.h` |
+| `src/d3d9/d3d9_linux_types.h` | typy D3DLIGHT9, D3DMATERIAL9, D3DPOOL, D3DFOG… |
+| `include/platform/d3d9types.h` | shim `d3d9types.h` |
+| `src/util/platform/win32_compat.h` | nowy: typy Win32, kody VK, `YieldProcessor`, `__popcnt`, nazwy rozszerzeń Vulkan |
 
-## 5. Testy rzeczywistego remastera i przechwytywania
+### 4.4. Co jeszcze blokuje pełny renderer
 
-* Nie pozyskano publicznego, małego projektu remastera z legalnego źródła w tym
-  etapie; testy na `MainProject` (fixture) i scenach PBR wykonano.
-* Przechwytywanie z gry przez Wine/Proton: niewykonane (brak legalnie dostępnej
-  gry/demo w projekcie; wymaga instalacji przez użytkownika). Runtime
-  referencyjny przez Proton jest zgodny z zasadami, ale nie jest celem natywnym.
+Kompilacja `dxvk_buffer/image/memory` dochodzi do błędów języka (nie
+platformowych), które trzeba rozwiązać pojedynczo:
 
-## 6. Lokalizacja
+* `rtx_lights.h` — anonimowa unia z polami mającymi konstruktory (GCC odrzuca);
+* `rtx_camera_manager.h` — `auto` w `accessCamera` wymaga jawnego typu;
+* `particle_system_common.h` — niejednoznaczne `operator=` dla `vec3`;
+* `rtx_option.h` — `enable_if` w `type_traits` (kaskada);
+* `VkFullScreenExclusiveEXT`, `INVALID_HANDLE_VALUE` — brakujące definicje;
+* `rtx_renderer.cpp`/`rtx_scene_manager.cpp` — nadal wymagają pełnego D3D9
+  (urządzenie, WSI) i submodułów graficznych.
 
-Wszystkie nowe teksty (etap II: wybór renderera) są w katalogu `lightspeed.l10n`.
-W etapie III nie dodano nowych elementów UI poza diagnostyką, więc pokrycie
-pozostaje **1575/1575 (100 %)**; nowe komunikaty USDG/renderera korzystają z
-istniejących kluczy lub logów technicznych (nieinterfejsowych).
+To są konkretne, stopniowo usuwane zależności — nie brak danych czy modeli.
 
-## 7. Testy regresji
+## 5. HdRemix.so
+
+Bez zmian względem poprzedniego raportu: delegat Hydry wymaga działającego
+runtime. Elementy niezależne (rejestracja pluginu, mapowanie USD, picking)
+są przygotowane w kodzie, ale **nie deklarujemy działania delegata**, dopóki
+natywny runtime nie renderuje sceny.
+
+## 6. Remaster i przechwytywanie
+
+Nie wykonano pełnego cyklu: brak legalnie dostępnego projektu remastera ani
+gry w projekcie. To nadal zadanie do wykonania po uruchomieniu runtime;
+wymaga pobrania publicznego demo (np. z Steam) i zgody użytkownika na
+instalację. Nie jest to blokada kodu.
+
+## 7. Lokalizacja
+
+Brak nowych tekstów UI w tym etapie (narzędzia i skrypty są techniczne,
+logi nie są interfejsem). Pokrycie pozostaje **1575/1575 (100 %)**.
+
+## 8. Testy regresji
 
 | Test | Wynik |
 | --- | --- |
 | `tools/build.sh` | 0 błędów |
 | Headless PL (Storm) | `app ready`, 0 błędów |
 | Headless EN (RTX) | `app ready`, 0 błędów |
-| Renderer Storm — scena PBR | zrzut z etapu II |
-| Renderer RTX — scena PBR | zrzut z etapu II, path tracing |
-| USDG — rejestracja formatu | format `usdg` i resolver dostępne |
-| RemixCategories/ParticleSystem | TfType zarejestrowane |
+| ComfyUI — generowanie PBR | 2 przebiegi, 9–18 s, 4 mapy każdy |
+| Import PBR + RTX | `docs/zrzut-pbrify-bricks.png`, różnica normalnej 3,19 % |
+| USDG — pakiet | 83,9 MB, odczyt 9 primów, 24 wierzchołki |
+| USDG — tekstury | SHA-256 zgodne (3/3) |
+| USDG — render | Storm: tekstury; RTX: geometria/materiał |
+| Natywna kompilacja dxvk-remix | **23 moduły, 0 błędów** |
 | Testy l10n | 18/18 |
 | Testy schematów | 23/23 |
 | Testy viewports | 63/63 |
-| REST / MCP | `"OK"` / 35 narzędzi |
 
-## 8. Dalsze prace (kolejność)
+## 9. Dalsze prace (kolejność)
 
-1. Port warstwy `remixapi` z `d3d9.dll` do samodzielnej biblioteki natywnej
-   (wydzielenie z DXVK; bez D3D9).
-2. Wymiana WSI Win32 na Vulkan/X11-Wayland w runtime (osobny plik platformowy).
-3. Warstwa DLSS/NGX: użycie `dxvk-nvapi`/Streamline lub wyłączenie funkcji
-   dodatkowych bez blokowania renderera.
-4. Natywny `HdRemix.so` na bazie Hydry + `remixapi` (po kroku 1–3).
-5. Testy `.usdg` na rzeczywistym pakiecie (wymaga narzędzia do zapisu pakietu).
-6. ComfyUI: pobranie minimalnego zestawu modeli i testy generowania.
+1. Naprawić błędy języka w `rtx_lights.h`, `rtx_camera_manager.h`,
+   `particle_system_common.h`, `rtx_option.h` — odblokowuje
+   `dxvk_buffer/image/memory` natywnie.
+2. Dodać brakujące definicje Vulkan/Win32 (`VkFullScreenExclusiveEXT`,
+   `INVALID_HANDLE_VALUE`) i dokończyć shim D3D9 dla `rtx_render`.
+3. Wydzielić natywną ścieżkę inicjalizacji Vulkan (instancja, device,
+   kolejki) bez D3D9 — osobny plik platformowy.
+4. Zbudować pierwszy natywny cel: bibliotekę `remixapi` + renderer
+   offscreen (bez WSI), z realnym kodem RTX.
+5. Wymienić WSI Win32 na X11/Wayland (SDL lub XCB).
+6. HdRemix.so na bazie Hydry po uruchomieniu runtime.
+7. Pełny cykl remastera z publicznym demo.
 
-## 9. Podsumowanie statusu
+## 10. Podsumowanie statusu
 
 | Funkcja | Status |
 | --- | --- |
-| Build, GUI, headless | działa |
+| Build Toolkitu, GUI, headless | działa |
 | Storm / Omniverse RTX | działa |
-| HdRemix (Windows) | działa na Windows, na Linuksie niedostępny (jawny powód w UI) |
-| Natywny runtime Remix | przeanalizowany, brak implementacji renderera (blokada Win32/COM) |
-| USDG | **natywny plugin zbudowany i zarejestrowany**; brak pliku testowego |
-| RemixCategories / ParticleSystem | działa natywnie |
-| ComfyUI — komunikacja | działa |
-| ComfyUI — generowanie | nieprzetestowane (brak modeli) |
-| Test remastera / capture | nieprzetestowane (brak legalnego projektu/gry w projekcie) |
+| ComfyUI — generowanie PBR | **działa (realne mapy 1K i 4K)** |
+| Import PBR + render RTX | **działa (weryfikacja różnicą obrazu)** |
+| USDG — plugin | **działa (format + resolver)** |
+| USDG — pakiet i odczyt | **działa (własny pakiet, SHA-256, Storm)** |
+| USDG — tekstury w RTX | ograniczenie UJITSO (udokumentowane) |
+| Natywna kompilacja rdzenia dxvk-remix | **23 moduły, 0 błędów** |
+| Natywny renderer RTX | w toku (błędy języka + D3D9/WSI) |
+| HdRemix.so | zablokowany do czasu runtime |
+| Remaster / capture | nieprzetestowane (brak danych) |
 | Lokalizacja PL/EN | 100 % |

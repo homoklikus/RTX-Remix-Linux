@@ -392,8 +392,9 @@ Sprawdzenie: `tools/patches/apply_packman_patches.py --check --strict`.
 | Wybór renderera w GUI | menu „Mechanizm renderowania”, zapis wyboru, restart |
 | ComfyUI | połączenie i workflow działają; generowanie wymaga modeli |
 | Natywny RemixCategories | **działa** (`RemixCategories.so`, TfType zarejestrowany) |
-| Natywny USDG | **działa** (`usdg.so`, format `usdg` + resolver; brak pliku testowego) |
-| Natywny runtime Remix / HdRemix.so | przeanalizowane, zablokowane (Win32/COM/D3D9) — patrz `docs/etap-iii.md` |
+| Natywny USDG | **działa** (`usdg.so`, format `usdg` + resolver; własny pakiet 83,9 MB, odczyt i SHA-256 zweryfikowane) |
+| Natywny rdzeń dxvk-remix | **23 moduły kompilują się natywnie, 0 błędów** (`tools/native/build_dxvk_native.sh`) |
+| Natywny renderer RTX / HdRemix.so | w toku — błędy języka GCC i D3D9/WSI; patrz `docs/etap-iii.md` |
 
 ## 15. Odtworzenie środowiska
 
