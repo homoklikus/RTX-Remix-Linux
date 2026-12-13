@@ -392,6 +392,8 @@ Sprawdzenie: `tools/patches/apply_packman_patches.py --check --strict`.
 | Wybór renderera w GUI | menu „Mechanizm renderowania”, zapis wyboru, restart |
 | ComfyUI | połączenie i workflow działają; generowanie wymaga modeli |
 | Natywny RemixCategories | **działa** (`RemixCategories.so`, TfType zarejestrowany) |
+| Natywny USDG | **działa** (`usdg.so`, format `usdg` + resolver; brak pliku testowego) |
+| Natywny runtime Remix / HdRemix.so | przeanalizowane, zablokowane (Win32/COM/D3D9) — patrz `docs/etap-iii.md` |
 
 ## 15. Odtworzenie środowiska
 
