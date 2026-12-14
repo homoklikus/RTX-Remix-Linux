@@ -11,7 +11,7 @@ def main() -> int:
         return 2
     src, dst = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
     data = src.read_bytes()
-    name = "___" + dst.name.replace(".ttf.h", "").replace(".h", "").replace(".", "_")
+    name = "___" + dst.name.split(".")[0].replace(".", "_")
     dst.parent.mkdir(parents=True, exist_ok=True)
     with dst.open("w") as out:
         out.write(f"// Osadzona czcionka: {src.name}\n#pragma once\n")

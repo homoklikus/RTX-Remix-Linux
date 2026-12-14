@@ -7,3 +7,7 @@ work/
 sources/
 __pycache__/
 *.pyc
+
+# Artefakty generowane przez sondy natywnego runtime
+*.dxvk-cache
+metrics.txt

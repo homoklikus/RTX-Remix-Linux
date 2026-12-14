@@ -10,7 +10,11 @@ set -euo pipefail
 _ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 SRC="$_ROOT/sources/dxvk-remix"
 OBJ="$_ROOT/.data/native/dxvk-core/obj"
-OUT="$_ROOT/.data/native/dxvk-core"
+OUT="${NATIVE_BUILD_DIR:-$_ROOT/.data/native/dxvk-core}"
+SAN_FLAGS=()
+if [[ "${NATIVE_SANITIZE:-0}" == "1" ]]; then
+  SAN_FLAGS=(-fsanitize=address -fno-omit-frame-pointer -O1)
+fi
 USDLIB="$_ROOT/.data/work/toolkit-build/linux-x86_64/release/extscache/omni.usd.libs-1.0.3+6312fa25.lx64.r.cp312/bin"
 PYPLUG="$_ROOT/.data/packman/chk/kit-kernel/110.1.1+production.manylinux_2_35_x86_64.release/kernel/plugins"
 
@@ -25,7 +29,7 @@ INC=(
   -I"$_ROOT/sources/nrd/Include" -I/tmp/usdinc
   -I"$OUT" -I"$_ROOT/.data/native/dxvk-shaders" -I"$_ROOT/.data/native/dxvk-fonts"
 )
-CXXFLAGS=(-std=c++17 -fPIC -O2 -DNDEBUG -w -Wno-changes-meaning
+CXXFLAGS=(-std=c++17 -fPIC -O2 -DNDEBUG -w -Wno-changes-meaning "${SAN_FLAGS[@]}"
           -include "$SRC/src/util/platform/win32_compat.h" "${INC[@]}")
 
 echo "== Waski runtime (loader Vulkan + sonda urzadzenia)"

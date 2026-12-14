@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Rekompiluje pojedynczy plik natywnego runtime i podmienia obiekt w archiwum.
+#
+# Uzycie: tools/native/rebuild_object.sh src/dxvk/dxvk_adapter.cpp
+#
+# Flagi sa identyczne jak w build_dxvk_native.sh, dzieki czemu obiekt jest
+# ABI-zgodny z reszta archiwum. Skrypt sluzy do szybkiej iteracji; pelny
+# build (build_dxvk_native.sh) pozostaje zrodlem prawdy.
+set -euo pipefail
+
+_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+ROOT="$(cd "$_SCRIPT_DIR/../.." && pwd -P)"
+SRC="$ROOT/sources/dxvk-remix"
+OUT="$ROOT/.data/native/dxvk-core"
+OBJ="$OUT/obj"
+SHADERS="$ROOT/.data/native/dxvk-shaders"
+
+FILE="${1:?podaj sciezke pliku wzgledem sources/dxvk-remix}"
+OBJFILE="$OBJ/$(echo "$FILE" | tr '/' '_').o"
+
+INC=(
+  -I"$SRC/src"
+  -I"$SRC/src/d3d9"
+  -I"$SRC/src/lssusd"
+  -I"$SRC/src/util"
+  -I"$SRC/src/dxvk"
+  -I"$SRC/src/dxvk/rtx_render"
+  -I"$SRC/src/dxvk/shaders"
+  -I"$SRC/src/usd-plugins/usdg/include"
+  -I"$SRC/include"
+  -I"$SRC/include/platform"
+  -I"$SRC/public/include"
+  -I"$SRC/submodules"
+  -I"$SRC/submodules/rtxdi/rtxdi-sdk/include"
+  -I"$SRC/submodules/dlss/include"
+  -I"$SRC/submodules/nrc/Include"
+  -I"$SRC/submodules/nvapi"
+  -I"$SRC/src/tracy"
+  -I"$ROOT/.data/src/OpenUSD-25.11"
+  -I"$ROOT/.data/src/oneTBB-2021.13.0/include"
+  -I"$ROOT/sources/nrd/Include"
+  -I/tmp/usdinc
+  -I"$OUT"
+  -I"$SHADERS"
+  -I"$ROOT/.data/native/dxvk-fonts"
+  -I"$ROOT/.data/native/dxvk-mdl"
+)
+DEFS=(-DNOMINMAX -D_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR -DNDEBUG)
+SIMD=(-mavx2 -mavx512f -mavx512bw -mavx512vl -msse3 -mssse3 -msse4.1 -mbmi -mbmi2 -mlzcnt -mpopcnt)
+CXXFLAGS=(-std=c++17 -fPIC -O2 -g -w -Wno-changes-meaning -include "$SRC/src/util/platform/win32_compat.h" "${INC[@]}" "${DEFS[@]}" "${SIMD[@]}")
+
+cd "$SRC"
+if [[ "$FILE" == *.c ]]; then
+  gcc -std=c11 -fPIC -O2 -w "${INC[@]}" -c "$FILE" -o "$OBJFILE"
+else
+  g++ "${CXXFLAGS[@]}" -c "$FILE" -o "$OBJFILE"
+fi
+
+ar r "$OUT/libdxvk_native.a" "$OBJFILE"
+echo "zaktualizowano: $OBJFILE"

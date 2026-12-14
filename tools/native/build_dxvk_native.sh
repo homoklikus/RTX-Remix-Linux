@@ -10,7 +10,12 @@ set -euo pipefail
 _SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 ROOT="$(cd "$_SCRIPT_DIR/../.." && pwd -P)"
 SRC="$ROOT/sources/dxvk-remix"
-OUT="$ROOT/.data/native/dxvk-core"
+OUT="${NATIVE_BUILD_DIR:-$ROOT/.data/native/dxvk-core}"
+# NATIVE_SANITIZE=1 wlacza AddressSanitizer (diagnostyka uszkodzen pamieci).
+SAN_FLAGS=()
+if [[ "${NATIVE_SANITIZE:-0}" == "1" ]]; then
+  SAN_FLAGS=(-fsanitize=address -fno-omit-frame-pointer -O1)
+fi
 OBJ="$OUT/obj"
 SHADERS="$ROOT/.data/native/dxvk-shaders"
 
@@ -19,6 +24,7 @@ mkdir -p "$OBJ"
 INC=(
   -I"$SRC/src"
   -I"$SRC/src/d3d9"
+  -I"$SRC/src/lssusd"
   -I"$SRC/src/util"
   -I"$SRC/src/dxvk"
   -I"$SRC/src/dxvk/rtx_render"
@@ -40,10 +46,11 @@ INC=(
   -I"$OUT"
   -I"$SHADERS"
   -I"$ROOT/.data/native/dxvk-fonts"
+  -I"$ROOT/.data/native/dxvk-mdl"
 )
 DEFS=(-DNOMINMAX -D_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR -DNDEBUG)
 SIMD=(-mavx2 -mavx512f -mavx512bw -mavx512vl -msse3 -mssse3 -msse4.1 -mbmi -mbmi2 -mlzcnt -mpopcnt)
-CXXFLAGS=(-std=c++17 -fPIC -O2 -w -Wno-changes-meaning -include "$SRC/src/util/platform/win32_compat.h" "${INC[@]}" "${DEFS[@]}" "${SIMD[@]}")
+CXXFLAGS=(-std=c++17 -fPIC -O2 -g -w -Wno-changes-meaning "${SAN_FLAGS[@]}" -include "$SRC/src/util/platform/win32_compat.h" "${INC[@]}" "${DEFS[@]}" "${SIMD[@]}")
 
 # version.h generowany przez meson.
 cat > "$OUT/version.h" <<'EOF'
@@ -58,8 +65,9 @@ EXCLUDED=(
   "src/dxvk/rtx_render/rtx_reflex.cpp"               # NVIDIA Reflex (NvLL)
   "src/dxvk/rtx_render/rtx_file_watch.cpp"           # ReadDirectoryChangesW (zastapione przez inotify)
   "src/dxvk/rtx_render/rtx_gpu_profile.cpp"          # NVAPI
+  "src/dxvk/platform/dxvk_win32_exts.cpp"           # Win32 WSI (zastapione przez Linux offscreen)
+  "src/dxvk/rtx_render/rtx_xess.cpp"                 # Intel XeSS (zastapione przez warstwe Linux)
   "src/dxvk/rtx_render/rtx_ngx_wrapper.cpp"          # NGX DLSS/NR SDK (zastapione przez warstwe Linux)
-  "src/dxvk/rtx_render/rtx_gpu_resident_scene.cpp"   # eksperymentalna scena GPU
   "src/dxvk/rtx_render/rtx_remix_api.cpp"            # wymaga D3D9 swapchain
   "src/dxvk/dxvk_openvr.cpp"                         # VR (Windows)
   "src/dxvk/dxvk_openxr.cpp"                         # VR (Windows)
@@ -82,7 +90,7 @@ EXCLUDED=(
   "src/util/util_sentry.cpp"                         # Sentry (Windows)
   "src/util/util_shared_res.cpp"                     # D3D11 shared resources
   "src/util/util_window.cpp"                         # okna Win32
-  "src/vulkan/vulkan_presenter.cpp"                  # WSI (w toku)
+  "src/vulkan/vulkan_presenter.cpp"                  # WSI Win32 (zastapione przez wersje Linux)
 )
 
 is_excluded() {
@@ -110,7 +118,7 @@ compile_one() {
   local obj="$OBJ/$(echo "$file" | tr '/' '_').o"
   local compiler
   if [[ "$file" == *.c ]]; then
-    compiler=(gcc -std=c11 -fPIC -O2 -w "${INC[@]}")
+    compiler=(gcc -std=c11 -fPIC -O2 -w "${SAN_FLAGS[@]}" "${INC[@]}")
   else
     compiler=(g++ "${CXXFLAGS[@]}")
   fi
@@ -125,7 +133,7 @@ compile_one() {
   fi
 }
 
-for file in $(find src/util src/vulkan src/spirv src/dxso src/dxvk -name "*.cpp" -not -path "*/rtx_render/*" | sort); do
+for file in $(find src/util src/vulkan src/spirv src/dxso src/lssusd src/dxvk -name "*.cpp" -not -path "*/rtx_render/*" | sort); do
   is_excluded "$file" && { skip=$((skip + 1)); echo "SKIP $file (Windows-only)" >> "$OUT/raport.txt"; continue; }
   compile_one "$file"
 done
