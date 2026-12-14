@@ -360,3 +360,67 @@ GPU bez D3D9, Wine i Protona. Kolejny krok: `VkDevice` + `RtxContext`
 | Toolkit headless PL | `app ready`, 0 błędów |
 | Schematy | 23/23 |
 | l10n | 18/18 |
+
+
+## 12. Linkowanie runtime i natywne urządzenie (kontynuacja)
+
+### 12.1. Klasyfikacja brakujących symboli
+
+Po dodaniu DXSO, SPIR-V, rdzenia ImGui/ImPlot, shaderów HUD i Linux backendów
+licznik nierozwiązanych symboli pelnego runtime spadl z 813 do ok. 450
+(głównie powtarzające się odwołania do kilku klas). Klasyfikacja:
+
+| Źródło | Postęp |
+| --- | --- |
+| OpenUSD | **rozwiązane** — linkowanie z `libusd_*.so` z Kitu + TBB + Python (rpath) |
+| std | **rozwiązane** przez libstdc++ (dynamicznie) |
+| DXSO | **skompilowane** (13/13 modułów) |
+| SPIR-V | **skompilowane** (3/3) |
+| UI (ImGui/ImPlot) | rdzeń skompilowany; overlay `dxvk_imgui.cpp` pozostaje Windows-only |
+| Sentry | **Linux backend** (lokalny log, brak transmisji) |
+| GpuProfile | **Linux backend** oparty o Vulkan (bez NVAPI) |
+| Reflex | **Linux backend** — funkcja niedostępna, stan zgłasza brak inicjalizacji |
+| VisibleSetExporter | **Linux backend** — eksport niedostępny (komunikaty Windows) |
+| MessageChannel | **Linux backend** — kanał mostka niedostępny |
+| NGX (DLSS/NR/RR/DLFG) | do wyłączenia/warstwy unsupported (SDK Windows) |
+| FileWatch / AssetDataManager | do portu POSIX (inotify/mmap) |
+| WSI / Presenter | do portu Wayland/X11 |
+
+### 12.2. `dlopen(RTLD_NOW)` i `VkDevice`
+
+Nowy skrypt `tools/native/build_runtime_so.sh` buduje wąską bibliotekę runtime
+(loader Vulkan z dxvk-remix + sonda urządzenia) z `-Wl,--no-undefined`:
+
+```
+dlopen RTLD_NOW: OK
+device: NVIDIA GeForce RTX 5090 (vendor 0x10de, device 0x2b85, api 1.4.357, queue family 0)
+extension VK_KHR_swapchain: OK
+extension VK_KHR_acceleration_structure: OK
+extension VK_KHR_ray_tracing_pipeline: OK
+extension VK_KHR_ray_query: OK
+extension VK_KHR_deferred_host_operations: OK
+extension VK_KHR_buffer_device_address: OK
+VkDevice: OK, graphics queue: OK
+```
+
+To pierwszy **ładowalny** natywny artefakt runtime i pierwsze realne
+`VkDevice` utworzone bez Wine/Protona. Kamień milowy `dlopen` jest osiągnięty.
+
+### 12.3. Co pozostaje do pierwszej sceny
+
+1. Port POSIX `FileWatch` (inotify) i `AssetDataManager` (mmap) — potrzebne do
+   ładowania tekstur i hot-reloadu.
+2. Warstwa NGX „unsupported” lub wyłączenie DLSS/NR/RR/DLFG na Linuksie.
+3. `Presenter`/WSI (Wayland/X11) albo tryb offscreen.
+4. `DxvkDevice` + `RtxContext` (linkowanie pełnego runtime).
+5. Scena demonstracyjna i zrzut PNG z RTX Remix.
+
+### 12.4. Regresja
+
+| Test | Wynik |
+| --- | --- |
+| Build natywny dxvk-remix | 215 modułów, 0 błędów (28 jawnie pominiętych) |
+| `dlopen(RTLD_NOW)` | OK |
+| `VkDevice` + kolejka | OK (RTX 5090) |
+| Toolkit headless PL | `app ready`, 0 błędów |
+| Schematy / l10n | 23/23, 18/18 |

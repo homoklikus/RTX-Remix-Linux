@@ -394,7 +394,7 @@ Sprawdzenie: `tools/patches/apply_packman_patches.py --check --strict`.
 | Natywny RemixCategories | **działa** (`RemixCategories.so`, TfType zarejestrowany) |
 | Natywny USDG | **działa** (`usdg.so`, format `usdg` + resolver; własny pakiet 83,9 MB, odczyt i SHA-256 zweryfikowane) |
 | Natywny rdzeń dxvk-remix | **191 modułów kompiluje się natywnie, 0 błędów**; shadery RTX z oryginalnego Slang NVIDIA |
-| Natywna inicjalizacja Vulkan | **działa** — wykryto RTX 5090 (API 1.4.357) bez Wine |
+| Natywna inicjalizacja Vulkan | **działa** — RTX 5090, `VkDevice` + kolejka, `dlopen(RTLD_NOW)` OK |
 | Natywny renderer RTX / HdRemix.so | w toku — linkowanie USD/NRC/dxso i WSI; patrz `docs/etap-iii.md` |
 
 ## 15. Odtworzenie środowiska

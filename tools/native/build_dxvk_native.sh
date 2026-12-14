@@ -39,10 +39,11 @@ INC=(
   -I/tmp/usdinc
   -I"$OUT"
   -I"$SHADERS"
+  -I"$ROOT/.data/native/dxvk-fonts"
 )
 DEFS=(-DNOMINMAX -D_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR -DNDEBUG)
 SIMD=(-mavx2 -mavx512f -mavx512bw -mavx512vl -msse3 -mssse3 -msse4.1 -mbmi -mbmi2 -mlzcnt -mpopcnt)
-CXXFLAGS=(-std=c++17 -fPIC -O2 -w -Wno-changes-meaning "${INC[@]}" "${DEFS[@]}" "${SIMD[@]}")
+CXXFLAGS=(-std=c++17 -fPIC -O2 -w -Wno-changes-meaning -include "$SRC/src/util/platform/win32_compat.h" "${INC[@]}" "${DEFS[@]}" "${SIMD[@]}")
 
 # version.h generowany przez meson.
 cat > "$OUT/version.h" <<'EOF'
@@ -64,18 +65,21 @@ EXCLUDED=(
   "src/dxvk/dxvk_openvr.cpp"                         # VR (Windows)
   "src/dxvk/dxvk_openxr.cpp"                         # VR (Windows)
   "src/dxvk/hud/dxvk_hud_renderer.cpp"              # wymaga wygenerowanych czcionek
-  "src/dxvk/imgui/dxvk_imgui.cpp"                    # czcionki/UI
-  "src/dxvk/imgui/dxvk_imgui_extensions.cpp"         # UI
-  "src/dxvk/imgui/dxvk_imgui_splash.cpp"             # UI
+  "src/dxvk/imgui/dxvk_imgui.cpp"                    # overlay Win32 (kursory/okna)
   "src/dxvk/imgui/imgui_impl_win32.cpp"              # Win32 input
-  "src/dxvk/imgui/implot_items.cpp"                  # UI
+  "src/dxvk/imgui/imgui_demo.cpp"                    # demo UI
+  "src/dxvk/imgui/implot_demo.cpp"                   # demo UI
   "src/util/com/com_guid.cpp"                        # DXGI/D3D11 COM
   "src/util/com/com_private_data.cpp"                # DXGI/D3D11 COM
   "src/util/util_aftermath.cpp"                      # Aftermath (Windows)
   "src/util/util_gdi.cpp"                            # GDI (Windows)
   "src/util/util_luid.cpp"                           # LUID (Windows)
   "src/util/util_messagechannel.cpp"                 # okna Win32
-  "src/util/util_monitor.cpp"                        # monitory Win32
+  "src/util/util_monitor.cpp"                        # monitory Win32 (zastapione przez util_monitor_linux.cpp)
+  "src/dxvk/rtx_render/rtx_system_info.cpp"           # rejestr/Windows (zastapione przez wersje Linux)
+  "src/dxvk/rtx_render/rtx_gpu_profile.cpp"           # NVAPI (zastapione przez wersje Linux)
+  "src/dxvk/rtx_render/rtx_reflex.cpp"                # Reflex/NvLowLatency (zastapione)
+  "src/dxvk/rtx_render/rtx_visible_set_exporter.cpp"  # komunikaty Windows (zastapione)
   "src/util/util_sentry.cpp"                         # Sentry (Windows)
   "src/util/util_shared_res.cpp"                     # D3D11 shared resources
   "src/util/util_window.cpp"                         # okna Win32
@@ -122,7 +126,7 @@ compile_one() {
   fi
 }
 
-for file in $(find src/util src/vulkan src/dxvk -name "*.cpp" -not -path "*/rtx_render/*" | sort); do
+for file in $(find src/util src/vulkan src/spirv src/dxso src/dxvk -name "*.cpp" -not -path "*/rtx_render/*" | sort); do
   is_excluded "$file" && { skip=$((skip + 1)); echo "SKIP $file (Windows-only)" >> "$OUT/raport.txt"; continue; }
   compile_one "$file"
 done
@@ -142,6 +146,7 @@ done
   echo "pominiete:    $skip (funkcje Windows-only)"
 } >> "$OUT/raport.txt"
 
+rm -f "$OUT/libdxvk_native.a"
 if (( ${#objects[@]} > 0 )); then
   ar rcs "$OUT/libdxvk_native.a" "${objects[@]}"
 fi
