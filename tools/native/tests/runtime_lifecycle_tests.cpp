@@ -117,7 +117,7 @@ void releaseBundle(DeviceBundle& bundle) {
   bundle.instance = dxvk::Rc<dxvk::DxvkInstance>();
 }
 
-int runCycles(int count, bool withContext) {
+int runCycles(int count, bool withContext, long rssLimitKb) {
   if (count < 1) {
     std::fprintf(stderr, "cycles count must be >= 1\n");
     return 2;
@@ -204,12 +204,15 @@ int runCycles(int count, bool withContext) {
 
   // 100 cykli nie powinno zwiekszac resident set trwale o wiecej niz 64 MiB
   // (allocator moze zachowac czesc aren; rzeczywisty wyciek urzadzenia/GPU
-  // narastalby liniowo). Wartosci sa raportowane niezaleznie od progu.
-  constexpr long kMaxRssGrowthKb = 64 * 1024;
-  if (rssGrowthKb > kMaxRssGrowthKb) {
+  // narastalby liniowo). W trybie sanitizerow RSS jest zdominowany przez
+  // shadow memory/quarantine ASan, wiec limit jest jawnie wylaczany przez
+  // --rss-limit-kb 0; wycieki pamieci sprawdza wtedy LSan.
+  if (rssLimitKb > 0 && rssGrowthKb > rssLimitKb) {
     std::fprintf(stderr, "FAIL RSS growth too high: %ld KiB > %ld KiB\n",
-                 rssGrowthKb, kMaxRssGrowthKb);
+                 rssGrowthKb, rssLimitKb);
     ++failures;
+  } else if (rssLimitKb <= 0) {
+    std::printf("RSS_LIMIT_DISABLED (sanitizer mode; leak checking by LSan)\n");
   }
 
   if (failures == 0) {
@@ -337,6 +340,7 @@ int main(int argc, char** argv) {
   std::string scenario = "cycles";
   int count = -1;
   bool withContext = true;
+  long rssLimitKb = 64 * 1024;
 
   for (int i = 1; i < argc; ++i) {
     if (std::strcmp(argv[i], "--scenario") == 0 && i + 1 < argc) {
@@ -347,6 +351,8 @@ int main(int argc, char** argv) {
       withContext = false;
     } else if (std::strcmp(argv[i], "--with-context") == 0) {
       withContext = true;
+    } else if (std::strcmp(argv[i], "--rss-limit-kb") == 0 && i + 1 < argc) {
+      rssLimitKb = std::atol(argv[++i]);
     } else {
       std::fprintf(stderr, "Unknown argument: %s\n", argv[i]);
       return 2;
@@ -360,7 +366,7 @@ int main(int argc, char** argv) {
       if (count < 0) {
         count = 100;
       }
-      return runCycles(count, withContext);
+      return runCycles(count, withContext, rssLimitKb);
     }
     if (scenario == "concurrent-shutdown") {
       return runConcurrentShutdown();

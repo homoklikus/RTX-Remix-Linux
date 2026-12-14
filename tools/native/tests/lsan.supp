@@ -1,0 +1,18 @@
+# Known third-party allocations reported by LSan on this machine.
+# Evidence (no-device run `--scenario nonexistent`) shows OpenUSD static
+# initialization leaks 1544 + 31 bytes even when the RTX runtime creates no
+# device. The NVIDIA driver allocates 456 bytes inside libcuda/glcore during
+# vkCreateDevice; in the 100-cycle sanitized run LSan reported 100 such 456-byte
+# allocations (45,600 bytes total, 0.04 MiB; normal RSS remains plateaued),
+# originating in the driver, not in runtime_lifecycle_tests or dxvk-remix code.
+# Do NOT add suppressions for dxvk-remix or runtime_lifecycle_tests frames.
+leak:libusd_tf.so
+leak:libusd_ar.so
+leak:libtbb.so
+leak:libcuda.so.1
+leak:libnvidia-glcore.so
+leak:libdbus-1.so.3
+# The 31-byte string is allocated during the same libusd_tf/Tf_Debug static
+# initialization (verified with fast_unwind_on_malloc=0 stack); default fast
+# unwind stops at libstdc++ so the module name cannot be matched directly.
+leak:_M_mutate

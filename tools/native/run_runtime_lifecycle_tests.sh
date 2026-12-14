@@ -67,9 +67,13 @@ if [[ "$VALIDATION" == "1" ]]; then
   export VK_LAYER_PATH="${VK_LAYER_PATH:-$_ROOT/.data/vulkan-validation}"
   export DXVK_ENABLE_VALIDATION_LAYERS="${DXVK_ENABLE_VALIDATION_LAYERS:-1}"
 fi
+RSS_LIMIT_KB="${LIFECYCLE_RSS_LIMIT_KB:-65536}"
 if [[ -n "${SAN_FLAGS[*]:-}" ]]; then
+  RSS_LIMIT_KB="${LIFECYCLE_RSS_LIMIT_KB:-0}"
   export ASAN_OPTIONS="${ASAN_OPTIONS:-detect_leaks=1:abort_on_error=1:halt_on_error=1}"
-  export LSAN_OPTIONS="${LSAN_OPTIONS:-exitcode=23}"
+  # Relative path without spaces (project path contains spaces; LSAN_OPTIONS
+  # tokenization splits on spaces). Copied into each scenario workdir.
+  export LSAN_OPTIONS="${LSAN_OPTIONS:-exitcode=23}:suppressions=lsan.supp"
   export UBSAN_OPTIONS="${UBSAN_OPTIONS:-halt_on_error=1:print_stacktrace=1}"
 fi
 
@@ -90,6 +94,9 @@ run_scenario() {
   shift 2
   local dir="$WORKROOT/$name"
   mkdir -p "$dir/rtx-remix/logs"
+  if [[ -f "$_ROOT/tools/native/tests/lsan.supp" ]]; then
+    cp "$_ROOT/tools/native/tests/lsan.supp" "$dir/lsan.supp"
+  fi
   local out="$dir/output.log"
   local rc=0
   echo "== Scenariusz: $name"
@@ -146,7 +153,7 @@ LIFECYCLE_CYCLES_ENV="RTX_ASYNC_SHADER_PREWARMING=${LIFECYCLE_CYCLES_PREWARM:-0}
 
 # Cykle (warmup + CYCLES), z wylaczonym prewarmingiem.
 LIFECYCLE_EXTRA_ENV="$LIFECYCLE_CYCLES_ENV" \
-  run_scenario cycles "$((CYCLES + 1))" --scenario cycles --cycles "$CYCLES" --with-context
+  run_scenario cycles "$((CYCLES + 1))" --scenario cycles --cycles "$CYCLES" --with-context --rss-limit-kb "$RSS_LIMIT_KB"
 unset LIFECYCLE_EXTRA_ENV
 
 # Aktywne watki robocze + RtxContext/zasoby GPU, zamykanie w trakcie pracy.
