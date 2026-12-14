@@ -12,8 +12,16 @@ SRC="$_ROOT/sources/dxvk-remix"
 OBJ="$_ROOT/.data/native/dxvk-core/obj"
 OUT="${NATIVE_BUILD_DIR:-$_ROOT/.data/native/dxvk-core}"
 SAN_FLAGS=()
-if [[ "${NATIVE_SANITIZE:-0}" == "1" ]]; then
-  SAN_FLAGS=(-fsanitize=address -fno-omit-frame-pointer -O1)
+if [[ "${NATIVE_SANITIZE:-0}" != "0" && "${NATIVE_SANITIZE:-0}" != "false" && -n "${NATIVE_SANITIZE:-}" ]]; then
+  _san="${NATIVE_SANITIZE}"
+  if [[ "$_san" == "1" || "$_san" == "true" ]]; then
+    _san="address"
+  fi
+  SAN_FLAGS=(-fsanitize="$_san" -fno-omit-frame-pointer -O1)
+  if [[ "$_san" == *undefined* ]]; then
+    SAN_FLAGS+=(-fno-sanitize-recover=all)
+  fi
+  unset _san
 fi
 USDLIB="$_ROOT/.data/work/toolkit-build/linux-x86_64/release/extscache/omni.usd.libs-1.0.3+6312fa25.lx64.r.cp312/bin"
 PYPLUG="$_ROOT/.data/packman/chk/kit-kernel/110.1.1+production.manylinux_2_35_x86_64.release/kernel/plugins"

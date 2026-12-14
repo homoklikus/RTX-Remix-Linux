@@ -13,8 +13,16 @@ SRC="$ROOT/sources/dxvk-remix"
 OUT="${NATIVE_BUILD_DIR:-$ROOT/.data/native/dxvk-core}"
 # NATIVE_SANITIZE=1 wlacza AddressSanitizer (diagnostyka uszkodzen pamieci).
 SAN_FLAGS=()
-if [[ "${NATIVE_SANITIZE:-0}" == "1" ]]; then
-  SAN_FLAGS=(-fsanitize=address -fno-omit-frame-pointer -O1)
+if [[ "${NATIVE_SANITIZE:-0}" != "0" && "${NATIVE_SANITIZE:-0}" != "false" && -n "${NATIVE_SANITIZE:-}" ]]; then
+  _san="${NATIVE_SANITIZE}"
+  if [[ "$_san" == "1" || "$_san" == "true" ]]; then
+    _san="address"
+  fi
+  SAN_FLAGS=(-fsanitize="$_san" -fno-omit-frame-pointer -O1)
+  if [[ "$_san" == *undefined* ]]; then
+    SAN_FLAGS+=(-fno-sanitize-recover=all)
+  fi
+  unset _san
 fi
 OBJ="$OUT/obj"
 SHADERS="$ROOT/.data/native/dxvk-shaders"
@@ -107,41 +115,103 @@ cd "$SRC"
   echo
 } > "$OUT/raport.txt"
 
-ok=0
-fail=0
-skip=0
-objects=()
+JOBS="${NATIVE_BUILD_JOBS:-4}"
+if ! [[ "$JOBS" =~ ^[0-9]+$ ]] || (( JOBS < 1 )); then
+  echo "NATIVE_BUILD_JOBS musi byc dodatnia liczba calkowita (jest: $JOBS)" >&2
+  exit 2
+fi
 
-compile_one() {
-  local file="$1"
+RESULTS="$OUT/compile-results"
+rm -rf "$RESULTS"
+mkdir -p "$RESULTS"
+
+source_files=()
+skip=0
+{
+  echo "# Raport natywnej kompilacji dxvk-remix"
+  echo "# data: $(date -Iseconds)"
+  echo "# rownoleglosc: $JOBS"
+  echo
+} > "$OUT/raport.txt"
+
+collect_dir() {
+  local path="$1"
+  local find_exclude="${2:-}"
+  local file
+  while IFS= read -r file; do
+    if is_excluded "$file"; then
+      skip=$((skip + 1))
+      echo "SKIP $file (Windows-only)" >> "$OUT/raport.txt"
+    else
+      source_files+=("$file")
+    fi
+  done < <(if [[ -n "$find_exclude" ]]; then
+    find "$path" -name "*.cpp" -not -path "$find_exclude" | sort
+  else
+    find "$path" -name "*.cpp" -o -name "*.c" | sort
+  fi)
+}
+
+collect_dir src/util
+collect_dir src/vulkan
+collect_dir src/spirv
+collect_dir src/dxso
+collect_dir src/lssusd
+collect_dir src/dxvk "*/rtx_render/*"
+collect_dir src/dxvk/rtx_render
+
+compile_one_job() {
+  local idx="$1"
+  local file="$2"
+  local result="$RESULTS/$idx"
   local obj="$OBJ/$(echo "$file" | tr '/' '_').o"
+  local errfile="$RESULTS/$idx.err"
   local compiler
   if [[ "$file" == *.c ]]; then
     compiler=(gcc -std=c11 -fPIC -O2 -w "${SAN_FLAGS[@]}" "${INC[@]}")
   else
     compiler=(g++ "${CXXFLAGS[@]}")
   fi
-  if "${compiler[@]}" -c "$file" -o "$obj" 2> "$OUT/last-error.txt"; then
-    ok=$((ok + 1))
-    objects+=("$obj")
-    echo "OK   $file" >> "$OUT/raport.txt"
+  if "${compiler[@]}" -c "$file" -o "$obj" 2> "$errfile"; then
+    echo "OK   $file" > "$result"
   else
-    fail=$((fail + 1))
-    echo "FAIL $file" >> "$OUT/raport.txt"
-    sed -n '1,4p' "$OUT/last-error.txt" | sed 's/^/     /' >> "$OUT/raport.txt"
+    {
+      echo "FAIL $file"
+      sed -n '1,4p' "$errfile" | sed 's/^/     /'
+    } > "$result"
   fi
 }
 
-for file in $(find src/util src/vulkan src/spirv src/dxso src/lssusd src/dxvk -name "*.cpp" -not -path "*/rtx_render/*" | sort); do
-  is_excluded "$file" && { skip=$((skip + 1)); echo "SKIP $file (Windows-only)" >> "$OUT/raport.txt"; continue; }
-  compile_one "$file"
+idx=0
+while (( idx < ${#source_files[@]} )); do
+  compile_one_job "$idx" "${source_files[$idx]}" &
+  while (( $(jobs -rp | wc -l) >= JOBS )); do
+    wait -n || true
+  done
+  idx=$((idx + 1))
 done
-for file in $(find src/util -name "*.c" | sort); do
-  compile_one "$file"
-done
-for file in $(find src/dxvk/rtx_render -name "*.cpp" | sort); do
-  is_excluded "$file" && { skip=$((skip + 1)); echo "SKIP $file (Windows-only)" >> "$OUT/raport.txt"; continue; }
-  compile_one "$file"
+wait || true
+
+ok=0
+fail=0
+objects=()
+idx=0
+while (( idx < ${#source_files[@]} )); do
+  file="${source_files[$idx]}"
+  result="$RESULTS/$idx"
+  if [[ -f "$result" ]]; then
+    cat "$result" >> "$OUT/raport.txt"
+    if head -n1 "$result" | grep -q '^OK'; then
+      ok=$((ok + 1))
+      objects+=("$OBJ/$(echo "$file" | tr '/' '_').o")
+    else
+      fail=$((fail + 1))
+    fi
+  else
+    echo "FAIL $file (brak wyniku kompilacji)" >> "$OUT/raport.txt"
+    fail=$((fail + 1))
+  fi
+  idx=$((idx + 1))
 done
 
 {

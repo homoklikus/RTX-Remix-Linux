@@ -30,8 +30,16 @@ INC=(
   -I"$_ROOT/.data/native/dxvk-mdl"
 )
 SAN_FLAGS=()
-if [[ "${NATIVE_SANITIZE:-0}" == "1" ]]; then
-  SAN_FLAGS=(-fsanitize=address -fno-omit-frame-pointer)
+if [[ "${NATIVE_SANITIZE:-0}" != "0" && "${NATIVE_SANITIZE:-0}" != "false" && -n "${NATIVE_SANITIZE:-}" ]]; then
+  _san="${NATIVE_SANITIZE}"
+  if [[ "$_san" == "1" || "$_san" == "true" ]]; then
+    _san="address"
+  fi
+  SAN_FLAGS=(-fsanitize="$_san" -fno-omit-frame-pointer -O1)
+  if [[ "$_san" == *undefined* ]]; then
+    SAN_FLAGS+=(-fno-sanitize-recover=all)
+  fi
+  unset _san
 fi
 CXXFLAGS=(-std=c++17 -fPIC -O2 -g -DNDEBUG -w -Wno-changes-meaning
           -mavx2 -mavx512f -mavx512bw -mavx512vl -msse3 -mssse3 -msse4.1
