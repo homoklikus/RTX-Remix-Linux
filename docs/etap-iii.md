@@ -574,3 +574,155 @@ punkt przed pierwszym poprawnym obrazem.
   `2e56f90` (NRC unavailable), `d844530` (zamkniecie runtime, licznik shaderow).
 * projekt: `b889ad6` (renderer offscreen), `7d5ebf7` (testy POSIX,
   `rebuild_object.sh`, opcje sanitizerow).
+
+## 15. Pierwszy poprawny obraz RTX i deterministyczny render (grudzień 2026)
+
+Sekcja 14 kończyła się obrazem prawie czarnym (brak trafień promieni). Poniżej
+rzeczywiste przyczyny i poprawki, które doprowadziły do poprawnego,
+powtarzalnego renderu natywnego RTX Remix na Linuksie.
+
+### 15.1. Brak trafień promieni — `alphaTestType`
+
+`remixapi_MaterialInfoOpaqueEXT::alphaTestType` przekłada się na `VkCompareOp`.
+Wartość domyślna z zerowego `MaterialInfoOpaqueEXT` (`0` = `VK_COMPARE_OP_NEVER`)
+powodowała odrzucenie każdego trafienia przez alpha test. W rendererze offscreen
+ustawiono `alphaTestType = 7` (`VK_COMPARE_OP_ALWAYS`) i
+`alphaReferenceValue = 0`.
+
+### 15.2. Kamera — układ lewoskrętny Remix/D3D9
+
+W układzie Remix/D3D9 (X w prawo, Y w górę, Z w głąb) poprawna baza to
+`right = up × forward`, `up = forward × right`. Odwrotna kolejność dawała
+transformację lustrzaną; Remix wykrywał ją i ustawiał
+`VK_GEOMETRY_INSTANCE_TRIANGLE_FLIP_FACING_BIT_KHR`, a culling usuwał całą
+geometrię. Poprawiono też kolejność wierzchołków sfery (zgodną z konwencją
+front-face API Remix).
+
+### 15.3. Tekstury i niebo — start menedżera tekstur
+
+`RtxTextureManager::startAsync()` było wywoływane tylko pod
+`#ifdef WITH_RTXIO`. Bez niego `scheduleTextureLoad` zostawiał tekstury
+w stanie `kQueuedForUpload` i żaden asset (dome, materiały) nie trafiał do
+pamięci GPU. `startAsync()` przeniesiono poza `#ifdef WITH_RTXIO`
+(`rtx_initializer.cpp`).
+
+### 15.4. Cechy urządzenia Vulkan (`DxvkDeviceFeatures`)
+
+Ścieżka offscreen/API tworzyła `DxvkDeviceFeatures features = {}`, więc brakowało
+cech, które na Windows zapewnia `D3D9DeviceEx::GetDeviceFeatures`. Warstwa
+walidacji zgłaszała m.in.: brak `shaderOutputViewportIndex`/
+`shaderOutputLayer` przy włączonym `VK_EXT_shader_viewport_index_layer`,
+brak `imageCubeArray`, `hostQueryReset`, `nullDescriptor`,
+`shaderDrawParameters` (`DrawParameters` capability) oraz `independentBlend`.
+
+Dodano `dxvk::createNativeDeviceFeatures(const DxvkAdapter&)` w
+`dxvk_native_runtime.{h,cpp}` (odpowiednik `GetDeviceFeatures`, na podstawie
+cech wspieranych przez adapter) i używają go zarówno renderer offscreen,
+jak i sonda urządzenia. W `dxvk_adapter.cpp` dopięto też do łańcucha `pNext`
+`VkPhysicalDeviceAccelerationStructureFeaturesKHR`,
+`VkPhysicalDeviceRayQueryFeaturesKHR` (na `x86_64`, nie tylko `_WIN64`) oraz
+`VkPhysicalDeviceRayTracingInvocationReorderFeaturesNV` (SER) po sprawdzeniu
+wsparcia.
+
+Po tych zmianach walidacja Vulkan (`.data/vulkan-validation` +
+`DXVK_ENABLE_VALIDATION_LAYERS=1`) nie zgłasza błędów ani naruszeń VUID;
+pozostają jedynie oczekiwane „Unable to load NRD, this feature will be
+disabled” oraz ostrzeżenia o formacie `PrimarySurfaceFlags`
+(`R32_UINT` vs `R8_UINT`) pochodzące z istniejącego kodu Remix.
+
+### 15.5. Nondeterminizm zera oświetlenia pośredniego — niezainicjowany `m_isCompiled`
+
+Objaw: w części uruchomień (ok. 50%) całe oświetlenie pośrednie (GI, odbicia,
+cień) było zerowe, przy poprawnym świetle bezpośrednim i niebie; logi,
+albedo, normalne i głębia były identyczne. Diagnostyka z markerem w shaderze
+`integrate_indirect` pokazała, że w złych przebiegach raygen nie wykonuje się
+wcale (marker nie pojawiał się również w buforze wyjściowym).
+
+Rzeczywista przyczyna: w `DxvkRaytracingPipeline`
+(`dxvk_raytracing.h/.cpp`) pole `std::atomic_bool m_isCompiled` nie było
+inicjalizowane (w C++17 domyślny konstruktor `std::atomic_bool` nie zeruje
+pamięci). Szybka ścieżka `getPipelineHandle()`:
+
+```cpp
+if (m_isCompiled)
+  return m_pipeline; // VK_NULL_HANDLE, jeśli śmieć w pamięci był niezerowy
+```
+
+mogła więc zwrócić pusty uchwyt zamiast skompilować pipeline.
+`updateRaytracingPipelineState()` zwracało wtedy `false`, a `traceRays()`
+pomijało `vkCmdTraceRaysKHR` — wyjście pozostawało wyzerowane. Zależność od
+układu alokacji pamięci (m.in. liczba wariantów shaderów przy SER) tłumaczyła
+~50-procentową losowość.
+
+Poprawka: inicjalizacja `m_isCompiled(false)` w konstruktorze
+`DxvkRaytracingPipeline`. Po niej 20/20 przebiegów daje poprawny obraz;
+dwa niezależne renderowania 640×360 mają identyczny SHA-256
+(`805a1bb8…`).
+
+### 15.6. Zawieszanie procesu przy wyjściu
+
+Proces wisał po komunikacie „Natywny runtime RTX zamknięty” w `pthread_mutex_lock`
+wołanym z `AssetDataManager::~AssetDataManager()` →
+`FileWatch::get().removeAllWatchDirs()`. Kolejność niszczenia statycznych
+singletonów na Linuksie mogła zniszczyć `FileWatch` (wraz z wątkiem inotify
+i mutexem) przed `AssetDataManager`; destruktor korzystał wtedy ze zniszczonego
+obiektu. W konstruktorze `AssetDataManager` (na Linuksie) utworzono wcześniej
+`FileWatch::get()`, co gwarantuje odwrotną kolejność zniszczenia.
+
+Dodatkowo `AsyncRunner` menedżera tekstur trzymał `DxvkStagingBuffer` z
+`Rc<DxvkDevice>`, co tworzyło cykl referencji i uniemożliwiało zniszczenie
+`DxvkDevice` (przy wyjściu logował się komunikat „[46] common device objects
+were not disposed of”). Dodano `RtxTextureManager::onDestroy()` (zatrzymanie
+wątku i zwolnienie stagingu), wywoływane z `DxvkObjects::onDestroy()`. Wyjście
+trwa teraz poniżej sekundy, bez `timeout` i bez komunikatu o niezamkniętych
+obiektach.
+
+### 15.7. Wygenerowane obrazy i porównanie
+
+Renderer offscreen otrzymał opcjonalne argumenty wariantu kamery i światła:
+
+```
+remix_offscreen_render [szer.] [wys.] [klatki] [png]
+                       [domyslna|alternatywna] [domyslne|alternatywne]
+```
+
+Wygenerowano (640×360, 40 klatek, `RTX_INTEGRATE_INDIRECT_MODE=1`,
+`RTX_ENABLE_ASYNC_COMPILATION=0`):
+
+| obraz | plik | średnie RGB | maks. |
+|-------|------|-------------|-------|
+| główny (kamera i światło domyślne) | `rtx-remix/captures/offscreen-main.png` | 156.07, 160.73, 176.10 | 246 |
+| druga kamera (lewa strona, niżej i bliżej) | `rtx-remix/captures/offscreen-camera.png` | 156.31, 162.89, 178.14 | 254 |
+| inne światło (cieplejsze słońce z innego kierunku, chłodniejsza kopuła) | `rtx-remix/captures/offscreen-lighting.png` | 134.35, 131.44, 156.34 | 252 |
+
+Porównanie pikseli względem obrazu głównego:
+
+* kamera: średnia różnica bezwzględna 13.04, maks. 200, 22.7% pikseli z różnicą > 10,
+* światło: średnia różnica bezwzględna 27.22, maks. 208, 99.1% pikseli z różnicą > 10.
+
+Na obrazach widoczne są: geometria (podłoże, sześcian, metaliczna kula,
+zielona kula), cienie kierunkowe, oświetlenie słoneczne, niebo z tekstury DDS,
+odbicia na metalicznej kuli oraz GI. Drugi obraz zmienia perspektywę
+i wzajemne zasłonięcie obiektów; trzeci zmienia kierunek cienia i barwę
+oświetlenia.
+
+### 15.8. Testy regresji po zmianach
+
+* `tools/native/run_posix_tests.sh`: 155 sprawdzeń, 0 błędów,
+* `tests-lightspeed.trex.schemas.sh --no-window`: 23/23,
+* `tests-lightspeed.l10n.sh --no-window`: 18/18,
+* `tools/native/build_runtime_so.sh`: `dlopen(RTLD_NOW)` OK, brak brakujących symboli,
+* rekompilacja zmienionych modułów (`rebuild_object.sh`) i linkowanie
+  `remix_offscreen_render` oraz `build_runtime_so.sh` — bez błędów,
+* walidacja Vulkan na renderze offscreen: 0 błędów/VUID (tylko oczekiwane
+  ostrzeżenia opisane w 15.4).
+
+### 15.9. Zmiany w commitach
+
+* `dxvk-remix`: `8ea189e` (cechy urządzenia i SER, `createNativeDeviceFeatures`),
+  `c2162ad` (inicjalizacja `DxvkRaytracingPipeline::m_isCompiled`),
+  `568bbd1` (kolejność `AssetDataManager`/`FileWatch`, `startAsync` poza
+  `WITH_RTXIO`, `RtxTextureManager::onDestroy`).
+* projekt: renderer offscreen (warianty kamery/światła, przejście layoutu
+  obrazu docelowego, porządki po diagnostyce), dokumentacja i obrazy
+  w `rtx-remix/captures/`.

@@ -8,6 +8,8 @@
 *
 * Uzycie:
 *   remix_offscreen_render [szerokosc] [wysokosc] [liczba_klatek] [plik.png]
+*                          [kamera:domyslna|alternatywna]
+*                          [swiatlo:domyslne|alternatywne]
 */
 #include <chrono>
 #include <algorithm>
@@ -187,8 +189,10 @@ MeshBuilder makeSphere(float radius, int slices, int stacks) {
     for (int slice = 0; slice < slices; ++slice) {
       const uint32_t a = uint32_t(stack * rowSize + slice);
       const uint32_t b = uint32_t((stack + 1) * rowSize + slice);
-      mesh.addTriangle(a, b, a + 1);
-      mesh.addTriangle(a + 1, b, b + 1);
+      // Kolejnosc zgodna z konwencja Remix API (przod = zgodnie z ruchem
+      // wskazowek zegara patrzac z zewnatrz; normalna wierzcholka na zewnatrz).
+      mesh.addTriangle(a, a + 1, b);
+      mesh.addTriangle(a + 1, b + 1, b);
     }
   }
   return mesh;
@@ -257,6 +261,8 @@ bool dumpRtxImage(dxvk::Rc<dxvk::DxvkDevice> device, dxvk::Rc<dxvk::RtxContext> 
 
   const uint8_t* src = static_cast<const uint8_t*>(buffer->mapPtr(0));
   std::vector<uint8_t> rgba(size_t(extent.width) * extent.height * 4);
+  double sumR = 0.0, sumG = 0.0, sumB = 0.0, maxV = 0.0;
+  uint64_t nonZero = 0;
   for (uint32_t y = 0; y < extent.height; ++y) {
     for (uint32_t x = 0; x < extent.width; ++x) {
       float r = 0, g = 0, b = 0;
@@ -274,6 +280,9 @@ bool dumpRtxImage(dxvk::Rc<dxvk::DxvkDevice> device, dxvk::Rc<dxvk::RtxContext> 
       } else {
         r = px[0] / 255.f; g = px[1] / 255.f; b = px[2] / 255.f;
       }
+      sumR += r; sumG += g; sumB += b;
+      maxV = std::max(maxV, double(std::max({ r, g, b })));
+      if (r != 0.f || g != 0.f || b != 0.f) ++nonZero;
       auto enc = [scale](float v) -> uint8_t {
         if (!(v == v)) return 0;
         v = v * scale;
@@ -289,7 +298,102 @@ bool dumpRtxImage(dxvk::Rc<dxvk::DxvkDevice> device, dxvk::Rc<dxvk::RtxContext> 
       rgba[o + 3] = 255;
     }
   }
+  const double count = double(size_t(extent.width) * extent.height);
+  std::printf("dump %s: %ux%u fmt=%u srednie=(%.5f, %.5f, %.5f) max=%.5f niezerowe=%llu/%llu\n",
+    path, extent.width, extent.height, uint32_t(format),
+    sumR / count, sumG / count, sumB / count, maxV,
+    static_cast<unsigned long long>(nonZero), static_cast<unsigned long long>(size_t(count)));
+
+  // Probki pikseli (u,v) w ulamkach rozmiaru obrazu.
+  const float sampleUV[][2] = {
+    { 0.62f, 0.55f },  // szescian
+    { 0.50f, 0.42f },  // metaliczna kula
+    { 0.36f, 0.50f },  // mala kula
+    { 0.50f, 0.85f },  // podloze
+  };
+  for (const auto& uv : sampleUV) {
+    const uint32_t x = std::min(extent.width - 1, uint32_t(uv[0] * float(extent.width)));
+    const uint32_t y = std::min(extent.height - 1, uint32_t(uv[1] * float(extent.height)));
+    float r = 0, g = 0, b = 0;
+    const uint8_t* px = src + y * rowPitch + x * bpp;
+    if (format == VK_FORMAT_R16G16B16A16_SFLOAT) {
+      const auto* h = reinterpret_cast<const uint16_t*>(px);
+      r = halfToFloat(h[0]); g = halfToFloat(h[1]); b = halfToFloat(h[2]);
+    } else if (format == VK_FORMAT_R32G32B32A32_SFLOAT) {
+      const auto* f = reinterpret_cast<const float*>(px);
+      r = f[0]; g = f[1]; b = f[2];
+    } else if (format == VK_FORMAT_R32_SFLOAT) {
+      r = g = b = *reinterpret_cast<const float*>(px);
+    } else if (format == VK_FORMAT_B8G8R8A8_UNORM || format == VK_FORMAT_B8G8R8A8_SRGB) {
+      r = px[2] / 255.f; g = px[1] / 255.f; b = px[0] / 255.f;
+    } else {
+      r = px[0] / 255.f; g = px[1] / 255.f; b = px[2] / 255.f;
+    }
+    std::printf("  probka (%u,%u): %.5f %.5f %.5f\n", x, y, r, g, b);
+  }
   return writePng(path, extent.width, extent.height, rgba.data());
+}
+
+
+// Prosty gradient nieba (gora ciemniejszy blekit, horyzont jasny) do swiatla
+// kopulowego. Zapisujemy jako nieskompresowany DDS BGRA8, ktory loaduje
+// GliTextureData (PNG nie jest obslugiwany bez kodeka w GLI).
+void pushU32Le(std::vector<uint8_t>& out, uint32_t v) {
+  out.push_back(uint8_t(v));
+  out.push_back(uint8_t(v >> 8));
+  out.push_back(uint8_t(v >> 16));
+  out.push_back(uint8_t(v >> 24));
+}
+
+bool writeSkyDds(const char* path) {
+  const uint32_t width = 128, height = 64;
+  std::vector<uint8_t> dds;
+  dds.insert(dds.end(), { 'D', 'D', 'S', ' ' });
+  pushU32Le(dds, 124);                       // dwSize
+  pushU32Le(dds, 0x1 | 0x2 | 0x4 | 0x8 | 0x1000);  // CAPS|HEIGHT|WIDTH|PITCH|PIXELFORMAT
+  pushU32Le(dds, height);
+  pushU32Le(dds, width);
+  pushU32Le(dds, width * 4);                 // pitch
+  pushU32Le(dds, 0);                         // depth
+  pushU32Le(dds, 1);                         // mipMapCount
+  for (int i = 0; i < 11; ++i) pushU32Le(dds, 0);
+  pushU32Le(dds, 32);                        // pixelformat size
+  pushU32Le(dds, 0x4);                       // DDPF_FOURCC
+  dds.insert(dds.end(), { 'D', 'X', '1', '0' });  // fourCC DX10
+  pushU32Le(dds, 0);                         // bit count
+  pushU32Le(dds, 0);                         // R
+  pushU32Le(dds, 0);                         // G
+  pushU32Le(dds, 0);                         // B
+  pushU32Le(dds, 0);                         // A
+  pushU32Le(dds, 0x1000);                    // caps TEXTURE
+  for (int i = 0; i < 4; ++i) pushU32Le(dds, 0);  // caps2..caps4, reserved2
+  // Naglowek DX10 (20 bajtow): DXGI_FORMAT_B8G8R8A8_UNORM = 87.
+  pushU32Le(dds, 87);
+  pushU32Le(dds, 3);                         // D3D10_RESOURCE_DIMENSION_TEXTURE2D
+  pushU32Le(dds, 0);                         // miscFlag
+  pushU32Le(dds, 1);                         // arraySize
+  pushU32Le(dds, 0);                         // miscFlags2
+
+  for (uint32_t y = 0; y < height; ++y) {
+    const float t = float(y) / float(height - 1);  // 0 = gora, 1 = dol
+    const float r = 0.22f + 0.55f * t;
+    const float g = 0.36f + 0.50f * t;
+    const float b = 0.78f + 0.18f * t;
+    for (uint32_t x = 0; x < width; ++x) {
+      dds.push_back(uint8_t(std::min(1.f, b) * 255.f + 0.5f));
+      dds.push_back(uint8_t(std::min(1.f, g) * 255.f + 0.5f));
+      dds.push_back(uint8_t(std::min(1.f, r) * 255.f + 0.5f));
+      dds.push_back(255);
+    }
+  }
+
+  FILE* file = std::fopen(path, "wb");
+  if (file == nullptr) {
+    return false;
+  }
+  const size_t written = std::fwrite(dds.data(), 1, dds.size(), file);
+  std::fclose(file);
+  return written == dds.size();
 }
 
 // -------------------------------------------------------------- macierze
@@ -339,6 +443,10 @@ remixapi_MaterialHandle createMaterial(
   opaque.roughnessConstant = roughness;
   opaque.metallicConstant = metallic;
   opaque.opacityConstant = 1.f;
+  // alphaTestType to VkCompareOp (7 = VK_COMPARE_OP_ALWAYS). Wartosc 0 (NEVER)
+  // powoduje, ze kazde trafienie promienia jest odrzucane przez alpha test.
+  opaque.alphaTestType = 7;
+  opaque.alphaReferenceValue = 0;
 
   remixapi_MaterialInfo info = {};
   info.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO;
@@ -382,9 +490,15 @@ remixapi_MeshHandle createMesh(Scene& scene, const MeshBuilder& mesh, remixapi_M
   return handle;
 }
 
-bool setupCamera(Scene& scene, float width, float height) {
-  const float px = 5.5f, py = 3.2f, pz = 7.5f;
-  const float tx = 0.f, ty = 1.f, tz = 0.f;
+bool setupCamera(Scene& scene, float width, float height, bool alternateCamera) {
+  // Drugi wariant kamery: inny punkt widzenia (lewa strona, nizej i blizej),
+  // ten sam cel, aby weryfikowac geometrie, cienie i odbicia z innej strony.
+  const float px = alternateCamera ? -5.2f : 5.5f;
+  const float py = alternateCamera ? 2.35f : 3.2f;
+  const float pz = alternateCamera ? 6.8f : 7.5f;
+  const float tx = alternateCamera ? 0.35f : 0.f;
+  const float ty = alternateCamera ? 0.85f : 1.f;
+  const float tz = alternateCamera ? 0.35f : 0.f;
 
   // Kierunek patrzenia (od kamery do celu), normalizowany.
   float fx = tx - px, fy = ty - py, fz = tz - pz;
@@ -393,17 +507,21 @@ bool setupCamera(Scene& scene, float width, float height) {
     fx /= len; fy /= len; fz /= len;
   }
 
-  // right = forward x worldUp (LH), up = right x forward
-  float rx = fy * 0.f - fz * 1.f;
-  float ry = fz * 0.f - fx * 0.f;
-  float rz = fx * 1.f - fy * 0.f;
+  // Uklad lewoskretny (Remix/D3D9: X w prawo, Y w gore, Z w glab):
+  // right = up x forward, up = forward x right. Odwrotna kolejnosc dawalaby
+  // odbicie lustrzane (right = -X), ktore Remix wykrywa jako mirror transform
+  // i odwraca front face instancji (TRIANGLE_FLIP_FACING), co przy culling
+  // usuwa cala geometrie.
+  float rx = 1.f * fz - 0.f * fy;
+  float ry = 0.f * fx - 0.f * fz;
+  float rz = 0.f * fy - 1.f * fx;
   {
     const float len = std::sqrt(rx * rx + ry * ry + rz * rz);
     rx /= len; ry /= len; rz /= len;
   }
-  const float ux = ry * fz - rz * fy;
-  const float uy = rz * fx - rx * fz;
-  const float uz = rx * fy - ry * fx;
+  const float ux = fy * rz - fz * ry;
+  const float uy = fz * rx - fx * rz;
+  const float uz = fx * ry - fy * rx;
 
   const float fovY = 55.f * float(M_PI) / 180.f;
   const float aspect = width / height;
@@ -440,11 +558,15 @@ bool setupCamera(Scene& scene, float width, float height) {
   return true;
 }
 
-bool createLights(Scene& scene) {
+bool createLights(Scene& scene, remixapi_TextureHandle skyTexture, bool alternateLighting) {
   remixapi_LightInfoDistantEXT distant = {};
   distant.sType = REMIXAPI_STRUCT_TYPE_LIGHT_INFO_DISTANT_EXT;
   {
-    float dx = 0.35f, dy = -1.f, dz = 0.45f;
+    // Trzeci wariant: inne polorzenie i barwa slonca oraz inna radiancja
+    // kopuly (chlodniejszy, slabszy ambient) — zmienia cienie i odbicia.
+    float dx = alternateLighting ? 0.85f : 0.35f;
+    float dy = alternateLighting ? -0.55f : -1.f;
+    float dz = alternateLighting ? 0.25f : 0.45f;
     const float len = std::sqrt(dx * dx + dy * dy + dz * dz);
     dx /= len; dy /= len; dz /= len;
     distant.direction = makeFloat3D(dx, dy, dz);
@@ -456,7 +578,9 @@ bool createLights(Scene& scene) {
   sunInfo.sType = REMIXAPI_STRUCT_TYPE_LIGHT_INFO;
   sunInfo.pNext = &distant;
   sunInfo.hash = 0x5A17C0DEull;
-  sunInfo.radiance = makeFloat3D(40.0f, 36.0f, 31.0f);
+  sunInfo.radiance = alternateLighting
+    ? makeFloat3D(3.4f, 2.0f, 1.1f)
+    : makeFloat3D(3.0f, 2.7f, 2.3f);
 
   {
     const remixapi_ErrorCode code = scene.api.CreateLight(&sunInfo, &scene.sun);
@@ -475,13 +599,17 @@ bool createLights(Scene& scene) {
   remixapi_LightInfoDomeEXT dome = {};
   dome.sType = REMIXAPI_STRUCT_TYPE_LIGHT_INFO_DOME_EXT;
   dome.transform = domeTransform;
+  dome.colorTexture = skyTexture;
   dome.opacity = 1.f;
+  dome.blendType = 0;
 
   remixapi_LightInfo domeInfo = {};
   domeInfo.sType = REMIXAPI_STRUCT_TYPE_LIGHT_INFO;
   domeInfo.pNext = &dome;
   domeInfo.hash = 0xD0DE0001ull;
-  domeInfo.radiance = makeFloat3D(0.25f, 0.32f, 0.5f);
+  domeInfo.radiance = alternateLighting
+    ? makeFloat3D(0.16f, 0.22f, 0.42f)
+    : makeFloat3D(0.3f, 0.36f, 0.45f);
 
   {
     const remixapi_ErrorCode code = scene.api.CreateLight(&domeInfo, &scene.dome);
@@ -507,6 +635,25 @@ int main(int argc, char** argv) {
   if (argc > 3) frameCount = uint32_t(std::atoi(argv[3]));
   if (argc > 4) outputPath = argv[4];
 
+  bool alternateCamera = false;
+  bool alternateLighting = false;
+  if (argc > 5) {
+    if (std::strcmp(argv[5], "alternatywna") == 0) {
+      alternateCamera = true;
+    } else if (std::strcmp(argv[5], "domyslna") != 0) {
+      std::fprintf(stderr, "Nieznany wariant kamery: %s\n", argv[5]);
+      return 13;
+    }
+  }
+  if (argc > 6) {
+    if (std::strcmp(argv[6], "alternatywne") == 0) {
+      alternateLighting = true;
+    } else if (std::strcmp(argv[6], "domyslne") != 0) {
+      std::fprintf(stderr, "Nieznany wariant oswietlenia: %s\n", argv[6]);
+      return 13;
+    }
+  }
+
   dxvk::Logger::initRtxLog();
 
   // Zamkniecie runtime musi nastapic na kazdej sciezce wyjscia (takze bledu).
@@ -528,7 +675,7 @@ int main(int argc, char** argv) {
     }
 
     dxvk::Rc<dxvk::DxvkAdapter> adapter = instance->enumAdapters(0);
-    dxvk::DxvkDeviceFeatures features = {};
+    dxvk::DxvkDeviceFeatures features = dxvk::createNativeDeviceFeatures(*adapter);
     dxvk::Rc<dxvk::DxvkDevice> device = adapter->createDevice(instance, features);
     if (device == nullptr) {
       std::fprintf(stderr, "Nie udalo sie utworzyc DxvkDevice\n");
@@ -576,7 +723,24 @@ int main(int argc, char** argv) {
       return 6;
     }
 
-    if (!createLights(scene)) {
+    // Determinowana ekspozycja (bez adaptacji auto-ekspozycji) na czas testow.
+    scene.api.SetConfigVariable("rtx.autoExposure.enabled", "0");
+    // Uwaga: makro RTX_OPTION_ARGS("rtx.userBrightness", ..., userBrightness) tworzy
+    // pelna nazwe "rtx.userBrightness.userBrightness".
+    scene.api.SetConfigVariable("rtx.userBrightness.userBrightness", "50");
+
+    remixapi_TextureHandle skyTexture = nullptr;
+    const char* skyPath = "rtx-remix/captures/sky_gradient.dds";
+    if (writeSkyDds(skyPath)) {
+      // remixapi_Path to const wchar_t* (UTF-32 na Linuksie, ASCII wystarcza).
+      const std::wstring wideSkyPath(skyPath, skyPath + std::strlen(skyPath));
+      const remixapi_ErrorCode texResult = scene.api.CreateTextureFromFile(wideSkyPath.c_str(), &skyTexture);
+      if (texResult != REMIXAPI_ERROR_CODE_SUCCESS) {
+        std::fprintf(stderr, "CreateTextureFromFile nie powiodlo sie: %d\n", int(texResult));
+      }
+    }
+
+    if (!createLights(scene, skyTexture, alternateLighting)) {
       return 7;
     }
 
@@ -604,12 +768,16 @@ int main(int argc, char** argv) {
                      | VK_ACCESS_TRANSFER_READ_BIT
                      | VK_ACCESS_TRANSFER_WRITE_BIT;
     imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
-    imageInfo.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    // Obraz powstaje w VK_IMAGE_LAYOUT_UNDEFINED; przejscie do layoutu
+    // docelowego wykonuje DXVK (inaczej walidacja zglasza niezgodnosc
+    // rzeczywistego layoutu z zakladanym przez kontekst).
+    imageInfo.layout = VK_IMAGE_LAYOUT_UNDEFINED;
 
     dxvk::Rc<dxvk::DxvkImage> target = device->createImage(imageInfo,
       VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
       dxvk::DxvkMemoryStats::Category::RTXBuffer,
       "Offscreen Target");
+    context->changeImageLayout(target, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 
     // Czekamy na prewarming shaderow, zeby pierwsza klatka nie byla pusta.
     device->getCommon()->getRtxInitializer().waitForShaderPrewarm();
@@ -641,7 +809,7 @@ int main(int argc, char** argv) {
       // jest wazna tylko dla biezacego numeru klatki.
       device->incrementPresentCount();
 
-      if (!setupCamera(scene, float(width), float(height))) {
+      if (!setupCamera(scene, float(width), float(height), alternateCamera)) {
         return 8;
       }
 
@@ -700,6 +868,9 @@ int main(int argc, char** argv) {
       dumpRtxImage(device, context, "/tmp/rtx_linearz.png", rt.m_primaryLinearViewZ.image, 0.01f);
       dumpRtxImage(device, context, "/tmp/rtx_diffuse.png", rt.m_primaryDirectDiffuseRadiance.image(dxvk::Resources::AccessType::Read), 1.f);
       dumpRtxImage(device, context, "/tmp/rtx_specular.png", rt.m_primaryDirectSpecularRadiance.image(dxvk::Resources::AccessType::Read), 1.f);
+      dumpRtxImage(device, context, "/tmp/rtx_cone.png", rt.m_primaryConeRadius.image, 100.f);
+      dumpRtxImage(device, context, "/tmp/rtx_flags.png", rt.m_sharedFlags.image, 1.f);
+      dumpRtxImage(device, context, "/tmp/rtx_composite.png", rt.m_compositeOutput.image(dxvk::Resources::AccessType::Read), 1.f);
     }
 
     // Odczyt GPU -> CPU.

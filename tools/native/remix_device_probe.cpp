@@ -19,7 +19,7 @@ extern "C" int remixNativeCreateDevice() {
     if (adapter == nullptr) {
       return -2;
     }
-    dxvk::DxvkDeviceFeatures features = {};
+    dxvk::DxvkDeviceFeatures features = dxvk::createNativeDeviceFeatures(*adapter);
     dxvk::Rc<dxvk::DxvkDevice> device = adapter->createDevice(instance, features);
     if (device == nullptr) {
       return -3;
