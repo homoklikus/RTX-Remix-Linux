@@ -50,3 +50,7 @@ fixed `std::array<DxvkExt*, 43>` with `std::vector<DxvkExt*>`. No null entries
 can appear; Windows behavior is unchanged. A full Linux port still needs its
 own toolchain/extension policy (the local port combines this with an x86_64
 guard in `7377f2c`), which is outside this minimal upstream patch.
+
+## Milestone-1 verification (2026-12-14)
+
+Milestone-1 Linux runtime: local `7377f2c` (vector + x86_64 guard) allowed 100 device creation cycles; model test reports 3 null entries without `WIN64` and 0 with. Windows x64 behavior unchanged by inspection; no Windows execution. Status: awaiting independent review.

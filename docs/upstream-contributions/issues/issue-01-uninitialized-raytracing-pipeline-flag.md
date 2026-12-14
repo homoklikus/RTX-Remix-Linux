@@ -60,3 +60,7 @@ rule applies.
 `patches/0001-dxvk-raytracing-initialize-m_isCompiled.patch` adds
 `: m_isCompiled(false)` to the constructor initializer list. Windows/MSVC safe,
 no behavior change beyond deterministic initialization.
+
+## Milestone-1 verification (2026-12-14)
+
+Milestone-1 Linux runtime: 100 lifecycle cycles with `RtxContext` + 20 independent offscreen renders were stable; C++17/20 model tests pass as expected. MSVC/Windows execution not available. Status: awaiting independent review.

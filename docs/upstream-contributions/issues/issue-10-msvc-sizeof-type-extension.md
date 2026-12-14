@@ -20,6 +20,11 @@ reject it. Upstream contains multiple such occurrences:
 
 (`sizeof h` and `sizeof result.viewToProjection` are valid expression forms and are left unchanged.)
 
+## Port status
+
+Internal occurrences were fixed in `8c452c9` and following commits; the
+remaining public header and Bridge occurrences were fixed in `86fc7bb`.
+
 ## Reproduction
 
 Compile any of the affected translation units or include
@@ -32,3 +37,7 @@ remains to be fixed in this checkout.
 
 `patches/0010-cpp-use-parentheses-for-type-sizeof.patch` wraps every type-id
 operand in parentheses. Purely syntactic, Windows/MSVC and GCC/Clang compatible.
+
+## Milestone-1 verification (2026-12-14)
+
+Milestone-1: public header and Bridge fixed in `86fc7bb` (plus earlier internal fixes in `8c452c9`); native Linux build compiles consumers of the public header. Bridge translation unit itself was not built by the native harness; no MSVC run. Status: awaiting independent review.

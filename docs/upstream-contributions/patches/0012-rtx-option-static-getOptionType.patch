@@ -1,0 +1,13 @@
+diff --git a/src/dxvk/rtx_render/rtx_option.h b/src/dxvk/rtx_render/rtx_option.h
+index 08680f27..d35fedc2 100644
+--- a/src/dxvk/rtx_render/rtx_option.h
++++ b/src/dxvk/rtx_render/rtx_option.h
+@@ -529,7 +529,7 @@ namespace dxvk {
+     }
+ 
+ 
+-    OptionType getOptionType() const {
++    static OptionType getOptionType() {
+       if constexpr (std::is_same_v<T, bool>) {
+         return OptionType::Bool;
+       }

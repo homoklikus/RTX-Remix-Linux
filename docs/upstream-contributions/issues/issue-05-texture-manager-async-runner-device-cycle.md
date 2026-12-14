@@ -41,3 +41,7 @@ the audit report).
 `WITH_RTXIO` guard), keeps the destructor working without duplicate deletion,
 and calls `m_textureManager->onDestroy()` from `DxvkObjects::onDestroy()` before
 denoiser shutdown. Windows-safe and independent of the RTXIO build option.
+
+## Milestone-1 verification (2026-12-14)
+
+Milestone-1 Linux runtime: adopted in local commit `568bbd1`; 100 lifecycle cycles and active-worker shutdowns produced no `common device objects were not disposed of` diagnostics. Upstream `9c9097e0` shutdown-hang path not re-executed on Windows. Status: awaiting independent review.

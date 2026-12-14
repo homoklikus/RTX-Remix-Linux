@@ -3,7 +3,9 @@
 This directory contains audit materials for confirmed upstream defects in
 NVIDIA RTX Remix (`nvidiagame/rtx-remix`). Nothing here has been published to
 GitHub or sent to NVIDIA. The Polish audit report is
-[`../audyt-bledow-upstream.md`](../audyt-bledow-upstream.md).
+[`../audyt-bledow-upstream.md`](../audyt-bledow-upstream.md). Per-patch
+verification status (executed on Linux vs static-only vs untested on Windows)
+is tracked in [`VERIFICATION.md`](VERIFICATION.md).
 
 ## Baselines
 
@@ -31,6 +33,8 @@ with `git apply --check` against both `a64c875` and `99ef323`.
 | `patches/0009-util-threadpool-initialize-m_numTasks.patch` | extra: uninitialized `WorkerThreadPool::m_numTasks` | `issues/issue-09-*.md` | `prs/pr-01-*.md` | `tests/test_threadpool_num_tasks.cpp` |
 | `patches/0010-cpp-use-parentheses-for-type-sizeof.patch` | extra: MSVC-only `sizeof type` syntax | `issues/issue-10-*.md` | `prs/pr-06-*.md` | GCC/Clang compile |
 | `patches/0011-dxvk-adapter-use-vector-for-extension-list.patch` | J: null entries in 43-slot extension table without `_WIN64` | `issues/issue-11-*.md` | `prs/pr-07-*.md` | `tests/test_extension_array_null.cpp` |
+| `patches/0012-rtx-option-static-getOptionType.patch` | extra: UB member call before base construction (UBSan) | `issues/issue-12-*.md` | `prs/pr-08-*.md` | UBSan runtime startup/render |
+| `patches/0013-util-sha1-skip-empty-update.patch` | extra: `memcpy` null pointer for zero-length SHA1 update (UBSan) | `issues/issue-13-*.md` | `prs/pr-09-*.md` | UBSan runtime startup |
 
 ## Tests
 
@@ -40,12 +44,14 @@ Run the reproductions against this checkout:
 docs/upstream-contributions/tests/run_tests.sh
 ```
 
-Expected on unpatched sources/in-tree headers: 10 passed, 0 failed (the C++17
-uninitialized-atomic, non-Win64 extension table, singleton abort and in-tree
-`m_numTasks` tests reproduce the bugs; C++20/`_WIN64`/fixed-model runs are
-controls). After applying patch `0009` to `sources/dxvk-remix`, set
-`EXPECT_FIXED=1` to expect the in-tree `WorkerThreadPool::m_numTasks` test to
-pass. The standalone model tests always reproduce their upstream model/control.
+Expected on unpatched upstream sources/in-tree headers: 10 passed, 0 failed
+(the C++17 uninitialized-atomic, non-Win64 extension table, singleton abort
+and in-tree `m_numTasks` tests reproduce the bugs; C++20/`_WIN64`/fixed-model
+runs are controls). In this port, patch `0009` is already applied to
+`sources/dxvk-remix`, so the default run is expected to show 9 passed, 1 failed
+(the in-tree `m_numTasks` test observes the fixed `0` value); use
+`EXPECT_FIXED=1` there to expect 10 passed, 0 failed. The standalone model
+tests always reproduce their upstream model/control.
 
 For patch application verification:
 

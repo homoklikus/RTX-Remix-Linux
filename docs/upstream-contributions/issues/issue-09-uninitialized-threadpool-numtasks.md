@@ -36,7 +36,17 @@ docs/upstream-contributions/tests/run_tests.sh
 # test exits 1 on unpatched upstream header
 ```
 
+## Port status
+
+Applied in the Linux port commit `30c646d`; `EXPECT_FIXED=1
+docs/upstream-contributions/tests/run_tests.sh` now passes the in-tree
+`WorkerThreadPool::m_numTasks` test (rc=0).
+
 ## Proposed fix
 
 `patches/0009-util-threadpool-initialize-m_numTasks.patch` initializes the
 member as `std::atomic_uint32_t m_numTasks{ 0 };`. Windows-safe C++17.
+
+## Milestone-1 verification (2026-12-14)
+
+Milestone-1: applied locally in `30c646d`; in-tree test passes with `EXPECT_FIXED=1` (`numTasksApprox()=0`) and lifecycle tests pass. MSVC/Windows not executed. Status: awaiting independent review.

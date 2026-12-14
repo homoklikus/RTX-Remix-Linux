@@ -48,3 +48,7 @@ declaration exposes the `AsyncRunner_RTXIO` incomplete-type errors; moving
 
 Windows and Linux compatible, no change for the default `enable_rtxio=true`
 configuration.
+
+## Milestone-1 verification (2026-12-14)
+
+Milestone-1 Linux runtime: native build without `WITH_RTXIO` compiled all 232 modules; lifecycle tests start and stop the non-RTXIO texture runner in 100 cycles. Full Meson `-Denable_rtxio=false` Windows build not run. Status: awaiting independent review.

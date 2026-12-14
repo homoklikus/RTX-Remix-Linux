@@ -48,17 +48,17 @@ Materiały upstream są szkicami lokalnymi i **nie zostały opublikowane**.
 | **D** | Odwrócona baza kamery LH w narzędziu offscreen | **błąd aplikacji demonstracyjnej** (nasz host); `toRtCamera` upstream poprawny | wysoka | upstream `rtx_remix_api.cpp:547-580` używa poprawnej bazy LH | błąd w `d78e907`/`b889ad6`, naprawiony `a70b899` (`remix_offscreen_render.cpp:493-558`) | §2 D; `docs/etap-iii.md` §15.2 |
 | **E** | `-Denable_rtxio=false` nie kompiluje się i nie startuje menedżera tekstur | **błąd upstream** (konfiguracja kompilacji / brakujące guardy) | wysoka (analiza źródeł + działający port bez RTXIO) | obecny w base/current i tagach `1.0.0`–`1.6.1` | naprawiany lokalnie `8c452c9` (guardy) i `568bbd1` (`startAsync`) | `patches/0003`, `issues/issue-03`, `prs/pr-02` |
 | **F** | UAF w `Metrics::ShaderCompileScope` przy zamykaniu | **błąd naszego hosta / cyklu życia portu**, nie błąd upstream; UAF był objawem, nie przyczyną | wysoka (ASan + kod) | upstream `D3D9DeviceEx::~D3D9DeviceEx` (`d3d9_device.cpp:164-175`) woła `waitForIdle()` + `onDestroy()`; `DxvkDevice::~DxvkDevice` zatrzymuje workery | naprawione lokalnie `d844530`/`568bbd1` (`shutdownNativeRuntime`) | §2 F; `docs/etap-iii.md` §14.2 |
-| **G** | `AssetDataManager::~AssetDataManager` używa zniszczonego `FileWatch` | **błąd upstream** (kolejność niszczenia statycznych singletonów) | wysoka (gdb + test) | obecny w base/current; źródło w tagach `1.4.2`–`1.6.1`; wprowadzony w `3aed5482` | obejście lokalne `568bbd1` tylko `#ifndef _WIN32` | `patches/0004`, `issues/issue-04`, `prs/pr-03`, `tests/test_singleton_destruction_order.cpp` |
+| **G** | `AssetDataManager::~AssetDataManager` używa zniszczonego `FileWatch` | **błąd upstream** (kolejność niszczenia statycznych singletonów) | wysoka (gdb + test) | obecny w base/current; źródło w tagach `1.4.2`–`1.6.1`; wprowadzony w `3aed5482` | naprawiony lokalnie: obejście `568bbd1`, następnie bezwarunkowo `8d46214` (patch 0004) | `patches/0004`, `issues/issue-04`, `prs/pr-03`, `tests/test_singleton_destruction_order.cpp` |
 | **H** | `RtxTextureManager` async runner trzyma `Rc<DxvkDevice>` – cykl i wyciek urządzenia | **błąd upstream** | wysoka (kod + log `[N] common device objects`) | obecny w base/current i tagach `1.0.0`–`1.6.1`; `e1b727c9`; `9c9097e0` naprawił tylko hang, nie cykl | naprawiony lokalnie `568bbd1` | `patches/0005`, `issues/issue-05`, `prs/pr-04` |
-| **I.1** | D3D9 nie włącza `vulkan11Features.shaderDrawParameters` | **błąd upstream** (brakująca cecha Vulkan wymagana przez shadery Remix) | wysoka (skan SPIR-V + VUID) | obecny w base/current i tagach `1.0.0`–`1.6.1` | ścieżka natywna ma obejście `8ea189e`; D3D9 nieużywany/niepoprawiony w porcie | `patches/0006`, `issues/issue-06`, `prs/pr-05`, `tests/scan_shader_capability.py` |
-| **I.2** | D3D11 odwołuje się do nieistniejącego `enabled.shaderDrawParameters` | **błąd upstream** (błąd kompilacji po zmianie struktury cech) | wysoka (analiza struktury/źródeł) | obecny w base/current i tagach `1.0.0`–`1.6.1` | nadal obecny lokalnie; D3D11 nie był budowany | `patches/0007`, `issues/issue-07`, `prs/pr-05` |
-| **I.3** | Rozszerzenie SER włączone bez `VkPhysicalDeviceRayTracingInvocationReorderFeaturesNV` | **błąd upstream** (naruszenie specyfikacji Vulkan) | wysoka | obecny w base/current i tagach `1.0.0`–`1.6.1`; wprowadzony w `98314db1` | tymczasowe obejście lokalne `8ea189e` w `createDevice` | `patches/0008`, `issues/issue-08`, `prs/pr-05` |
+| **I.1** | D3D9 nie włącza `vulkan11Features.shaderDrawParameters` | **błąd upstream** (brakująca cecha Vulkan wymagana przez shadery Remix) | wysoka (skan SPIR-V + VUID) | obecny w base/current i tagach `1.0.0`–`1.6.1` | poprawka upstream zastosowana lokalnie `b2b8260`; D3D9 nie jest budowany/uruchamiany na Linuksie (weryfikacja statyczna); ścieżka natywna ma helper `8ea189e` | `patches/0006`, `issues/issue-06`, `prs/pr-05`, `tests/scan_shader_capability.py` |
+| **I.2** | D3D11 odwołuje się do nieistniejącego `enabled.shaderDrawParameters` | **błąd upstream** (błąd kompilacji po zmianie struktury cech) | wysoka (analiza struktury/źródeł) | obecny w base/current i tagach `1.0.0`–`1.6.1` | poprawiony lokalnie `3d657ea`; D3D11 nie jest budowany na Linuksie (weryfikacja statyczna) | `patches/0007`, `issues/issue-07`, `prs/pr-05` |
+| **I.3** | Rozszerzenie SER włączone bez `VkPhysicalDeviceRayTracingInvocationReorderFeaturesNV` | **błąd upstream** (naruszenie specyfikacji Vulkan) | wysoka | obecny w base/current i tagach `1.0.0`–`1.6.1`; wprowadzony w `98314db1` | docelowo `9dd6721` (`DxvkDeviceFeatures`; zastąpiło tymczasowe `8ea189e`); zweryfikowane na Linuksie logami SER i walidacją | `patches/0008`, `issues/issue-08`, `prs/pr-05` |
 | **I.4** | Puste `DxvkDeviceFeatures` w ścieżce offscreen/API | **błąd naszego hosta** (nie ustawialiśmy cech wymaganych przez Remix), nie błąd upstream | wysoka (VUID + kod) | upstream `D3D9DeviceEx::GetDeviceFeatures` jest wzorcem; brak cech w naszej ścieżce natywnej | naprawione lokalnie `8ea189e` (`createNativeDeviceFeatures`) | §2 I.4; `docs/etap-iii.md` §15.4 |
 | **J** | Tablica rozszerzeń `std::array<DxvkExt*, 43>` ma 3 puste wpisy bez `_WIN64`; `DxvkNameSet::enableExtensions` dereferencjuje `nullptr` | **błąd upstream** (przenośność / ukryta pułapka preprocesora; na oficjalnym Windows x64 `_WIN64` jest zdefiniowane) | wysoka (kod + test) | obecny w base/current i tagach `1.0.0`–`1.6.1` | naprawiony lokalnie `7377f2c` (vector + guard x86_64) | `patches/0011`, `issues/issue-11`, `prs/pr-07`, `tests/test_extension_array_null.cpp` |
-| **K** | `WorkerThreadPool::m_numTasks` niezainicjalizowane (`std::atomic_uint32_t`) | **błąd upstream** (analogiczny do A/B) | wysoka (test na nagłówku in-tree) | obecny w base/current i tagach `1.0.0`–`1.6.1`; wprowadzony w `98314db1` | **nie naprawiony lokalnie** (nadal obecny w drzewie) | `patches/0009`, `issues/issue-09`, `prs/pr-01`, `tests/test_threadpool_num_tasks.cpp` |
-| **L** | `sizeof type` bez nawiasów (rozszerzenie MSVC) w 7 plikach | **błąd upstream** (przenośność kompilacji GCC/Clang) | wysoka | obecny w base/current; nagłówek publiczny od `178d48f1` (`1.5.0`+), wewnętrzne już w `1.0.0`+ | częściowo naprawione lokalnie (`8c452c9` i późniejsze), `public/include/remix/remix.h:731` nadal obecny | `patches/0010`, `issues/issue-10`, `prs/pr-06` |
+| **K** | `WorkerThreadPool::m_numTasks` niezainicjalizowane (`std::atomic_uint32_t`) | **błąd upstream** (analogiczny do A/B) | wysoka (test na nagłówku in-tree) | obecny w base/current i tagach `1.0.0`–`1.6.1`; wprowadzony w `98314db1` | naprawiony lokalnie `30c646d`; test in-tree `EXPECT_FIXED=1` przechodzi | `patches/0009`, `issues/issue-09`, `prs/pr-01`, `tests/test_threadpool_num_tasks.cpp` |
+| **L** | `sizeof type` bez nawiasów (rozszerzenie MSVC) w 7 plikach | **błąd upstream** (przenośność kompilacji GCC/Clang) | wysoka | obecny w base/current; nagłówek publiczny od `178d48f1` (`1.5.0`+), wewnętrzne już w `1.0.0`+ | naprawione lokalnie: wewnętrzne `8c452c9` i późniejsze, publiczny nagłówek + Bridge `86fc7bb` | `patches/0010`, `issues/issue-10`, `prs/pr-06` |
 | **M** | `rtx_generation_array.h` `T{}` | zmiana defensywna kompilatora, **nie potwierdzony błąd** przy obecnych typach | niska (brak reprodukcji) | nie zaklasyfikowano jako błąd | lokalna zmiana `7377f2c` | §3 |
-| **N** | `g_shutdownDevices` w `shutdownNativeRuntime` trzyma surowe wskaźniki na stałe | **błąd naszego portu / ryzyko** | średnia/wysoka (analiza kodu; reuse adresu) | nie dotyczy upstream | do naprawy w porcie (nie zmieniano w audycie) | §2 F.4 |
+| **N** | `g_shutdownDevices` w `shutdownNativeRuntime` trzyma surowe wskaźniki na stałe | **błąd naszego portu / ryzyko** | średnia/wysoka (analiza kodu; reuse adresu) | nie dotyczy upstream | naprawione lokalnie `83f9192`: `std::once_flag` na `DxvkDevice` + metoda `shutdownNativeRuntime()`; testy 100 cykli/13 reuse/8 wątków/aktywne watki | §2 F.4 |
 
 **Legenda klasyfikacji:** *błąd upstream* = wada w kodzie NVIDIA obecna w
 `a64c875`/`99ef323` i tagach; *błąd portu/hosta* = nasz kod lub nasze
@@ -247,13 +247,19 @@ przez opcję budowania lub inne narzędzie.
   idempotentnie `waitForIdle()` + `onDestroy()` i wywoływane przez sondę
   urządzenia oraz renderer offscreen; `568bbd1` dodał `m_textureManager->onDestroy()`.
   Wcześniejszy ASan raport i opis są w `docs/etap-iii.md` §14.2.
-- **F.4 Ryzyko pozostałe w naszym porcie (N):** `shutdownNativeRuntime` używa
-  statycznego `std::unordered_set<const DxvkDevice*> g_shutdownDevices`
-  i nigdy nie usuwa wpisów. Jeśli alokator ponownie użyje adresu po zniszczeniu
-  urządzenia, nowa instancja może zostać uznana za już zamkniętą i pominąć
-  `waitForIdle()/onDestroy()` (ponowny UAF/wyciek). To **błąd naszego portu**,
-  nie upstream; do naprawy przez usuwanie wpisu przy zniszczeniu urządzenia
-  lub flagę na obiekcie urządzenia. Nie zmieniano go w tym audycie.
+- **F.4 Ryzyko pozostałe w naszym porcie (N):** w stanie audytu
+  `shutdownNativeRuntime` używało statycznego
+  `std::unordered_set<const DxvkDevice*> g_shutdownDevices` i nigdy nie usuwało
+  wpisów. Jeśli alokator ponownie użył adresu po zniszczeniu urządzenia, nowa
+  instancja mogła zostać uznana za już zamkniętą i pominąć
+  `waitForIdle()/onDestroy()` (ponowny UAF/wyciek). To był **błąd naszego
+  portu**, nie upstream. **Stan po wdrożeniu (commit `83f9192`):** rejestr
+  zastąpiono członkiem `std::once_flag m_nativeRuntimeShutdownOnce` w
+  `DxvkDevice` i metodą `DxvkDevice::shutdownNativeRuntime()`; stan jest
+  związany z cyklem życia obiektu, a `std::call_once` zapewnia idempotencję i
+  bezpieczeństwo równoległe. Testy cyklu życia objęły 100 cykli (13 ponownych
+  użyć adresu), 8 równoległych wywołań, wielokrotne zamykanie i aktywne watki
+  (szczegóły: `docs/native-runtime-milestone-1.md`).
 - **Dowody:** raport ASan z `docs/etap-iii.md` §14.2 (commit `d844530`);
   po poprawce ASan nie zgłaszał błędów, zamykanie deterministyczne; kod
   `d3d9_device.cpp:164-175` i `dxvk_device.cpp:139-168`.
@@ -291,11 +297,13 @@ przez opcję budowania lub inne narzędzie.
 - **Skutki i warunki:** dotyczy każdego wyjścia procesu, w którym
   `AssetDataManager` i `FileWatch` są tworzone w tej kolejności; w porcie
   deterministycznie powodowało zawieszenie zamykania.
-- **Oryginał / port / poprawka:** upstream ma błąd; lokalne obejście `568bbd1`
-  w konstruktorze `AssetDataManager` ma `#ifndef _WIN32` i `(void) FileWatch::get();`.
-  Patch upstream `0004-rtx-asset-data-manager-filewatch-destruction-order.patch`
-  robi to **bezwarunkowo** (nie tylko Linux), bo kolejność zależy od wywołań,
-  nie od systemu operacyjnego.
+- **Oryginał / port / poprawka:** upstream ma błąd. W stanie audytu lokalne
+  obejście `568bbd1` w konstruktorze `AssetDataManager` miało `#ifndef _WIN32`
+  i `(void) FileWatch::get();`. Patch upstream
+  `0004-rtx-asset-data-manager-filewatch-destruction-order.patch` robi to
+  **bezwarunkowo** (nie tylko Linux), bo kolejność zależy od wywołań, nie od
+  systemu operacyjnego. **Stan po wdrożeniu:** lokalnie usunięto warunek
+  platformowy w commicie `8d46214`, wdrażając wersję bezwarunkową.
 - **Dowody / test:** `test_singleton_destruction_order.cpp` bez `FIX_ORDER`
   wypisuje `USE-AFTER-DESTRUCTION` i kończy się `SIGABRT` (rc=134); z
   `-DFIX_ORDER` kończy się rc=0. W porcie gdb wskazał powyższą kolejność;
@@ -369,7 +377,9 @@ przez opcję budowania lub inne narzędzie.
 - **Skutki:** niezgodność walidacji Vulkan i potencjalne uszkodzenie/niedostępne
   `gl_BaseVertex`/`gl_BaseInstance` w shaderach nieba/cząsteczek na ścieżce
   D3D9; nasza ścieżka natywna omija to przez `createNativeDeviceFeatures`
-  (I.4), ale D3D9 pozostaje wadliwy.
+  (I.4). **Stan po wdrożeniu:** patch `0006` zastosowano lokalnie w commicie
+  `b2b8260`; D3D9 nie jest budowany ani uruchamiany w natywnym harnessie
+  linuksowym, więc ta poprawka pozostaje zweryfikowana statycznie.
 - **Poprawka:** patch
   `0006-d3d9-enable-shader-draw-parameters.patch`: dodaje
   `enabled.vulkan11Features.shaderDrawParameters = VK_TRUE;`.
@@ -391,8 +401,9 @@ przez opcję budowania lub inne narzędzie.
   pola w `DxvkDeviceFeatures`.
 - **Skutki:** konfiguracja `-Denable_d3d11=true` nie kompiluje się
   (`no member named 'shaderDrawParameters'`); domyślny build D3D9 tego nie
-  wykrywa. W naszym porcie nadal niepoprawione (D3D11 nieużywany w natywnym
-  buildzie).
+  wykrywa. **Stan po wdrożeniu:** poprawione lokalnie w commicie `3d657ea`;
+  D3D11 nie jest budowany w natywnym buildzie linuksowym, więc weryfikacja
+  pozostaje statyczna.
 - **Poprawka:** patch
   `0007-d3d11-fix-shader-draw-parameters-feature-field.patch` zmienia linię na
   `enabled.vulkan11Features.shaderDrawParameters = VK_TRUE;`.
@@ -563,7 +574,7 @@ checkoutcie (2026-12-14). Wynik końcowy: **10 passed, 0 failed**:
 | `test_singleton_destruction_order.cpp` bez `FIX_ORDER` | `USE-AFTER-DESTRUCTION...`, `SIGABRT`, rc=134 | reprodukcja G |
 | to samo `-DFIX_ORDER` | poprawne zniszczenie, rc=0 | kontrola poprawki G |
 | `scan_shader_capability.py .data/native/dxvk-shaders` | 3 moduły SPV z `CapabilityDrawParameters`: `dust_particles_vertex.spv`, `sky_dome_raster_vertex.spv`, `sky_mesh_projected_vertex.spv`; rc=0 | dowód dla I.1 |
-| `test_threadpool_num_tasks.cpp` (in-tree header) | `numTasksApprox()=3452816845 (expected 0)`; rc=1 | reprodukcja K (lokalnie nadal niepoprawione) |
+| `test_threadpool_num_tasks.cpp` (in-tree header) | `numTasksApprox()=3452816845 (expected 0)`; rc=1 w stanie audytu | reprodukcja K; po wdrożeniu `30c646d` test z `EXPECT_FIXED=1` zwraca rc=0 (`numTasksApprox()=0`) |
 
 Testy A/B/G/J/K są modelami/reprodukcjami opartymi na dokładnej semantyce
 języka i kodzie; nie zastępują pełnego buildu Windows. `EXPECT_FIXED=1`
@@ -650,3 +661,54 @@ i K (`m_numTasks`) oraz uzupełnienie `sizeof` w `public/include/remix/remix.h`
 w naszym drzewie, potem – po decyzji użytkownika – publikacja szkiców upstream
 (np. PR-y `pr-01`…`pr-07` jako osobne, małe zmiany). Żadnych materiałów nie
 wysłano ani nie opublikowano; etap IV i `HdRemix.so` pozostają wstrzymane.
+
+
+## 6. Aktualizacja po wdrożeniu popraw (2026-12-14)
+
+Po audycie wdrożono w porcie wszystkie potwierdzone poprawki:
+
+- **port:** `83f9192` (stan zamykania na `DxvkDevice` zamiast
+  `g_shutdownDevices`), `30c646d` (`WorkerThreadPool::m_numTasks`),
+  `86fc7bb` (`sizeof(type)` w publicznym nagłówku i Bridge), `8d46214`
+  (bezwarunkowa kolejność `FileWatch`/`AssetDataManager`);
+- **upstream:** `b2b8260` (D3D9 `shaderDrawParameters`), `3d657ea` (D3D11
+  pole cechy), `9dd6721` (SER przez `DxvkDeviceFeatures`, zastępujące
+  tymczasowe `8ea189e`); patche `0001`, `0002`, `0003`, `0005`, `0011`
+  były już wcześniej wdrożone w porcie (`c2162ad`, `d844530`,
+  `8c452c9`/`568bbd1`, `568bbd1`, `7377f2c`);
+- **testy:** dodano `tools/native/tests/runtime_lifecycle_tests.cpp` +
+  `run_runtime_lifecycle_tests.sh` (100 cykli + warmup, aktywne watki,
+  równoległe/wielokrotne zamykanie, FD/RSS/adresy, walidacja) oraz
+  `tools/native/run_offscreen_regression.sh` + `compare_render_images.py`
+  (3 obrazy referencyjne, 20 niezależnych przebiegów, walidacja);
+- **wyniki:** 232 moduły skompilowane (0 błędów), cykl życia 100+1 urządzeń
+  (101 teardownów, 13 ponownych użyć adresu, FD delta 0, RSS plateau),
+  20/20 identycznych renderów (`805a1bb8…`), wszystkie 3 obrazy pixel-identical
+  z referencją stage III, 0 błędów walidacji Vulkan; szczegóły i status
+  Windows/Linux oraz sanitizerów:
+  `docs/native-runtime-milestone-1.md` oraz
+  `docs/upstream-contributions/VERIFICATION.md`.
+
+Dla materiałów upstream nie publikowano nic; poprawki D3D9/D3D11 pozostają
+oznaczone jako zweryfikowane tylko statycznie (brak Windows/D3D11 w środowisku),
+a wszystkie szkice oczekują na niezależną recenzję.
+
+**Dodatkowe znalezisko z UBSan (2026-12-15):** uruchomienie testów cyklu życia
+z `-fsanitize=address,undefined` ujawniło niezdefiniowane zachowanie w
+`RtxOption<T>` (`src/dxvk/rtx_render/rtx_option.h:629,652,672`): konstruktory
+wywołują nie-statyczną metodę `getOptionType()` na obiekcie, którego klasa
+pochodna nie została jeszcze skonstruowana (mem-initializer klasy bazowej;
+UBSan `invalid vptr`). Poprawka lokalna `8b97f43` zmienia `getOptionType()` na
+`static`; przygotowano też `patches/0012-rtx-option-static-getOptionType.patch`,
+`issues/issue-12-...` i `prs/pr-08-...` (status: szkic oczekujący na recenzję;
+dowód wykonawczy po przebudowie sanitizerów znajduje się w
+`docs/native-runtime-milestone-1.md`).
+
+Kolejne uruchomienie UBSan ujawniło `SHA1Update(nullptr, 0)` wołające `memcpy`
+z pustym wskaźnikiem (nonnull UBSan) przy statycznej inicjalizacji
+`g_nullHash` w `dxvk_state_cache.cpp:28`. Poprawka lokalna `0ad8cdc` dodaje
+wczesny powrót dla `len == 0`; przygotowano
+`patches/0013-util-sha1-skip-empty-update.patch`, `issues/issue-13-...` i
+`prs/pr-09-...` (szkic, oczekuje na recenzję). UBSan wykrył też ODR/preempcję
+`Logger::s_instance` między runtime a `usdg.so` — naprawiono budując pluginy
+USD z `-Wl,-Bsymbolic` (commit w projekcie głównym).

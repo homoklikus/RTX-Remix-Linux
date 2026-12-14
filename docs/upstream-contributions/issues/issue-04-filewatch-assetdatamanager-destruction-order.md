@@ -45,6 +45,11 @@ g++ -std=c++17 -DFIX_ORDER tests/test_singleton_destruction_order.cpp -pthread -
 /tmp/fixed  # exit 0
 ```
 
+## Port status
+
+Adopted unconditionally in the Linux port commit `8d46214` (the earlier
+`#ifndef _WIN32` workaround from `568bbd1` was removed).
+
 ## Proposed fix
 
 `patches/0004-rtx-asset-data-manager-filewatch-destruction-order.patch` calls
@@ -52,3 +57,7 @@ g++ -std=c++17 -DFIX_ORDER tests/test_singleton_destruction_order.cpp -pthread -
 constructs `FileWatch` first on every platform, so its static is destroyed after
 `AssetDataManager` regardless of other call sites. Windows-safe; no local
 `#ifndef _WIN32` workaround needed.
+
+## Milestone-1 verification (2026-12-14)
+
+Milestone-1 Linux runtime: adopted unconditionally in local commit `8d46214`; 100 lifecycle cycles exited cleanly with no hang/UAF. Windows FileWatch implementation was not executed. Status: awaiting independent review.

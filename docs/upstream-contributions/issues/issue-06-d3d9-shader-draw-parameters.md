@@ -39,6 +39,13 @@ Run RTX Remix with Vulkan Validation Layers enabled
 `VUID-VkShaderModuleCreateInfo-pCode-08740` when the sky/dust pipelines are
 created.
 
+## Port status
+
+Applied in the Linux port commit `b2b8260`. The D3D9 backend is not compiled
+or executed by the native Linux test harness, so validation of this patch is
+static (upstream source/feature consistency) plus the SPIR-V capability scan;
+Windows/D3D9 execution was not available.
+
 ## Proposed fix
 
 `patches/0006-d3d9-enable-shader-draw-parameters.patch` adds
@@ -46,3 +53,7 @@ created.
 `D3D9DeviceEx::GetDeviceFeatures()`, matching D3D11's intent
 (`d3d11_device.cpp:1930`). Windows-compatible; feature support is checked by
 `DxvkAdapter::checkFeatureSupport` (`dxvk_adapter.cpp:301-302`).
+
+## Milestone-1 verification (2026-12-14)
+
+Milestone-1: patch applied locally in `b2b8260`; SPIR-V scan still confirms 3 DrawParameters modules. D3D9 path is not built on Linux, so this remains static-only until Windows validation. Status: awaiting independent review.

@@ -1,0 +1,14 @@
+diff --git a/src/util/sha1/sha1.c b/src/util/sha1/sha1.c
+index 39e60671..532a7841 100644
+--- a/src/util/sha1/sha1.c
++++ b/src/util/sha1/sha1.c
+@@ -122,6 +122,9 @@ SHA1Update(SHA1_CTX *context, const uint8_t *data, size_t len)
+ {
+ 	size_t i, j;
+ 
++	if (len == 0)
++		return;
++
+ 	j = (size_t)((context->count >> 3) & 63);
+ 	context->count += (len << 3);
+ 	if ((j + len) > 63) {

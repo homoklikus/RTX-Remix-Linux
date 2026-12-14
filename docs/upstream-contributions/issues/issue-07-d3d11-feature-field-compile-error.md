@@ -32,8 +32,18 @@ reports `'struct dxvk::DxvkDeviceFeatures' has no member named
 'shaderDrawParameters'`. The audit's Linux port did not build D3D11, and the
 line remains unchanged there.
 
+## Port status
+
+Applied in the Linux port commit `3d657ea`; D3D11 is not built in the native
+Linux harness, so this change is verified statically (field/type consistency)
+and remains untested on Windows/D3D11.
+
 ## Proposed fix
 
 `patches/0007-d3d11-fix-shader-draw-parameters-feature-field.patch` changes the
 line to `enabled.vulkan11Features.shaderDrawParameters = VK_TRUE;`. Trivial,
 Windows/MSVC safe.
+
+## Milestone-1 verification (2026-12-14)
+
+Milestone-1: patch applied locally in `3d657ea`; D3D11 is not built on Linux. Remains static-only until Windows D3D11 build. Status: awaiting independent review.

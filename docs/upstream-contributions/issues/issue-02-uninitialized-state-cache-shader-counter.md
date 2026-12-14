@@ -51,3 +51,7 @@ value before the local fix.
 `patches/0002-dxvk-state-cache-initialize-remix-shader-counter.patch` changes
 the declaration to `m_workerCompilingRemixShaders{0}`. MSVC and GCC/Clang
 compatible; C++17 atomic brace initialization is well-defined.
+
+## Milestone-1 verification (2026-12-14)
+
+Milestone-1 Linux runtime: 100 lifecycle cycles + 20 independent offscreen renders completed with ray tracing active; C++17/20 model tests confirm the semantics. MSVC/Windows execution not available. Status: awaiting independent review.
