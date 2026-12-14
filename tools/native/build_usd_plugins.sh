@@ -13,7 +13,7 @@ _SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 # shellcheck source=/dev/null
 source "$_SCRIPT_DIR/../env.sh"
 
-PLUGINS_SRC="$RTX_REMIX_RTX_DIR/dxvk-remix/src/usd-plugins"
+PLUGINS_SRC="$RTX_REMIX_SOURCES_DIR/dxvk-remix/src/usd-plugins"
 USD_SRC="$RTX_REMIX_DATA_DIR/src/OpenUSD-25.11"
 TBB_INC="$RTX_REMIX_DATA_DIR/src/oneTBB-2021.13.0/include"
 USD_LIBS="$(ls -d "$RTX_REMIX_BUILD_DIR"/linux-x86_64/release/extscache/omni.usd.libs-*/bin 2>/dev/null | head -1)"
@@ -29,10 +29,29 @@ if [[ ! -d "$USD_LIBS" ]]; then
     exit 1
 fi
 
+build_usdg_plugin() {
+    mkdir -p "$OUT_DIR/usdg"
+    # -Wl,-Bsymbolic: plugin ma wlasna kopie Logger::s_instance (jak DLL na
+    # Windows); bez tego dochodzi do preempcji symboli i podwojnego zniszczenia
+    # Loggera w procesie hosta.
+    g++ -std=c++17 -fPIC -shared -O2 -w -Wl,-Bsymbolic -DUSDG_IMPLEMENTATION \
+        -I/tmp/usdinc -I"$USD_SRC" -I"$TBB_INC" \
+        -I"$PLUGINS_SRC/usdg" -I"$PLUGINS_SRC/usdg/include" \
+        -I"$RTX_REMIX_SOURCES_DIR/dxvk-remix/src" \
+        "$PLUGINS_SRC/usdg/usdgFileFormat.cpp" \
+        "$PLUGINS_SRC/usdg/usdgResolver.cpp" \
+        "$RTX_REMIX_ROOT/tools/native/platform/dxvk_log_linux.cpp" \
+        -o "$OUT_DIR/usdg/usdg.so" \
+        -L"$USD_LIBS" \
+        -lusd_tf -lusd_usd -lusd_usdGeom -lusd_sdf -lusd_vt -lusd_gf -lusd_arch -lusd_plug \
+        -lusd_trace -ltbb -lpthread
+    echo "Zbudowano $OUT_DIR/usdg/usdg.so"
+}
+
 build_plugin() {
     local name="$1"
     mkdir -p "$OUT_DIR/$name"
-    g++ -std=c++17 -fPIC -shared -O2 -w \
+    g++ -std=c++17 -fPIC -shared -O2 -w -Wl,-Bsymbolic \
         -I/tmp/usdinc -I"$USD_SRC" -I"$TBB_INC" -I"$PLUGINS_SRC/$name" \
         "$PLUGINS_SRC/$name"/*.cpp -o "$OUT_DIR/$name/$name.so" \
         -L"$USD_LIBS" \
@@ -49,6 +68,9 @@ install_plugin() {
         return 1
     fi
     cp "$OUT_DIR/$name/$name.so" "$target/$name.so"
+    if [[ -d "$target/resources" ]]; then
+        cp "$OUT_DIR/$name/$name.so" "$target/resources/$name.so"
+    fi
     # USD ładuje bibliotekę wskazaną w LibraryPath; na Linuksie to .so.
     local pluginfo="$target/plugInfo.json"
     [[ -f "$pluginfo" ]] || pluginfo="$target/resources/plugInfo.json"
@@ -65,5 +87,7 @@ PY
 
 build_plugin RemixCategories
 build_plugin RemixParticleSystem
+build_usdg_plugin
 install_plugin RemixCategories || true
 install_plugin RemixParticleSystem || true
+install_plugin usdg || true
