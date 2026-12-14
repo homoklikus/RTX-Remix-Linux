@@ -37,7 +37,7 @@ echo "== Klasyfikacja brakujacych symboli pelnego runtime"
 mapfile -t USD_ARR < <(ls "$USDLIB"/libusd_*.so)
 g++ "${CXXFLAGS[@]}" -shared "$_ROOT/tools/native/remix_device_probe.cpp" \
   "$OUT/libdxvk_native.a" -o "$OUT/libdxvk_native_full.so" -Wl,--no-undefined \
-  "${USD_ARR[@]}" -L"$USDLIB" -ltbb -L"$PYPLUG" -lpython3.12 \
+  "${USD_ARR[@]}" "$_ROOT/.data/native/usd-plugins/usdg/usdg.so" -L"$USDLIB" -ltbb -L"$PYPLUG" -lpython3.12 \
   -Wl,-rpath,"$USDLIB" -Wl,-rpath,"$PYPLUG" -lpthread -ldl -lvulkan \
   > "$OUT/link-report.txt" 2>&1 || true
 

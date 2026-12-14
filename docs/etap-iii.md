@@ -424,3 +424,43 @@ To pierwszy **ładowalny** natywny artefakt runtime i pierwsze realne
 | `VkDevice` + kolejka | OK (RTX 5090) |
 | Toolkit headless PL | `app ready`, 0 błędów |
 | Schematy / l10n | 23/23, 18/18 |
+
+
+## 13. Warstwy POSIX i redukcja brakujących referencji
+
+### 13.1. AssetDataManager (mmap)
+
+`rtx_asset_data_manager.cpp` zostal przeniesiony na POSIX:
+`open`/`fstat`/`mmap`/`munmap`/`close` zamiast `CreateFileMapping`.
+Mapowanie jest wykonywane raz na instancje (`std::call_once`), rozmiar jest
+weryfikowany przez `fstat` (ochrona przed podmiana pliku), a bledy sa logowane.
+Sciezki z Unicode i spacjami sa obslugiwane przez `std::filesystem`/`open`.
+Kod Windows pozostal pod `#ifdef _WIN32`.
+
+### 13.2. FileWatch (inotify)
+
+Nowy `rtx_file_watch_linux.cpp` implementuje te sama semantyke:
+`inotify_init1` + `poll`, obserwacja katalogow, `requestHotReload` dla tekstur,
+callbacki zmian plikow, bezpieczne zatrzymanie watku i zwolnienie deskryptorow.
+Obslugiwane sa `IN_MODIFY`, `IN_CLOSE_WRITE`, `IN_CREATE`, `IN_DELETE`,
+`IN_MOVED_FROM/TO`, `IN_ATTRIB`, `IN_MOVE_SELF`, `IN_DELETE_SELF`.
+
+### 13.3. Warstwy opcjonalne
+
+| Warstwa | Linux |
+| --- | --- |
+| ImGUI | backend bez overlay (`dxvk_imgui_linux.cpp`): callbacki opcji, hotkeye i toast; pelne UI Win32 wylaczone |
+| NGX (DLSS/RR/DLFG/NR) | `rtx_ngx_wrapper_linux.cpp`: konteksty nie inicjalizuja sie, zapytania zwracaja `false`, `evaluate` nie jest wywolywane |
+| Aftermath | `util_aftermath_linux.cpp`: rejestracja shaderow pomijana, zrzuty niedostepne |
+| Sentry / GpuProfile / Reflex / VisibleSet / MessageChannel | wczesniejsze backendy Linux |
+
+### 13.4. Wynik linkowania
+
+| Metryka | Przed | Po |
+| --- | --- | --- |
+| Moduly skompilowane | 217 | **220** (0 bledow) |
+| Nierozwiazane referencje pelnego runtime | 546 | **77** |
+
+Pozostale grupy: XeSS (brak biblioteki Linux), Presenter/WSI, GpuResidentScene,
+NRC (brak biblioteki Linux) oraz lss/USD exporter. `dlopen(RTLD_NOW)` waskiej
+biblioteki nadal dziala, a `VkDevice`/kolejka sa tworzone na RTX 5090.

@@ -56,22 +56,21 @@ EXCLUDED=(
   "src/dxvk/rtx_render/rtx_visible_set_exporter.cpp" # Win32 window classes
   "src/dxvk/rtx_render/rtx_system_info.cpp"          # RtlGetVersion/Windows
   "src/dxvk/rtx_render/rtx_reflex.cpp"               # NVIDIA Reflex (NvLL)
-  "src/dxvk/rtx_render/rtx_asset_data_manager.cpp"   # Win32 file mapping
-  "src/dxvk/rtx_render/rtx_file_watch.cpp"           # ReadDirectoryChangesW
+  "src/dxvk/rtx_render/rtx_file_watch.cpp"           # ReadDirectoryChangesW (zastapione przez inotify)
   "src/dxvk/rtx_render/rtx_gpu_profile.cpp"          # NVAPI
-  "src/dxvk/rtx_render/rtx_ngx_wrapper.cpp"          # NGX DLSS/NR SDK
+  "src/dxvk/rtx_render/rtx_ngx_wrapper.cpp"          # NGX DLSS/NR SDK (zastapione przez warstwe Linux)
   "src/dxvk/rtx_render/rtx_gpu_resident_scene.cpp"   # eksperymentalna scena GPU
   "src/dxvk/rtx_render/rtx_remix_api.cpp"            # wymaga D3D9 swapchain
   "src/dxvk/dxvk_openvr.cpp"                         # VR (Windows)
   "src/dxvk/dxvk_openxr.cpp"                         # VR (Windows)
   "src/dxvk/hud/dxvk_hud_renderer.cpp"              # wymaga wygenerowanych czcionek
-  "src/dxvk/imgui/dxvk_imgui.cpp"                    # overlay Win32 (kursory/okna)
+  "src/dxvk/imgui/dxvk_imgui.cpp"                    # overlay Win32 (zastapione przez dxvk_imgui_linux.cpp)
   "src/dxvk/imgui/imgui_impl_win32.cpp"              # Win32 input
   "src/dxvk/imgui/imgui_demo.cpp"                    # demo UI
   "src/dxvk/imgui/implot_demo.cpp"                   # demo UI
   "src/util/com/com_guid.cpp"                        # DXGI/D3D11 COM
   "src/util/com/com_private_data.cpp"                # DXGI/D3D11 COM
-  "src/util/util_aftermath.cpp"                      # Aftermath (Windows)
+  "src/util/util_aftermath.cpp"                      # Aftermath (Windows, zastapione)
   "src/util/util_gdi.cpp"                            # GDI (Windows)
   "src/util/util_luid.cpp"                           # LUID (Windows)
   "src/util/util_messagechannel.cpp"                 # okna Win32
