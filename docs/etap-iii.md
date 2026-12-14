@@ -278,8 +278,85 @@ logi nie są interfejsem). Pokrycie pozostaje **1575/1575 (100 %)**.
 | USDG — plugin | **działa (format + resolver)** |
 | USDG — pakiet i odczyt | **działa (własny pakiet, SHA-256, Storm)** |
 | USDG — tekstury w RTX | ograniczenie UJITSO (udokumentowane) |
-| Natywna kompilacja rdzenia dxvk-remix | **23 moduły, 0 błędów** |
-| Natywny renderer RTX | w toku (błędy języka + D3D9/WSI) |
+| Natywna kompilacja dxvk-remix | **191 modułów, 0 błędów** (29 pominiętych funkcji Windows) |
+| Natywny renderer RTX | w toku; Vulkan i wykrywanie GPU działają natywnie |
 | HdRemix.so | zablokowany do czasu runtime |
 | Remaster / capture | nieprzetestowane (brak danych) |
 | Lokalizacja PL/EN | 100 % |
+
+
+## 11. Kontynuacja portu natywnego runtime (grudzień 2026)
+
+### 11.1. Shadery RTX — oryginalny kompilator NVIDIA
+
+Publiczny Slang (2025.10.4/2025.11/2026.x) nie obsługuje flagi
+`-zero-initialize` używanej przez shadery Remix albo crashuje na
+`volume_restir.comp.slang`. Pobrano więc **dokładny kompilator z pakietu
+NVIDIA** (`rtx-remix-slang`, wersja `slang-2025.10.4-39-g496fab196-win64-remix`)
+przez packman i uruchomiono go przez Wine w prefiksie `.data/wine-slang`
+(narzędzie build-time, nie runtime).
+
+Wynik: **609 nagłówków shaderów RTX** + 44 nagłówki bazowe DXVK, 0 błędów.
+Skrypty: `tools/native/build_shaders.sh`, `tools/native/slangc-wine.sh`.
+W `compile_shaders.py` poprawiono cytowanie ścieżek (spacje w katalogu
+projektu) i obsługę `libslang.so`/`slang.dll`.
+
+### 11.2. Typy i interfejsy D3D9 dla Linuksa
+
+- `tools/native/gen_d3d9_enums.py` generuje enumeracje, struktury i makra
+  D3D9 z nagłówków mingw-w64 (wartości identyczne z Windows SDK).
+- `tools/native/gen_d3d9_interfaces.py` generuje deklaracje 20 interfejsów COM
+  D3D9 z nagłówków Wine (same sygnatury metod; implementacja pozostaje
+  w warstwie Windows).
+- Nowe nagłówki: `src/d3d9/d3d9_enums_linux.h`, `d3d9_extra_linux.h`,
+  `d3d9_interfaces_linux.h`, `d3d9_linux_types.h`.
+
+### 11.3. Wynik kompilacji natywnej
+
+`tools/native/build_dxvk_native.sh`:
+
+| Kategoria | Wynik |
+| --- | --- |
+| `util` + `vulkan` + rdzeń `dxvk` | kompiluje się |
+| `rtx_render` | 80+ modułów |
+| **Razem** | **191 modułów, 0 błędów** |
+| Pominięte (Windows-only) | 29 plików: overlay, file watch, NVAPI, NGX, Reflex, GDI, Sentry, VR, WSI |
+
+Archiwum: `.data/native/dxvk-core/libdxvk_native.a`.
+Biblioteka współdzielona `libdxvk_native.so` (409 MB) linkuje się, ale ma
+813 nierozwiązanych symboli (210 USD, 16 NRC, 136 dxvk/dxso, UI) — nie ładuje
+się jeszcze przez `dlopen`. To lista kolejnych prac, nie blokada danych.
+
+### 11.4. Natywna inicjalizacja Vulkan — RTX 5090 (bez Wine)
+
+`tools/native/probe_vulkan.cpp` używa loadera Vulkan z `dxvk-remix`:
+
+```
+Vulkan devices: 1
+device[0]: NVIDIA GeForce RTX 5090 (vendor 0x10de, device 0x2b85, api 1.4.357)
+exit=0
+```
+
+To pierwszy działający natywny artefakt runtime: instancja Vulkan i wykrycie
+GPU bez D3D9, Wine i Protona. Kolejny krok: `VkDevice` + `RtxContext`
+(wymaga domknięcia linkowania USD/NRC/dxso).
+
+### 11.5. Pozostałe blokady (konkretne)
+
+1. 813 nierozwiązanych symboli w `.so`: biblioteki USD (mamy w Kit),
+   NRC, dxso (kompilator shaderów D3D9) i UI.
+2. `rtx_remix_api.cpp` wymaga `D3D9SwapchainExternal` (presenter).
+3. WSI: `vulkan_presenter.cpp` wymaga warstwy X11/Wayland.
+4. 29 modułów Windows-only — do zastąpienia implementacjami POSIX
+   (file watch przez inotify, mapowanie plików przez mmap, overlay jako
+   warstwa UI Kitu).
+
+### 11.6. Regresja po zmianach
+
+| Test | Wynik |
+| --- | --- |
+| Build natywny dxvk-remix | 191/191, 0 błędów |
+| Sonda Vulkan | RTX 5090, API 1.4.357 |
+| Toolkit headless PL | `app ready`, 0 błędów |
+| Schematy | 23/23 |
+| l10n | 18/18 |
