@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Buduje renderer offscreen (tools/native/remix_offscreen_render.cpp).
+#
+# Linkuje to samo archiwum natywnego runtime co build_runtime_so.sh, wiec
+# wynik korzysta z pelnego RTX Remix: DxvkDevice, RtxContext, scena, path
+# tracing, publiczne API Remix.
+#
+# Uzycie: tools/native/build_offscreen_render.sh
+set -euo pipefail
+
+_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+SRC="$_ROOT/sources/dxvk-remix"
+OUT="${NATIVE_BUILD_DIR:-$_ROOT/.data/native/dxvk-core}"
+OBJ="$OUT/obj"
+USDLIB="$_ROOT/.data/work/toolkit-build/linux-x86_64/release/extscache/omni.usd.libs-1.0.3+6312fa25.lx64.r.cp312/bin"
+PYPLUG="$_ROOT/.data/packman/chk/kit-kernel/110.1.1+production.manylinux_2_35_x86_64.release/kernel/plugins"
+USDPKG="$_ROOT/.data/native/usd-plugins/usdg/usdg.so"
+
+INC=(
+  -I"$SRC/src" -I"$SRC/src/d3d9" -I"$SRC/src/lssusd" -I"$SRC/src/util"
+  -I"$SRC/src/dxvk" -I"$SRC/src/dxvk/rtx_render" -I"$SRC/src/dxvk/shaders"
+  -I"$SRC/src/usd-plugins/usdg/include"
+  -I"$SRC/include" -I"$SRC/include/platform" -I"$SRC/public/include"
+  -I"$SRC/submodules" -I"$SRC/submodules/rtxdi/rtxdi-sdk/include"
+  -I"$SRC/submodules/dlss/include" -I"$SRC/submodules/nrc/Include"
+  -I"$SRC/submodules/nvapi" -I"$SRC/src/tracy"
+  -I"$_ROOT/.data/src/OpenUSD-25.11" -I"$_ROOT/.data/src/oneTBB-2021.13.0/include"
+  -I"$_ROOT/sources/nrd/Include" -I/tmp/usdinc
+  -I"$OUT" -I"$_ROOT/.data/native/dxvk-shaders" -I"$_ROOT/.data/native/dxvk-fonts"
+  -I"$_ROOT/.data/native/dxvk-mdl"
+)
+SAN_FLAGS=()
+if [[ "${NATIVE_SANITIZE:-0}" == "1" ]]; then
+  SAN_FLAGS=(-fsanitize=address -fno-omit-frame-pointer)
+fi
+CXXFLAGS=(-std=c++17 -fPIC -O2 -g -DNDEBUG -w -Wno-changes-meaning
+          -mavx2 -mavx512f -mavx512bw -mavx512vl -msse3 -mssse3 -msse4.1
+          -mbmi -mbmi2 -mlzcnt -mpopcnt
+          "${SAN_FLAGS[@]}"
+          -include "$SRC/src/util/platform/win32_compat.h" "${INC[@]}")
+
+mapfile -t USD_ARR < <(ls "$USDLIB"/libusd_*.so)
+
+echo "== Linkowanie renderera offscreen"
+g++ "${CXXFLAGS[@]}" "$_ROOT/tools/native/remix_offscreen_render.cpp" \
+  "$OUT/libdxvk_native.a" -o "$OUT/remix_offscreen_render" \
+  "${USD_ARR[@]}" "$USDPKG" -L"$USDLIB" -ltbb -L"$PYPLUG" -lpython3.12 \
+  -Wl,-rpath,"$USDLIB" -Wl,-rpath,"$PYPLUG" \
+  -lpthread -ldl -lvulkan -lz
+
+echo "Gotowe: $OUT/remix_offscreen_render"
