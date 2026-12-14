@@ -11,3 +11,5 @@ __pycache__/
 # Artefakty generowane przez sondy natywnego runtime
 *.dxvk-cache
 metrics.txt
+Screenshots/
+rtx-remix/
