@@ -464,3 +464,113 @@ Obslugiwane sa `IN_MODIFY`, `IN_CLOSE_WRITE`, `IN_CREATE`, `IN_DELETE`,
 Pozostale grupy: XeSS (brak biblioteki Linux), Presenter/WSI, GpuResidentScene,
 NRC (brak biblioteki Linux) oraz lss/USD exporter. `dlopen(RTLD_NOW)` waskiej
 biblioteki nadal dziala, a `VkDevice`/kolejka sa tworzone na RTX 5090.
+
+## 14. Tworzenie DxvkDevice, API Remix i renderer offscreen
+
+### 14.1. Rozszerzenia urzadzenia i provider platformy
+
+`DxvkAdapter::createDevice` wypelnial stala tablice 43 wskaznikow, z ktorych
+trzy (`VK_KHR_deferred_host_operations`, `VK_KHR_acceleration_structure`,
+`VK_KHR_ray_query`) byly objete `#ifdef _WIN64`. Na Linuksie na koncu listy
+zostawaly puste wpisy (`Null Vulkan extension entry at index 40..42`).
+Lista jest teraz `std::vector`, a warunek obejmuje `_WIN64` i `__x86_64__`.
+Win32 WSI zastapil provider `Linux offscreen` (`dxvk_linux_exts.cpp`), ktory
+nie dodaje rozszerzen powierzchni; instancja Vulkan tworzy sie bez
+`VK_KHR_win32_surface`.
+
+### 14.2. Pamiec i zamkniecie runtime (AddressSanitizer)
+
+Po pierwszym udanym `DxvkDevice` proces padal w `Metrics::ShaderCompileScope`
+(usa z `std::unordered_map`). Budowa z `-fsanitize=address` (opcja
+`NATIVE_SANITIZE=1` w skryptach natywnych) wskazala `heap-use-after-free`
+na tablicy kubełkow mapy: statyk procesu byl niszczony, gdy watki kompilacji
+shaderow nadal dzialaly.
+
+Przyczyny byly dwie:
+
+1. `DxvkStateCache::m_workerCompilingRemixShaders` bylo niezainicjalizowanym
+   `std::atomic<uint32_t>` (przed C++20 wartosc nieokreslona). Smieciowa
+   wartosc sprawiala, ze `RtxContext::injectRTX` uznawal kompilacje shaderow
+   za trwajaca i pomijal kazda klatke. Inicjalizacja `{0}` naprawia render.
+2. Na Windows `D3D9DeviceEx::~D3D9DeviceEx` wykonuje `waitForIdle()` oraz
+   `getCommon()->onDestroy()`. Na Linuksie nikt tego nie wolal, wiec zachowane
+   konteksty (`GeometryInitializer`, `GeometryUtils`) trzymaly licznik
+   referencji urzadzenia, a watki przezywaly statyki procesu.
+
+Dodano `dxvk::shutdownNativeRuntime(device)` (idempotentne `waitForIdle` +
+`onDestroy`). Sonda urzadzenia i renderer offscreen wywoluja je przed
+zwolnieniem `Rc<DxvkDevice>`; ASan nie zglasza juz zadnego bledu, a zamkniecie
+jest deterministyczne.
+
+Dodatkowo NRC zglasza teraz jawnie brak wsparcia na Linuksie (biblioteka
+NVIDIA NRC ma tylko binaria Windows), zamiast falszywego „supported”.
+
+### 14.3. Publiczne API Remix bez D3D9
+
+`rtx_remix_api.cpp` kompiluje sie na Linuksie:
+
+* `RemixApiDevice` (`rtx_remix_api_device.h`) to fasada `DxvkDevice` +
+  `RtxContext` z natychmiastowym `EmitCs`, uzywana zamiast `D3D9DeviceEx`,
+* sciezki D3D9 (startup z HWND, Present, swapchain, AOV copy) sa objete
+  `#ifdef _WIN32`, a na Linuksie `remixapi_Startup` zwraca jawny blad,
+* host rejestruje urzadzenie przez `remixapi_dxvk_RegisterNativeDevice(void*
+  dxvkDevice, void* rtxContext)`,
+* poprawiono `sizeof T` na `sizeof(T)` (GCC odrzuca pierwsza forme z
+  `remix_c.h`).
+
+Dzieki temu dostepne sa `CreateMesh`, `CreateMaterial`, `DrawInstance`,
+`CreateLight`, `DrawLightInstance`, `SetupCamera`, `CreateTextureFromFile`,
+warstwy konfiguracji i operacje GPU-resident.
+
+### 14.4. Renderer offscreen (`remix_offscreen_render`)
+
+`tools/native/remix_offscreen_render.cpp` (budowany przez
+`tools/native/build_offscreen_render.sh`):
+
+1. tworzy `DxvkInstance`, `DxvkAdapter`, `DxvkDevice`, `RtxContext`,
+2. rejestruje kontekst w API Remix i inicjalizuje biblioteke,
+3. buduje scene: podloze 24x24, metaliczna kula, szescian, mala emisyjna kula,
+   swiatlo dystansowe (slonce) i swiatlo kopulowe (tlo),
+4. zwieksza licznik prezentacji i ustawia kamere na kazda klatke
+   (`RtxContext` pomija klatke juz wstrzyknieta, a kamera jest wazna tylko dla
+   biezacego numeru klatki),
+5. czeka na warianty shaderow sceny, renderuje do obrazu
+   `VK_FORMAT_B8G8R8A8_SRGB` (tone mapper Remix zapisuje wartosci liniowe,
+   blit do sRGB wykonuje transfer),
+6. kopiuje obraz do pamieci hosta i zapisuje PNG (wlasny zapis z zlib),
+7. opcjonalnie (`OFFSCREEN_DUMP_RTX=1`) zrzuca wewnetrzne bufory RTX:
+   finalny, albedo, normalne, glebie liniowa, diffuse i specular.
+
+Stan obecny: pelny lancuch dziala bez Wine i bez powierzchni — urzadzenie,
+kontekst, API, scena (4 powierzchnie, TLAS zbudowany, kamera wazna), sciezka
+pathtracingu, odczyt i PNG. Ostatni test 320x180 daje jednak obraz prawie
+czarny, a zrzuty `m_primaryAlbedo`, `m_primaryWorldShadingNormal`,
+`diffuse` i `specular` sa wyzerowane (polowa rozdzielczosci), przy
+`m_primaryLinearViewZ` wskazujacym „brak trafienia”. Oznacza to, ze promienie
+kamery nie trafiaja w geometrie mimo zbudowanego TLAS — to glowny otwarty
+punkt przed pierwszym poprawnym obrazem.
+
+### 14.5. Testy POSIX
+
+`tools/native/run_posix_tests.sh` buduje i uruchamia 155 sprawdzen:
+
+* `MappedFile` (`util_posix_file.cpp`): brak pliku, pusty plik, niezgodny
+  rozmiar, katalog, poprawny odczyt 1 MiB, mapowanie 512 MiB pliku z dziurami,
+  8 watkow x 200 rownoleglych mapowan, atomowa podmiana pliku (stare
+  mapowanie nadal widzi stara tresc),
+* `parseInotifyBuffer`: wiele zdarzen, obciecie w polowie naglowka i nazwy,
+  `IN_Q_OVERFLOW`, pusty bufor,
+* `InotifyWatcher` (`util_inotify_watcher.cpp`): zdarzenia na zywo, atomowy
+  `rename`, 200 plikow, dodawanie/usuwanie obserwacji rownolegle z zapisem,
+  faktyczne przelanie kolejki jadra (`IN_Q_OVERFLOW` po 20 000 plikach).
+
+`AssetDataManager` i `FileWatch` nie korzystaja jeszcze z tych helperow
+(istnieja dwie implementacje logiki) — podpiecie ich jest zaplanowane.
+
+### 14.6. Zmiany w commitach
+
+* `dxvk-remix`: `7377f2c` (provider offscreen, lista rozszerzen, warstwy
+  NRC/XeSS), `5cff886` (helpery POSIX), `4f4c594` (API Remix bez D3D9),
+  `2e56f90` (NRC unavailable), `d844530` (zamkniecie runtime, licznik shaderow).
+* projekt: `b889ad6` (renderer offscreen), `7d5ebf7` (testy POSIX,
+  `rebuild_object.sh`, opcje sanitizerow).
