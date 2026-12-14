@@ -1,0 +1,86 @@
+diff --git a/src/dxvk/rtx_render/rtx_initializer.cpp b/src/dxvk/rtx_render/rtx_initializer.cpp
+index 2203fe7404453aff7d30253524feb85c2308c2d9..ca37452cd80b33e73aaf5dcc1ba4ee855d91753f 100644
+--- a/src/dxvk/rtx_render/rtx_initializer.cpp
++++ b/src/dxvk/rtx_render/rtx_initializer.cpp
+@@ -69,16 +69,17 @@ namespace dxvk {
+   void RtxInitializer::initialize() {
+     ShaderManager::getInstance()->setDevice(m_device);
+ 
++    DxvkObjects* pCommon = m_device->getCommon();
++
+ #ifdef WITH_RTXIO
+     if (RtxIo::enabled()) {
+       RtxIo::get().initialize(m_device);
+     }
++#endif
+     // start async before starting asset loading
+-    DxvkObjects* pCommon = m_device->getCommon();
+     pCommon->getTextureManager().startAsync();
+-#endif
+ 
+-    m_device->getCommon()->getGeometryInitializer().start();
++    pCommon->getGeometryInitializer().start();
+ 
+     const VkPhysicalDeviceProperties& gpuProperties = m_device->adapter()->devicePropertiesExt().core.properties;
+     GpuOverrides::setCurrentGpu(gpuProperties.vendorID, gpuProperties.deviceID);
+diff --git a/src/dxvk/rtx_render/rtx_texture_manager.cpp b/src/dxvk/rtx_render/rtx_texture_manager.cpp
+index c24812fd731a8e4844e45797eed1231586329256..f0347c2e31644cdb2172500b33bf254e6bba230f 100644
+--- a/src/dxvk/rtx_render/rtx_texture_manager.cpp
++++ b/src/dxvk/rtx_render/rtx_texture_manager.cpp
+@@ -942,7 +942,9 @@ namespace dxvk {
+   RtxTextureManager::RtxTextureManager(DxvkDevice* pDevice)
+     : CommonDeviceObject(pDevice)
+     , m_asyncThread{}
++#ifdef WITH_RTXIO
+     , m_asyncThread_rtxio{}
++#endif
+   {
+     m_sf.m_related = std::make_unique<uint16_t[]>(SAMPLER_FEEDBACK_MAX_TEXTURE_COUNT * SAMPLER_FEEDBACK_RELATED_PER_TEX);
+     m_sf.m_levelSums = std::make_unique<uint32_t[]>(SAMPLER_FEEDBACK_MAX_TEXTURE_COUNT * SAMPLER_FEEDBACK_LEVEL_COUNT);
+@@ -956,9 +958,12 @@ namespace dxvk {
+   }
+ 
+   void RtxTextureManager::startAsync() {
++#ifdef WITH_RTXIO
+     if (RtxIo::enabled()) {
+       m_asyncThread_rtxio = new AsyncRunner_RTXIO{ m_device };
+-    } else {
++    } else
++#endif
++    {
+       m_asyncThread = new AsyncRunner{ m_device };
+     }
+   }
+@@ -967,7 +972,9 @@ namespace dxvk {
+     FileWatch::get().clearTextureManager(this);
+ 
+     delete m_asyncThread;
++#ifdef WITH_RTXIO
+     delete m_asyncThread_rtxio;
++#endif
+   }
+ 
+   static ManagedTexture::State processManagedTextureState(ManagedTexture* tex) {
+@@ -1010,8 +1017,10 @@ namespace dxvk {
+     texture->m_state = ManagedTexture::State::kQueuedForUpload;
+     if (m_asyncThread) {
+       m_asyncThread->queueAdd(texture, async);
++#ifdef WITH_RTXIO
+     } else if (m_asyncThread_rtxio) {
+       m_asyncThread_rtxio->queueAdd(texture, async);
++#endif
+     } else {
+       assert(0);
+     }
+@@ -1044,9 +1053,11 @@ namespace dxvk {
+ 
+         tex->m_state = ManagedTexture::State::kVidMem;
+       }
++#ifdef WITH_RTXIO
+     } else if (m_asyncThread_rtxio) {
+       m_asyncThread_rtxio->syncPoint(RtxOptions::alwaysWaitForAsyncTextures());
+       m_asyncThread_rtxio->finalizeReadyRtxioTextures(ctx);
++#endif
+     }
+   }
+ 

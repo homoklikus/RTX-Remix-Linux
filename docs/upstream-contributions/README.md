@@ -1,0 +1,61 @@
+# RTX Remix upstream contributions (local drafts, not published)
+
+This directory contains audit materials for confirmed upstream defects in
+NVIDIA RTX Remix (`nvidiagame/rtx-remix`). Nothing here has been published to
+GitHub or sent to NVIDIA. The Polish audit report is
+[`../audyt-bledow-upstream.md`](../audyt-bledow-upstream.md).
+
+## Baselines
+
+- Port baseline: `a64c875458d05553cc050b740ca989a930dd0b3b` (2026-12-14 snapshot).
+- Current upstream `origin/main`: `99ef3236bbb03c2a0ed37c672a0ddbc077dc1545` (2026-12-14).
+- Every source file touched by the patches is identical between these two
+  revisions, so each patch applies cleanly to both.
+
+## Patch series
+
+Each patch is an independent, minimal fix intended to be Windows-compatible
+(MSVC and Clang/GCC). All patches were checked individually and sequentially
+with `git apply --check` against both `a64c875` and `99ef323`.
+
+| Patch | Finding | Issue | PR draft | Regression test |
+|---|---|---|---|---|
+| `patches/0001-dxvk-raytracing-initialize-m_isCompiled.patch` | A: uninitialized `DxvkRaytracingPipeline::m_isCompiled` | `issues/issue-01-*.md` | `prs/pr-01-*.md` | `tests/test_uninitialized_atomics.cpp` |
+| `patches/0002-dxvk-state-cache-initialize-remix-shader-counter.patch` | B: uninitialized `DxvkStateCache::m_workerCompilingRemixShaders` | `issues/issue-02-*.md` | `prs/pr-01-*.md` | `tests/test_uninitialized_atomics.cpp` |
+| `patches/0003-rtx-initializer-support-enable_rtxio-false.patch` | E: `-Denable_rtxio=false` build/runtime break | `issues/issue-03-*.md` | `prs/pr-02-*.md` | build matrix `enable_rtxio=false`; source inspection |
+| `patches/0004-rtx-asset-data-manager-filewatch-destruction-order.patch` | G: `AssetDataManager`/`FileWatch` static destruction order | `issues/issue-04-*.md` | `prs/pr-03-*.md` | `tests/test_singleton_destruction_order.cpp` |
+| `patches/0005-rtx-texture-manager-stop-async-runners-on-destroy.patch` | H: async runner holds `Rc<DxvkDevice>` cycle | `issues/issue-05-*.md` | `prs/pr-04-*.md` | teardown run with `[N] common device objects` check |
+| `patches/0006-d3d9-enable-shader-draw-parameters.patch` | I: D3D9 does not enable `shaderDrawParameters` | `issues/issue-06-*.md` | `prs/pr-05-*.md` | `tests/scan_shader_capability.py` + Validation Layers |
+| `patches/0007-d3d11-fix-shader-draw-parameters-feature-field.patch` | I: D3D11 compile error after feature-struct change | `issues/issue-07-*.md` | `prs/pr-05-*.md` | `-Denable_d3d11=true` compile |
+| `patches/0008-dxvk-enable-ray-tracing-invocation-reorder-feature.patch` | I: SER extension enabled without Vulkan feature | `issues/issue-08-*.md` | `prs/pr-05-*.md` | Vulkan Validation Layers with HitObject/ReorderThread |
+| `patches/0009-util-threadpool-initialize-m_numTasks.patch` | extra: uninitialized `WorkerThreadPool::m_numTasks` | `issues/issue-09-*.md` | `prs/pr-01-*.md` | `tests/test_threadpool_num_tasks.cpp` |
+| `patches/0010-cpp-use-parentheses-for-type-sizeof.patch` | extra: MSVC-only `sizeof type` syntax | `issues/issue-10-*.md` | `prs/pr-06-*.md` | GCC/Clang compile |
+| `patches/0011-dxvk-adapter-use-vector-for-extension-list.patch` | J: null entries in 43-slot extension table without `_WIN64` | `issues/issue-11-*.md` | `prs/pr-07-*.md` | `tests/test_extension_array_null.cpp` |
+
+## Tests
+
+Run the reproductions against this checkout:
+
+```bash
+docs/upstream-contributions/tests/run_tests.sh
+```
+
+Expected on unpatched sources/in-tree headers: 10 passed, 0 failed (the C++17
+uninitialized-atomic, non-Win64 extension table, singleton abort and in-tree
+`m_numTasks` tests reproduce the bugs; C++20/`_WIN64`/fixed-model runs are
+controls). After applying patch `0009` to `sources/dxvk-remix`, set
+`EXPECT_FIXED=1` to expect the in-tree `WorkerThreadPool::m_numTasks` test to
+pass. The standalone model tests always reproduce their upstream model/control.
+
+For patch application verification:
+
+```bash
+for p in docs/upstream-contributions/patches/*.patch; do
+  git -C .data/audit-upstream/upstream.git/verify-base apply --check "$PWD/$p"
+  git -C .data/audit-upstream/upstream.git/verify-main apply --check "$PWD/$p"
+done
+```
+
+## Publication status
+
+All files are local drafts. Do not publish them without explicit user approval.

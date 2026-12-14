@@ -1,0 +1,13 @@
+diff --git a/src/dxvk/dxvk_state_cache.h b/src/dxvk/dxvk_state_cache.h
+index 73c0751449d33a9a1e1e4fb53d1138fa7df3a0a2..1f5cec2bbd3401c895d2520935dae16a72d9a920 100644
+--- a/src/dxvk/dxvk_state_cache.h
++++ b/src/dxvk/dxvk_state_cache.h
+@@ -185,7 +185,7 @@ namespace dxvk {
+     // NV-DXVK end
+     std::atomic<uint32_t>             m_workerBusy;
+     // NV-DXVK start
+-    std::atomic<uint32_t>             m_workerCompilingRemixShaders;
++    std::atomic<uint32_t>             m_workerCompilingRemixShaders{0};
+     // NV-DXVK end
+     std::vector<dxvk::thread>         m_workerThreads;
+ 

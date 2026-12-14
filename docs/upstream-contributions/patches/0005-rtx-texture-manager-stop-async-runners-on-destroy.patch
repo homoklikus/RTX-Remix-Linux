@@ -1,0 +1,48 @@
+diff --git a/src/dxvk/dxvk_device.cpp b/src/dxvk/dxvk_device.cpp
+index 6b189fdc3874f749d873160d2843e3f36b706e3e..3c5ef7e3d6bcc4eb803245e45a895cc9f32a8f52 100644
+--- a/src/dxvk/dxvk_device.cpp
++++ b/src/dxvk/dxvk_device.cpp
+@@ -609,6 +609,8 @@ namespace dxvk {
+     getSceneManager().onDestroy();
+     getGeometryInitializer().onDestroy();
+ 
++    m_textureManager->onDestroy();
++
+     m_primaryDirectLightDenoiser.get().onDestroy();
+     m_primaryIndirectLightDenoiser.get().onDestroy();
+     m_primaryCombinedLightDenoiser.get().onDestroy();
+diff --git a/src/dxvk/rtx_render/rtx_texture_manager.cpp b/src/dxvk/rtx_render/rtx_texture_manager.cpp
+index c24812fd731a8e4844e45797eed1231586329256..306ec75382049709ebb15a1f52e8ba29533726bd 100644
+--- a/src/dxvk/rtx_render/rtx_texture_manager.cpp
++++ b/src/dxvk/rtx_render/rtx_texture_manager.cpp
+@@ -979,6 +979,15 @@ namespace dxvk {
+     return tex->m_state;
+   }
+ 
++  void RtxTextureManager::onDestroy() {
++    delete m_asyncThread;
++    m_asyncThread = nullptr;
++#ifdef WITH_RTXIO
++    delete m_asyncThread_rtxio;
++    m_asyncThread_rtxio = nullptr;
++#endif
++  }
++
+   void RtxTextureManager::scheduleTextureLoad(const Rc<ManagedTexture>& texture, bool async, bool forceUnload) {
+     if (!texture.ptr()) {
+       return;
+diff --git a/src/dxvk/rtx_render/rtx_texture_manager.h b/src/dxvk/rtx_render/rtx_texture_manager.h
+index 1b1d81c66f8dd29753cf9879c4abf9f81820e6c2..68d47f02163d681816c7a95cadcf68b6887e3c86 100644
+--- a/src/dxvk/rtx_render/rtx_texture_manager.h
++++ b/src/dxvk/rtx_render/rtx_texture_manager.h
+@@ -66,6 +66,10 @@ namespace dxvk {
+ 
+     void startAsync();
+ 
++    // Stops the async texture worker and releases staging buffers that hold
++    // an Rc<DxvkDevice> reference; called before device teardown.
++    void onDestroy();
++
+     /**
+       * \return Linearized table of textures in the texture cache.
+       */

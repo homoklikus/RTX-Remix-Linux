@@ -1,0 +1,13 @@
+diff --git a/src/util/util_threadpool.h b/src/util/util_threadpool.h
+index 4dfdff42fd0542475a63eed77f397cf46a7db6a3..53a519f105e2ecbdde323b30d54cbbbb3ff36947 100644
+--- a/src/util/util_threadpool.h
++++ b/src/util/util_threadpool.h
+@@ -499,6 +499,6 @@ namespace dxvk {
+     //  2. Use of mutex, and CVs, incur overhead thats unacceptable
+     std::vector<QueuePtr> m_workerTasks;
+     // Written for every task by the scheduling thread and the workers.
+-    alignas(CACHE_LINE_SIZE) std::atomic_uint32_t m_numTasks;
++    alignas(CACHE_LINE_SIZE) std::atomic_uint32_t m_numTasks{ 0 };
+   };
+ } //dxvk
+\ No newline at end of file

@@ -1,0 +1,14 @@
+diff --git a/src/d3d9/d3d9_device.cpp b/src/d3d9/d3d9_device.cpp
+index a428913144ec0c207847e1693ded39abfc7e202c..88559920a2abcaa3b0492cf858ffff9a7673d154 100644
+--- a/src/d3d9/d3d9_device.cpp
++++ b/src/d3d9/d3d9_device.cpp
+@@ -4353,6 +4353,9 @@ namespace dxvk {
+     enabled.extDepthClipEnable.depthClipEnable = supported.extDepthClipEnable.depthClipEnable;
+     enabled.vulkan12Features.hostQueryReset = supported.vulkan12Features.hostQueryReset;
+ 
++    // Remix vertex shaders use SPIR-V DrawParameters (gl_BaseVertex/gl_BaseInstance).
++    enabled.vulkan11Features.shaderDrawParameters = VK_TRUE;
++
+     // SM2 level hardware
+     enabled.core.features.occlusionQueryPrecise = VK_TRUE;
+ 

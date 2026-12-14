@@ -1,0 +1,14 @@
+diff --git a/src/dxvk/dxvk_raytracing.cpp b/src/dxvk/dxvk_raytracing.cpp
+index 9f0ec81fa28b14f58f5db1f245f9e9e47c4fd9c1..bc15aaa1ad2d4d45dd206daae09655b7f89b3b41 100644
+--- a/src/dxvk/dxvk_raytracing.cpp
++++ b/src/dxvk/dxvk_raytracing.cpp
+@@ -154,7 +154,8 @@ namespace dxvk {
+   DxvkRaytracingPipeline::DxvkRaytracingPipeline(
+     DxvkPipelineManager* pipeMgr,
+     const DxvkRaytracingPipelineShaders& shaders)
+-    : m_vkd(pipeMgr->m_device->vkd())
++    : m_isCompiled(false)
++    , m_vkd(pipeMgr->m_device->vkd())
+     , m_pipeMgr(pipeMgr)
+     , m_shaders(shaders) {
+     createLayout();

@@ -1,0 +1,14 @@
+diff --git a/src/dxvk/rtx_render/rtx_asset_data_manager.cpp b/src/dxvk/rtx_render/rtx_asset_data_manager.cpp
+index c083dd8150d44fc1dbf5c8530c5cd2c28e753ad7..d50a13c838c175dc25a00f06d23078f8fd57e118 100644
+--- a/src/dxvk/rtx_render/rtx_asset_data_manager.cpp
++++ b/src/dxvk/rtx_render/rtx_asset_data_manager.cpp
+@@ -655,6 +655,9 @@ namespace dxvk {
+   };
+ 
+   AssetDataManager::AssetDataManager() {
++    // FileWatch is used by ~AssetDataManager(); construct it first so that it
++    // is destroyed after AssetDataManager regardless of static init order.
++    (void) FileWatch::get();
+   }
+ 
+   AssetDataManager::~AssetDataManager() {

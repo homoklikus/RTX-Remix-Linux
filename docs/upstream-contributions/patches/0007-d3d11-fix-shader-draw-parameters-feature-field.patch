@@ -1,0 +1,13 @@
+diff --git a/src/d3d11/d3d11_device.cpp b/src/d3d11/d3d11_device.cpp
+index e6bfc9786b7cfd8bf4cfc621523e61ab13223662..221d4d13d7b5673d166c50534f0601a430bdb6ae 100644
+--- a/src/d3d11/d3d11_device.cpp
++++ b/src/d3d11/d3d11_device.cpp
+@@ -1927,7 +1927,7 @@ namespace dxvk {
+     enabled.core.features.shaderStorageImageWriteWithoutFormat    = VK_TRUE;
+     enabled.core.features.depthBounds                             = supported.core.features.depthBounds;
+ 
+-    enabled.shaderDrawParameters.shaderDrawParameters             = VK_TRUE;
++    enabled.vulkan11Features.shaderDrawParameters                 = VK_TRUE;
+ 
+     enabled.extMemoryPriority.memoryPriority                      = supported.extMemoryPriority.memoryPriority;
+ 

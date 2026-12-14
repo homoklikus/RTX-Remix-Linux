@@ -1,0 +1,54 @@
+diff --git a/src/dxvk/dxvk_adapter.cpp b/src/dxvk/dxvk_adapter.cpp
+index ff0977d9dce1a0748a0366f05377f03a6c1b52e8..295fba09938a3b869275f6fa69aa33290af3f967 100644
+--- a/src/dxvk/dxvk_adapter.cpp
++++ b/src/dxvk/dxvk_adapter.cpp
+@@ -506,6 +506,9 @@ namespace dxvk {
+     // NV-DXVK start: Indirect ray dispatch support
+     enabledFeatures.khrDeviceRayTracingPipelineFeatures.rayTracingPipelineTraceRaysIndirect = m_deviceFeatures.khrDeviceRayTracingPipelineFeatures.rayTracingPipelineTraceRaysIndirect;
+     // NV-DXVK end
++    // NV-DXVK start: shader execution reordering
++    enabledFeatures.nvRayTracingInvocationReorder.rayTracingInvocationReorder = m_deviceFeatures.nvRayTracingInvocationReorder.rayTracingInvocationReorder;
++    // NV-DXVK end
+     enabledFeatures.vulkan12Features.scalarBlockLayout = m_deviceFeatures.vulkan12Features.scalarBlockLayout;
+     enabledFeatures.vulkan12Features.uniformBufferStandardLayout = m_deviceFeatures.vulkan12Features.uniformBufferStandardLayout;
+     
+@@ -567,6 +570,11 @@ namespace dxvk {
+         enabledFeatures.khrDeviceRayTracingPipelineFeatures.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.khrDeviceRayTracingPipelineFeatures);
+     }
+ 
++    if (devExtensions.nvRayTracingInvocationReorder) {
++      enabledFeatures.nvRayTracingInvocationReorder.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_INVOCATION_REORDER_FEATURES_NV;
++      enabledFeatures.nvRayTracingInvocationReorder.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.nvRayTracingInvocationReorder);
++    }
++
+     if (devExtensions.ext4444Formats) {
+       enabledFeatures.ext4444Formats.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_4444_FORMATS_FEATURES_EXT;
+       enabledFeatures.ext4444Formats.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.ext4444Formats);
+@@ -1234,6 +1242,11 @@ namespace dxvk {
+       m_deviceFeatures.extShaderAtomicFloat.pNext = std::exchange(m_deviceFeatures.core.pNext, &m_deviceFeatures.extShaderAtomicFloat);
+     }
+ 
++    if (m_deviceExtensions.supports(VK_NV_RAY_TRACING_INVOCATION_REORDER_EXTENSION_NAME)) {
++      m_deviceFeatures.nvRayTracingInvocationReorder.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_INVOCATION_REORDER_FEATURES_NV;
++      m_deviceFeatures.nvRayTracingInvocationReorder.pNext = std::exchange(m_deviceFeatures.core.pNext, &m_deviceFeatures.nvRayTracingInvocationReorder);
++    }
++
+     m_vki->vkGetPhysicalDeviceFeatures2(m_handle, &m_deviceFeatures.core);
+   }
+ 
+diff --git a/src/dxvk/dxvk_device_info.h b/src/dxvk/dxvk_device_info.h
+index 5f9f381ba6cc92392017a4e3bbc40223c1fe581c..85dac8b53970c1e2d34831fcb0033411b0fbb2cc 100644
+--- a/src/dxvk/dxvk_device_info.h
++++ b/src/dxvk/dxvk_device_info.h
+@@ -61,6 +61,10 @@ namespace dxvk {
+     // NV-DXVK start: opacity micromap
+     VkPhysicalDeviceSynchronization2FeaturesKHR               khrSynchronization2;
+     // NV-DXVK end
++
++    // NV-DXVK start: shader execution reordering
++    VkPhysicalDeviceRayTracingInvocationReorderFeaturesNV     nvRayTracingInvocationReorder;
++    // NV-DXVK end
+   };
+ 
+ }
+\ No newline at end of file

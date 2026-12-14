@@ -1,0 +1,22 @@
+diff --git a/src/dxvk/dxvk_adapter.cpp b/src/dxvk/dxvk_adapter.cpp
+index ff0977d9dce1a0748a0366f05377f03a6c1b52e8..0283620e6d4189f0e42fb12a795cd2f7a01a126f 100644
+--- a/src/dxvk/dxvk_adapter.cpp
++++ b/src/dxvk/dxvk_adapter.cpp
+@@ -351,7 +351,7 @@ namespace dxvk {
+           DxvkDeviceFeatures  enabledFeatures) {
+     DxvkDeviceExtensions devExtensions;
+ 
+-    std::array<DxvkExt*, 43> devExtensionList = {{
++    std::vector<DxvkExt*> devExtensionList = {
+       &devExtensions.amdMemoryOverallocationBehaviour,
+       &devExtensions.amdShaderFragmentMask,
+       &devExtensions.ext4444Formats,
+@@ -397,7 +397,7 @@ namespace dxvk {
+       &devExtensions.khrExternalSemaphore,
+       &devExtensions.khrExternalSemaphoreWin32,
+       &devExtensions.extShaderAtomicFloat,
+-    }};
++    };
+ 
+     // Only enable Cuda interop extensions in 64-bit builds in
+     // order to avoid potential driver or address space issues.
