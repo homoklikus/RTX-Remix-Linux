@@ -4,6 +4,7 @@
 #include "dxvk_instance.h"
 #include "dxvk_adapter.h"
 #include "dxvk_device.h"
+#include "dxvk_native_runtime.h"
 #include "util/log/log.h"
 
 extern "C" int remixNativeCreateDevice() {
@@ -24,6 +25,16 @@ extern "C" int remixNativeCreateDevice() {
       return -3;
     }
     std::printf("DxvkDevice created\n");
+
+    // Deterministyczne zamkniecie: bez tego watki kompilacji shaderow moga
+    // przezyc urzadzenie i wyscig z destruktorami statykow przy wyjsciu.
+    // To samo, co D3D9DeviceEx::~D3D9DeviceEx na Windows: zamyka podsystemy
+    // RTX (watki, zachowane konteksty) przed zwolnieniem urzadzenia.
+    dxvk::shutdownNativeRuntime(device);
+    device = dxvk::Rc<dxvk::DxvkDevice>();
+    adapter = dxvk::Rc<dxvk::DxvkAdapter>();
+    instance = dxvk::Rc<dxvk::DxvkInstance>();
+    std::printf("DxvkDevice destroyed\n");
     return 0;
   } catch (const std::exception& e) {
     std::fprintf(stderr, "exception: %s\n", e.what());

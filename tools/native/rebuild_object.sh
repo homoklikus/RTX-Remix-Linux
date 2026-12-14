@@ -11,7 +11,7 @@ set -euo pipefail
 _SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 ROOT="$(cd "$_SCRIPT_DIR/../.." && pwd -P)"
 SRC="$ROOT/sources/dxvk-remix"
-OUT="$ROOT/.data/native/dxvk-core"
+OUT="${NATIVE_BUILD_DIR:-$ROOT/.data/native/dxvk-core}"
 OBJ="$OUT/obj"
 SHADERS="$ROOT/.data/native/dxvk-shaders"
 
@@ -47,11 +47,15 @@ INC=(
 )
 DEFS=(-DNOMINMAX -D_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR -DNDEBUG)
 SIMD=(-mavx2 -mavx512f -mavx512bw -mavx512vl -msse3 -mssse3 -msse4.1 -mbmi -mbmi2 -mlzcnt -mpopcnt)
-CXXFLAGS=(-std=c++17 -fPIC -O2 -g -w -Wno-changes-meaning -include "$SRC/src/util/platform/win32_compat.h" "${INC[@]}" "${DEFS[@]}" "${SIMD[@]}")
+SAN_FLAGS=()
+if [[ "${NATIVE_SANITIZE:-0}" == "1" ]]; then
+  SAN_FLAGS=(-fsanitize=address -fno-omit-frame-pointer -O1)
+fi
+CXXFLAGS=(-std=c++17 -fPIC -O2 -g -w -Wno-changes-meaning "${SAN_FLAGS[@]}" -include "$SRC/src/util/platform/win32_compat.h" "${INC[@]}" "${DEFS[@]}" "${SIMD[@]}")
 
 cd "$SRC"
 if [[ "$FILE" == *.c ]]; then
-  gcc -std=c11 -fPIC -O2 -w "${INC[@]}" -c "$FILE" -o "$OBJFILE"
+  gcc -std=c11 -fPIC -O2 -w "${SAN_FLAGS[@]}" "${INC[@]}" -c "$FILE" -o "$OBJFILE"
 else
   g++ "${CXXFLAGS[@]}" -c "$FILE" -o "$OBJFILE"
 fi
