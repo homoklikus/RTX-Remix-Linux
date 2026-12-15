@@ -134,4 +134,16 @@ async def main() -> None:
     omni.kit.app.get_app().post_quit(0)
 
 
-asyncio.ensure_future(main())
+async def safe_main() -> None:
+    """Uruchamia test i konczy aplikacje takze po wyjatku (bez czekania na timeout)."""
+    try:
+        await main()
+    except Exception as exc:  # noqa: BLE001 - kazdy blad ma zakonczyc test
+        import traceback
+
+        traceback.print_exc()
+        print("PROBE FAIL: wyjatek testu:", repr(exc))
+        omni.kit.app.get_app().post_quit(1)
+
+
+asyncio.ensure_future(safe_main())

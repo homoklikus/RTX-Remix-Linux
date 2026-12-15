@@ -1,0 +1,303 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RTX Remix Linux port <port@localhost>
+Date: Wed, 16 Dec 2026 00:38:56 +0100
+Subject: [PATCH 12/12] omni.flux.nvtt.core: OpenEXR/HDR and BC6H_UF16 on Linux
+
+NVTT is Windows-only. On Linux:
+- OpenEXR/Radiance HDR read/write (convert_to_openexr, read_linear_image,
+  write_openexr) use the distribution's libfreeimage (same C API as the
+  FreeImage.dll shipped with NVTT, built with OpenEXR). Outside Windows the
+  wide-character FreeImage entry points are stubs, so paths go through the
+  byte variants.
+- BC6H_UF16 (skybox textures) is encoded by the native rtx_bc6h tool
+  (DirectXTex BC6H codec); sRGB sources are linearised first, like NVTT.
+- Linear sources for 8-bit formats (BC4/BC5/BC7) are read through FreeImage
+  and converted (to sRGB for gamma-encoded output) before rtx_texconv.
+---
+ .../omni/flux/nvtt/core/library.py            | 186 +++++++++++++++---
+ 1 file changed, 162 insertions(+), 24 deletions(-)
+
+diff --git a/source/extensions/omni.flux.nvtt.core/omni/flux/nvtt/core/library.py b/source/extensions/omni.flux.nvtt.core/omni/flux/nvtt/core/library.py
+index 419f984..39212e0 100644
+--- a/source/extensions/omni.flux.nvtt.core/omni/flux/nvtt/core/library.py
++++ b/source/extensions/omni.flux.nvtt.core/omni/flux/nvtt/core/library.py
+@@ -42,6 +42,7 @@ import pathlib
+ import shutil
+ import struct
+ import subprocess
++import tempfile
+ import threading
+ 
+ import carb
+@@ -57,6 +58,8 @@ _LIBRARY_GLOB = "nvtt3*.dll"
+ # NVTT reads images through stb_image, which has no OpenEXR reader. The FreeImage.dll in the same
+ # directory reads every OpenEXR compression as exact 32 bit float values.
+ _FREEIMAGE_LIBRARY = "FreeImage.dll"
++# Linux: the same FreeImage C API from the distribution package (libfreeimage3, built with OpenEXR).
++_FREEIMAGE_LINUX_LIBRARIES = ("libfreeimage.so.3", "libfreeimage.so")
+ # FREE_IMAGE_FORMAT values. FreeImage_GetFileTypeU reads them from the file header, not the suffix.
+ _FIF_HDR = 26
+ _FIF_EXR = 29
+@@ -289,6 +292,66 @@ def _bind_freeimage(freeimage: ctypes.CDLL) -> None:
+     freeimage.FreeImage_AllocateT.restype = handle
+     freeimage.FreeImage_SaveU.argtypes = [ctypes.c_int, handle, ctypes.c_wchar_p, ctypes.c_int]
+     freeimage.FreeImage_SaveU.restype = ctypes.c_int
++    # Outside Windows the wide-character entry points are stubs; the path is passed as bytes.
++    freeimage.FreeImage_GetFileType.argtypes = [ctypes.c_char_p, ctypes.c_int]
++    freeimage.FreeImage_GetFileType.restype = ctypes.c_int
++    freeimage.FreeImage_Load.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
++    freeimage.FreeImage_Load.restype = handle
++    freeimage.FreeImage_Save.argtypes = [ctypes.c_int, handle, ctypes.c_char_p, ctypes.c_int]
++    freeimage.FreeImage_Save.restype = ctypes.c_int
++
++
++def _fi_file_type(path: pathlib.Path) -> int:
++    """Return the FREE_IMAGE_FORMAT of a file, read from its header."""
++    if os.name == "nt":
++        return _freeimage.FreeImage_GetFileTypeU(str(path), 0)
++    return _freeimage.FreeImage_GetFileType(os.fsencode(str(path)), 0)
++
++
++def _fi_load(source_format: int, path: pathlib.Path) -> ctypes.c_void_p:
++    """Load an image with FreeImage (wide path on Windows, byte path elsewhere)."""
++    if os.name == "nt":
++        return _freeimage.FreeImage_LoadU(source_format, str(path), 0)
++    return _freeimage.FreeImage_Load(source_format, os.fsencode(str(path)), 0)
++
++
++def _fi_save(target_format: int, bitmap: ctypes.c_void_p, path: pathlib.Path, flags: int) -> int:
++    """Save an image with FreeImage (wide path on Windows, byte path elsewhere)."""
++    if os.name == "nt":
++        return _freeimage.FreeImage_SaveU(target_format, bitmap, str(path), flags)
++    return _freeimage.FreeImage_Save(target_format, bitmap, os.fsencode(str(path)), flags)
++
++
++def _load_freeimage() -> ctypes.CDLL:
++    """Load FreeImage for the OpenEXR/Radiance HDR helpers.
++
++    Windows uses the FreeImage.dll that ships beside NVTT (loaded with it). Linux uses the
++    distribution's libfreeimage, which exposes the same C API and reads/writes OpenEXR.
++
++    Raises:
++        NvttUnavailableError: If FreeImage cannot be loaded.
++    """
++    global _freeimage
++    if os.name == "nt":
++        _load()
++        return _freeimage
++    with _lock:
++        if _freeimage is not None:
++            return _freeimage
++        errors = []
++        for name in _FREEIMAGE_LINUX_LIBRARIES:
++            try:
++                library = ctypes.CDLL(name)
++                _bind_freeimage(library)
++            except (OSError, AttributeError) as error:
++                errors.append(f"{name}: {error}")
++                continue
++            _freeimage = library
++            return library
++        raise NvttUnavailableError(
++            "FreeImage is required for OpenEXR/Radiance HDR textures on Linux "
++            "(install the libfreeimage3 package): " + "; ".join(errors)
++        )
+ 
+ 
+ def _nvtt_directory() -> pathlib.Path:
+@@ -358,9 +421,9 @@ def _load() -> ctypes.CDLL:
+             raise NvttUnavailableError(_load_error)
+         if os.name != "nt" and _find_native_texconv() is not None:
+             _load_error = (
+-                "The NVTT/FreeImage C API is Windows-only; on Linux the native rtx_texconv "
+-                "encoder supports BC4/BC5/BC7/RGBA8 DDS and KMG. OpenEXR/BC6H float helpers "
+-                "and BC6H encoding are not available in the native Linux build."
++                "The NVTT C API is Windows-only; on Linux textures are encoded by the native "
++                "rtx_texconv (BC4/BC5/BC7/RGBA8 DDS, KMG) and rtx_bc6h (BC6H_UF16), and "
++                "OpenEXR/Radiance HDR are read and written through the system FreeImage."
+             )
+             raise NvttUnavailableError(_load_error)
+         directory = _nvtt_directory()
+@@ -487,11 +550,11 @@ def convert_to_openexr(
+         NvttUnavailableError: If the library is missing or cannot be loaded.
+         RuntimeError: If FreeImage does not know the format, or cannot read or write the image.
+     """
+-    _load()
+-    source_format = _freeimage.FreeImage_GetFileTypeU(str(source), 0)
++    _load_freeimage()
++    source_format = _fi_file_type(source)
+     with _float_rgba_bitmap(source, source_format) as (bitmap, pixels):
+         edit(pixels)
+-        if not _freeimage.FreeImage_SaveU(_FIF_EXR, bitmap, str(destination), _EXR_SAVE_FLAGS):
++        if not _fi_save(_FIF_EXR, bitmap, destination, _EXR_SAVE_FLAGS):
+             raise RuntimeError(f"FreeImage cannot write {destination}")
+ 
+ 
+@@ -509,8 +572,8 @@ def read_linear_image(source: pathlib.Path) -> np.ndarray | None:
+         NvttUnavailableError: If the library is missing or cannot be loaded.
+         RuntimeError: If FreeImage cannot read the file.
+     """
+-    _load()
+-    source_format = _freeimage.FreeImage_GetFileTypeU(str(source), 0)
++    _load_freeimage()
++    source_format = _fi_file_type(source)
+     if source_format not in _LINEAR_SOURCE_FORMATS:
+         return None
+     return _read_float_rgba(source, source_format)
+@@ -527,7 +590,7 @@ def write_openexr(destination: pathlib.Path, pixels: np.ndarray) -> None:
+         NvttUnavailableError: If the library is missing or cannot be loaded.
+         RuntimeError: If FreeImage cannot allocate or write the image.
+     """
+-    _load()
++    _load_freeimage()
+     height, width = pixels.shape[:2]
+     bitmap = _freeimage.FreeImage_AllocateT(_FIT_RGBAF, width, height, _RGBAF_BITS, 0, 0, 0)
+     if not bitmap:
+@@ -537,7 +600,7 @@ def write_openexr(destination: pathlib.Path, pixels: np.ndarray) -> None:
+         rows = np.ctypeslib.as_array(_freeimage.FreeImage_GetBits(bitmap), shape=(height, row_floats))
+         # FreeImage stores rows from the bottom.
+         rows[::-1, : width * _RGBA_CHANNELS] = pixels.reshape(height, width * _RGBA_CHANNELS)
+-        if not _freeimage.FreeImage_SaveU(_FIF_EXR, bitmap, str(destination), _EXR_SAVE_FLAGS):
++        if not _fi_save(_FIF_EXR, bitmap, destination, _EXR_SAVE_FLAGS):
+             raise RuntimeError(f"FreeImage cannot write {destination}")
+     finally:
+         _freeimage.FreeImage_Unload(bitmap)
+@@ -675,7 +738,7 @@ def encode_dds(
+     compression = library.nvttCreateCompressionOptions()
+     output = library.nvttCreateOutputOptions()
+     try:
+-        source_format = _freeimage.FreeImage_GetFileTypeU(str(source), 0)
++        source_format = _fi_file_type(source)
+         _load_surface(library, surface, source, source_format)
+         linear_source = _is_linear_source(source, source_format)
+         if gamma_encoded and linear_source:
+@@ -727,11 +790,28 @@ def _encode_dds_native(
+         RuntimeError: If the native encoder does not support the requested
+             format or fails to read the source or write the destination.
+     """
++    filter_names = {
++        MipmapFilter.BOX: "box",
++        MipmapFilter.TRIANGLE: "triangle",
++        MipmapFilter.KAISER: "kaiser",
++        MipmapFilter.MITCHELL: "mitchell",
++        MipmapFilter.MIN: "min",
++        MipmapFilter.MAX: "max",
++    }
+     if block_format == BlockFormat.BC6H_UF16:
+-        raise RuntimeError(
+-            "BC6H_UF16 is not supported by native rtx_texconv on Linux; "
+-            "use BC4, BC5 or BC7"
+-        )
++        _encode_bc6h_native(native, source, destination, filter_names[mip_filter])
++        return
++    if is_linear_image(source):
++        # rtx_texconv reads 8 bit images; OpenEXR/Radiance HDR go through FreeImage first,
++        # converted like NVTT does (to sRGB for a gamma encoded output).
++        with tempfile.TemporaryDirectory(prefix="rtx_texconv_") as work:
++            converted = pathlib.Path(work) / "source.tga"
++            _write_tga_rgba8(converted, _read_source_float(source), to_srgb=gamma_encoded)
++            _encode_dds_native(
++                native, converted, destination,
++                block_format=block_format, gamma_encoded=gamma_encoded, mip_filter=mip_filter,
++            )
++        return
+     format_names = {
+         BlockFormat.BC4: "bc4",
+         BlockFormat.BC5: "bc5",
+@@ -745,14 +825,6 @@ def _encode_dds_native(
+     fmt = format_names.get(block_format)
+     if fmt is None:
+         raise RuntimeError(f"Unsupported block format for native rtx_texconv: {block_format}")
+-    filter_names = {
+-        MipmapFilter.BOX: "box",
+-        MipmapFilter.TRIANGLE: "triangle",
+-        MipmapFilter.KAISER: "kaiser",
+-        MipmapFilter.MITCHELL: "mitchell",
+-        MipmapFilter.MIN: "min",
+-        MipmapFilter.MAX: "max",
+-    }
+     command = [
+         str(native),
+         str(source),
+@@ -775,6 +847,72 @@ def _encode_dds_native(
+         )
+ 
+ 
++def _srgb_to_linear(values: np.ndarray) -> np.ndarray:
++    """Decode sRGB values in [0, 1] to linear."""
++    return np.where(values <= 0.04045, values / 12.92, ((values + 0.055) / 1.055) ** 2.4)
++
++
++def _linear_to_srgb(values: np.ndarray) -> np.ndarray:
++    """Encode linear values to sRGB, clamped to [0, 1] like NVTT's toSrgb."""
++    values = np.clip(values, 0.0, 1.0)
++    return np.where(values <= 0.0031308, values * 12.92, 1.055 * np.power(values, 1.0 / 2.4) - 0.055)
++
++
++def _read_source_float(source: pathlib.Path) -> np.ndarray:
++    """Read any image FreeImage knows as float RGBA, top row first (8/16 bit become value / max)."""
++    _load_freeimage()
++    source_format = _fi_file_type(source)
++    if source_format < 0:
++        raise RuntimeError(f"FreeImage does not know the format of {source}")
++    return _read_float_rgba(source, source_format)
++
++
++def _write_tga_rgba8(destination: pathlib.Path, pixels: np.ndarray, *, to_srgb: bool) -> None:
++    """Write float RGBA pixels (top row first) as an uncompressed 32 bit TGA."""
++    rgba = pixels.astype(np.float32, copy=True)
++    if to_srgb:
++        rgba[..., :3] = _linear_to_srgb(rgba[..., :3])
++    quantized = np.clip(np.rint(np.clip(rgba, 0.0, 1.0) * 255.0), 0, 255).astype(np.uint8)
++    height, width = quantized.shape[:2]
++    # Image type 2 (true colour), 32 bits, 8 alpha bits, top-left origin.
++    header = struct.pack("<BBBHHBHHHHBB", 0, 0, 2, 0, 0, 0, 0, 0, width, height, 32, 0x28)
++    with destination.open("wb") as file:
++        file.write(header)
++        file.write(np.ascontiguousarray(quantized[..., [2, 1, 0, 3]]).tobytes())
++
++
++def _encode_bc6h_native(native: pathlib.Path, source: pathlib.Path, destination: pathlib.Path, mip_filter: str) -> None:
++    """Encode BC6H_UF16 through the native rtx_bc6h executable (DirectXTex BC6H codec).
++
++    Like the NVTT path, an sRGB source is converted to linear first; linear sources keep their values.
++
++    Raises:
++        RuntimeError: If the encoder is missing or fails.
++    """
++    encoder = native.with_name("rtx_bc6h")
++    if not (encoder.is_file() and os.access(encoder, os.X_OK)):
++        raise RuntimeError(f"BC6H_UF16 needs the native rtx_bc6h encoder next to {native}")
++    pixels = _read_source_float(source)
++    if not is_linear_image(source):
++        pixels[..., :3] = _srgb_to_linear(np.clip(pixels[..., :3], 0.0, 1.0))
++    with tempfile.TemporaryDirectory(prefix="rtx_bc6h_") as work:
++        raw = pathlib.Path(work) / "source.rgbaf"
++        height, width = pixels.shape[:2]
++        with raw.open("wb") as file:
++            file.write(b"RGBAF32\0" + struct.pack("<II", width, height))
++            file.write(np.ascontiguousarray(pixels, dtype=np.float32).tobytes())
++        command = [str(encoder), str(raw), "-o", str(destination), "--mip-filter", mip_filter]
++        result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False)
++    if result.returncode != 0:
++        raise RuntimeError(f"Native rtx_bc6h failed for {source} ({result.returncode}): {result.stdout.strip()}")
++    actual = read_dds_format(destination)
++    if actual != DxgiFormat.BC6H_UF16:
++        raise RuntimeError(
++            f"Native rtx_bc6h wrote unexpected DDS format for {destination}: expected "
++            f"{int(DxgiFormat.BC6H_UF16)}, got {actual}"
++        )
++
++
+ def _load_surface(library: ctypes.CDLL, surface: ctypes.c_void_p, source: pathlib.Path, source_format: int) -> None:
+     """Load an image into a surface. FreeImage reads OpenEXR as exact floats, and NVTT reads every other type.
+ 
+@@ -818,7 +956,7 @@ def _float_rgba_bitmap(
+     Raises:
+         RuntimeError: If the file cannot be read.
+     """
+-    bitmap = _freeimage.FreeImage_LoadU(source_format, str(source), 0)
++    bitmap = _fi_load(source_format, source)
+     if not bitmap:
+         raise RuntimeError(f"FreeImage cannot read {source}")
+     if _freeimage.FreeImage_GetImageType(bitmap) != _FIT_RGBAF:

@@ -26,5 +26,9 @@ for dest in "${DESTS[@]}"; do
   mkdir -p "$dest"
   cp -p "$SRC" "$dest/rtx_texconv"
   cp -p "$RTX_REMIX_DATA_DIR/native/textures/bc7enc_rdo/LICENSE" "$dest/rtx_texconv-LICENSE.txt"
+  if [[ -x "$(dirname "$SRC")/rtx_bc6h" ]]; then
+    cp -p "$(dirname "$SRC")/rtx_bc6h" "$dest/rtx_bc6h"
+    cp -p "$RTX_REMIX_DATA_DIR/src/DirectXTex/LICENSE" "$dest/rtx_bc6h-DirectXTex-LICENSE.txt"
+  fi
   echo "Zainstalowano rtx_texconv w $dest"
 done

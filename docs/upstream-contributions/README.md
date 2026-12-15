@@ -1,7 +1,7 @@
 # RTX Remix upstream contributions (local drafts, not published)
 
 This directory contains audit materials for confirmed upstream defects in
-NVIDIA RTX Remix (`nvidiagame/rtx-remix`). Nothing here has been published to
+NVIDIA RTX Remix (`NVIDIAGameWorks/rtx-remix`, runtime `NVIDIAGameWorks/dxvk-remix`). Nothing here has been published to
 GitHub or sent to NVIDIA. The Polish audit report is
 [`../audyt-bledow-upstream.md`](../audyt-bledow-upstream.md). Per-patch
 verification status (executed on Linux vs static-only vs untested on Windows)

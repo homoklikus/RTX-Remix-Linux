@@ -134,11 +134,11 @@ Zbadany przepływ danych w istniejącym kodzie NRD:
 
 * Runtime loguje `[RTX] NRD loaded from .../libNRD.so`; testy offscreen
   default/NRD/DLSS SR/DLSS RR/raw dają cztery różne obrazy (SHA-256 różne).
-* Metryki względem `raw` (obrazy benchmarku):
-  * 720p: NRD MAE 4.72 / PSNR 25.20 dB, DLSS SR 4.86 / 24.98 dB,
-    DLSS RR 4.61 / 25.69 dB,
-  * 1080p: NRD MAE 4.65 / PSNR 25.29 dB, DLSS SR 4.70 / 25.33 dB,
-    DLSS RR 4.59 / 25.64 dB.
+* Metryki MAE/PSNR „względem `raw`” zostały usunięte (audyt, grudzień 2026):
+  `raw` to zaszumiony obraz jednego próbkowania, a nie wzorzec jakości, więc
+  odległość od niego nie mierzy jakości odszumiania (lepszy denoiser może mieć
+  *większy* MAE). Do porównań jakości potrzebny jest wzorzec akumulowany
+  (`rtx.useDenoiserReferenceMode`), co pozostaje do zrobienia.
 * `rtx.resetDenoiserHistoryOnSettingsChange` i reset historii przy zmianach
   sceny są używane przez istniejący `RtxContext`; testy deterministyczne
   640×360×40 przechodzą (20/20).

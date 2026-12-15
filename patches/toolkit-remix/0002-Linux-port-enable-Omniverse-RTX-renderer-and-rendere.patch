@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: RTX Remix Linux port <port@localhost>
 Date: Sat, 12 Dec 2026 19:38:37 +0100
-Subject: [PATCH 02/11] Linux port: enable Omniverse RTX renderer and renderer
+Subject: [PATCH 02/12] Linux port: enable Omniverse RTX renderer and renderer
  selection UI
 
 - Pull omni.hydra.rtx, omni.hydra.usdrt_delegate and usdrt.scenegraph from the public Kit registry on Linux.

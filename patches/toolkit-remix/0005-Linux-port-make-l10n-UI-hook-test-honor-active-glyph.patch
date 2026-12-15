@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: RTX Remix Linux port <port@localhost>
 Date: Mon, 14 Dec 2026 23:38:53 +0100
-Subject: [PATCH 05/11] Linux port: make l10n UI hook test honor active glyph
+Subject: [PATCH 05/12] Linux port: make l10n UI hook test honor active glyph
  mapping
 
 ---

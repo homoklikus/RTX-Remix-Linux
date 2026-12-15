@@ -68,12 +68,20 @@ FG_STATUS = {
 }
 
 # liczba klatek calkowitych / rozgrzewkowych na rozdzielczosc
+# (klatki mierzone, rozgrzewka). Audyt W4: wczesniej 8-25 klatek, przez co
+# p95 = p99 = max i wyniki byly sprzeczne (NRD szybszy niz raw). Domyslnie
+# 300 mierzonych klatek po 30 klatkach rozgrzewki; zmiana: --frames/--warmup.
 FRAME_PLAN = {
-    "720p": (30, 5),
-    "1080p": (24, 4),
-    "1440p": (20, 3),
-    "4K": (10, 2),
+    "720p": (300, 30),
+    "1080p": (300, 30),
+    "1440p": (300, 30),
+    "4K": (300, 30),
 }
+
+# Pomiar uznajemy za ograniczony przez GPU dopiero przy takim srednim
+# wykorzystaniu GPU (nvidia-smi); nizsze oznacza narzut CPU/synchronizacji
+# i taki przebieg jest oznaczany jako niemiarodajny dla porownania trybow.
+GPU_BOUND_MIN_UTILIZATION = 80.0
 
 
 def _find_dir(pattern: str) -> pathlib.Path | None:
@@ -252,6 +260,9 @@ def run_one(binary: pathlib.Path, mode: str, res_name: str, out_dir: pathlib.Pat
         "frames_generated": 0,
         "rendered_frames_only": True,
         "benchmark": bench,
+        # Przebieg porownywalny tylko, gdy GPU bylo wysycone (audyt W4).
+        "gpu_bound": bool(gpu_samples) and statistics.fmean(
+            smp["utilization_gpu"] for smp in gpu_samples) >= GPU_BOUND_MIN_UTILIZATION,
         "process": {
             "peak_rss_mib": round(max(peak_rss, peak_hwm) / 1024.0, 1),
             "peak_vmhwm_mib": round(peak_hwm / 1024.0, 1),
@@ -274,7 +285,8 @@ def run_one(binary: pathlib.Path, mode: str, res_name: str, out_dir: pathlib.Pat
             "ngx_initialized": "Native Linux NGX initialized" in log_text,
             "nrd_loaded": "NRD loaded from" in log_text,
             "ray_reconstruction_dispatch": "Ray Reconstruction dispatch active" in log_text,
-            "runtime_shutdown": "Natywny runtime RTX zamkniety" in log_text,
+            "runtime_shutdown": ("Native RTX runtime shut down" in log_text
+                                 or "Natywny runtime RTX zamkniety" in log_text),
         },
     }
     return record
@@ -322,6 +334,7 @@ def _aggregate(results: list[dict]) -> list[dict]:
             "gpu_peak_vram_mib": med([float(item["gpu"]["peak_memory_used_mib"]) for item in items]),
             "gpu_vram_delta_mib": med([float(item["gpu"]["peak_memory_delta_mib"]) for item in items]),
             "gpu_avg_power_w": med([float(item["gpu"]["avg_power_w"]) for item in items]),
+            "gpu_bound": all(item.get("gpu_bound", False) for item in items),
             "image": first.get("image"),
             "image_sha256": first.get("image_sha256"),
         })
@@ -413,13 +426,17 @@ def write_outputs(results: list[dict], out_dir: pathlib.Path, metadata: dict,
         "Liczba klatek: wyłącznie klatki wyrenderowane (`frames_rendered`); "
         "`frames_generated=0` (FG nie jest podłączone do prezentacji na Linuksie).",
         "",
-        "| Rozdzielczość | Tryb | Klatki renderowane | FPS | Średnio ms | p50 ms | p95 ms | p99 ms | Maks. ms | GPU śr./maks. % | VRAM szczyt (Δ) MiB | RSS szczyt MiB |",
-        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        f"Pomiar porównywalny między trybami tylko przy wysyceniu GPU (średnio ≥ {metadata['gpu_bound_min_utilization']:.0f}%); "
+        "w przeciwnym razie kolumna „GPU-bound” = nie i czas klatki odzwierciedla narzut CPU/synchronizacji.",
+        "",
+        "| Rozdzielczość | Tryb | Klatki renderowane | FPS | Średnio ms | p50 ms | p95 ms | p99 ms | Maks. ms | GPU śr./maks. % | GPU-bound | VRAM szczyt (Δ) MiB | RSS szczyt MiB |",
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: |",
     ]
     for item in aggregated:
         lines.append(
             "| {res} | {mode} | {frames} | {fps:.2f} | {mean:.3f} | {p50:.3f} | {p95:.3f} | {p99:.3f} | {mx:.3f} | "
-            "{gavg:.1f} / {gmax:.1f} | {vram:.1f} ({delta:+.1f}) | {rss:.1f} |".format(
+            "{gavg:.1f} / {gmax:.1f} | {bound} | {vram:.1f} ({delta:+.1f}) | {rss:.1f} |".format(
+                bound="tak" if item.get("gpu_bound") else "nie",
                 res=item["resolution"], mode=item["mode"], frames=item["frames_rendered"],
                 fps=item["fps"], mean=item["mean_ms"], p50=item["median_ms"], p95=item["p95_ms"],
                 p99=item["p99_ms"], mx=item["max_ms"],
@@ -454,7 +471,9 @@ def main() -> int:
     parser.add_argument("--out", type=pathlib.Path, default=DEFAULT_OUT)
     parser.add_argument("--resolutions", default="720p,1080p,1440p,4K")
     parser.add_argument("--modes", default="raw,nrd,dlss_sr,dlss_rr")
-    parser.add_argument("--repeats", type=int, default=1)
+    parser.add_argument("--repeats", type=int, default=3)
+    parser.add_argument("--frames", type=int, default=None, help="klatki mierzone (nadpisuje FRAME_PLAN)")
+    parser.add_argument("--warmup", type=int, default=None, help="klatki rozgrzewki (nadpisuje FRAME_PLAN)")
     parser.add_argument("--summary-json", type=pathlib.Path, default=None)
     parser.add_argument("--summary-md", type=pathlib.Path, default=None)
     args = parser.parse_args()
@@ -477,7 +496,12 @@ def main() -> int:
     if out_dir.exists():
         shutil.rmtree(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    if args.frames is not None or args.warmup is not None:
+        for res in list(FRAME_PLAN):
+            frames, warmup = FRAME_PLAN[res]
+            FRAME_PLAN[res] = (args.frames or frames, args.warmup if args.warmup is not None else warmup)
     metadata = {
+        "gpu_bound_min_utilization": GPU_BOUND_MIN_UTILIZATION,
         "gpu": gpu_info(),
         "binary": str(args.bin),
         "repeats": args.repeats,

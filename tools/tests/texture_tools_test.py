@@ -1,7 +1,8 @@
 """Test integracyjny natywnych narzędzi tekstur w Toolkicie (Linux).
 
 Sprawdza fallback `omni.flux.nvtt.core.library` na `rtx_texconv` (BC4/BC5/BC7),
-nagłówki DDS, wykrywanie EXR/linear, jawne błędy BC6H/OpenEXR na Linuksie.
+nagłówki DDS, wykrywanie EXR/linear, BC6H (rtx_bc6h) oraz OpenEXR/HDR przez
+systemowy FreeImage na Linuksie.
 
 Uruchomienie:
     tools/run-toolkit.sh --headless --no-window \
@@ -98,16 +99,16 @@ async def main() -> None:
         if gamma_dest.read_bytes()[148:] == linear_dest.read_bytes()[148:]:
             problems.append("BC7 sRGB/linear nie rozni sie dla gradientu")
 
-        # BC6H nie jest obslugiwany natywnie: musi byc jawny blad, bez atrapy.
+        # BC6H_UF16 (skybox): natywny rtx_bc6h (kodek BC6H z DirectXTex).
+        bc6h_png = root / "bc6h_png.dds"
         try:
-            encode_dds(source, root / "bc6h.dds", block_format=BlockFormat.BC6H_UF16,
-                       gamma_encoded=False)
-            problems.append("BC6H_UF16 powinien zglosic RuntimeError")
-        except RuntimeError as exc:
-            if "BC6H_UF16" not in str(exc):
-                problems.append(f"BC6H blad bez przyczyny: {exc}")
+            encode_dds(source, bc6h_png, block_format=BlockFormat.BC6H_UF16, gamma_encoded=False)
+            if read_dds_format(bc6h_png) != DxgiFormat.BC6H_UF16:
+                problems.append(f"BC6H z PNG: DXGI {read_dds_format(bc6h_png)} != 95")
+            if struct.unpack_from("<I", bc6h_png.read_bytes(), 28)[0] != 4:
+                problems.append("BC6H z PNG: oczekiwano 4 mipmap")
         except Exception as exc:  # noqa: BLE001
-            problems.append(f"BC6H zglosil zly typ wyjatku: {exc!r}")
+            problems.append(f"BC6H z PNG: wyjatek {exc!r}")
 
         # Naglowki EXR/HDR/BC6H i jawne bledy operacji EXR na Linuksie.
         exr = root / "magic.exr"
@@ -131,30 +132,52 @@ async def main() -> None:
         if is_linear_image(source):
             problems.append("is_linear_image blednie uznaje PNG za liniowy")
 
+        # OpenEXR/Radiance HDR przez systemowy FreeImage (libfreeimage3 z OpenEXR).
+        import numpy as np
+        hdr_pixels = np.zeros((16, 32, 4), dtype=np.float32)
+        hdr_pixels[..., 0] = np.linspace(0.0, 40.0, 32, dtype=np.float32)[None, :]
+        hdr_pixels[..., 1] = np.linspace(0.0, 1.0, 16, dtype=np.float32)[:, None]
+        hdr_pixels[..., 2] = 0.25
+        hdr_pixels[..., 3] = 1.0
+        hdr_exr = root / "hdr.exr"
         try:
-            convert_to_openexr(source, root / "out.exr", lambda pixels: None)
-            problems.append("convert_to_openexr powinien byc niedostepny na Linuksie")
-        except NvttUnavailableError as exc:
-            if "rtx_texconv" not in str(exc):
-                problems.append(f"blad convert_to_openexr bez przyczyny: {exc}")
-        except Exception as exc:  # noqa: BLE001
-            problems.append(f"convert_to_openexr zglosil zly wyjatek: {exc!r}")
+            write_openexr(hdr_exr, hdr_pixels)
+            if not is_openexr(hdr_exr):
+                problems.append("write_openexr: brak naglowka OpenEXR")
+            back = read_linear_image(hdr_exr)
+            if back is None or back.shape != hdr_pixels.shape or not np.array_equal(back, hdr_pixels):
+                problems.append("OpenEXR: odczyt rozni sie od zapisu (oczekiwano wartosci dokladnych)")
+            if read_linear_image(source) is not None:
+                problems.append("read_linear_image zwrocil dane dla PNG")
 
-        for operation in (
-            lambda: read_linear_image(exr),
-            lambda: write_openexr(root / "write.exr", __import__("numpy").zeros((2, 2, 4), dtype="float32")),
-        ):
-            try:
-                operation()
-                problems.append("operacja EXR powinna byc niedostepna na Linuksie")
-            except NvttUnavailableError:
-                pass
+            seen = {}
+
+            def _edit(pixels):
+                seen["shape"] = pixels.shape
+                pixels[..., 0] = 0.5
+            converted = root / "png_to.exr"
+            convert_to_openexr(source, converted, _edit)
+            data = read_linear_image(converted)
+            if seen.get("shape") != (8, 8, 4) or data is None or not np.allclose(data[..., 0], 0.5):
+                problems.append("convert_to_openexr nie zapisal zmienionych pikseli")
+
+            # EXR -> BC6H (wartosci HDR zachowane) i EXR -> BC7 (sRGB).
+            bc6h_exr = root / "bc6h_exr.dds"
+            encode_dds(hdr_exr, bc6h_exr, block_format=BlockFormat.BC6H_UF16, gamma_encoded=False)
+            if read_dds_format(bc6h_exr) != DxgiFormat.BC6H_UF16:
+                problems.append("BC6H z EXR: zly format DXGI")
+            bc7_exr = root / "bc7_exr.dds"
+            encode_dds(hdr_exr, bc7_exr, block_format=BlockFormat.BC7, gamma_encoded=True)
+            if read_dds_format(bc7_exr) != DxgiFormat.BC7_UNORM:
+                problems.append("BC7 z EXR: zly format DXGI")
+        except Exception as exc:  # noqa: BLE001
+            problems.append(f"OpenEXR/BC6H: wyjatek {exc!r}")
 
     if problems:
         for problem in problems:
             print("PROBE FAIL:", problem)
     else:
-        print("PROBE PASS: natywne narzedzia tekstur (BC4/BC5/BC7/DDS/KMG, fallback Toolkita) dzialaja")
+        print("PROBE PASS: natywne narzedzia tekstur (BC4/BC5/BC6H/BC7, OpenEXR/HDR, fallback Toolkita) dzialaja")
     import omni.kit.app
     omni.kit.app.get_app().post_quit(1 if problems else 0)
 

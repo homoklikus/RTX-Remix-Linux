@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: RTX Remix Linux port <port@localhost>
 Date: Wed, 16 Dec 2026 00:14:43 +0100
-Subject: [PATCH 09/11] lightspeed.l10n: keep workspace layouts in English
+Subject: [PATCH 09/12] lightspeed.l10n: keep workspace layouts in English
  window titles
 
 The UI hook replaced window titles with their translation, so a layout saved
