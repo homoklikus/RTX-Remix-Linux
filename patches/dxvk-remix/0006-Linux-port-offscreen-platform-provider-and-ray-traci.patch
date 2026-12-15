@@ -1,0 +1,458 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Mon, 14 Dec 2026 14:12:46 +0100
+Subject: [PATCH 06/30] Linux port: offscreen platform provider and ray tracing
+ device extensions
+
+- DxvkPlatformExts: Linux offscreen provider replaces Win32 WSI, so the
+  Vulkan instance no longer requires VK_KHR_win32_surface.
+- DxvkAdapter: device extension list is now a vector; the Win64 guard for
+  VK_KHR_deferred_host_operations/acceleration_structure/ray_query also
+  applies to x86_64 Linux, so no null entries remain.
+- DxvkNameSet::enableExtensions: explicit diagnostics for null entries.
+- DxvkInstance: VR/OpenXR providers only registered on Windows.
+- NRC/XeSS Linux layers report explicit unavailability instead of being
+  linked against missing vendor libraries.
+- d3d9_linux_types.h: D3DCOLOR_ARGB/RGBA/XRGB macros.
+- rtx_generation_array.h: value-initialise elements (T{}).
+- Remaining Linux backends: presenter offscreen, overlay/window stubs,
+  logger instance, small ImGUI replacements.
+---
+ src/d3d9/d3d9_linux_types.h                   |  4 +
+ src/dxvk/dxvk_adapter.cpp                     |  8 +-
+ src/dxvk/dxvk_extensions.cpp                  |  6 ++
+ src/dxvk/dxvk_instance.cpp                    |  2 +
+ src/dxvk/platform/dxvk_linux_exts.cpp         | 31 +++++++
+ src/dxvk/rtx_render/rtx_generation_array.h    |  4 +-
+ src/dxvk/rtx_render/rtx_nrc_unavailable.cpp   | 80 +++++++++++++++++++
+ .../rtx_render/rtx_small_linux_backends.cpp   | 31 +++++++
+ src/dxvk/rtx_render/rtx_xess_unavailable.cpp  | 64 +++++++++++++++
+ src/util/platform/logger_instance_linux.cpp   | 10 +++
+ src/vulkan/vulkan_presenter_linux.cpp         | 65 +++++++++++++++
+ 11 files changed, 300 insertions(+), 5 deletions(-)
+ create mode 100644 src/dxvk/platform/dxvk_linux_exts.cpp
+ create mode 100644 src/dxvk/rtx_render/rtx_nrc_unavailable.cpp
+ create mode 100644 src/dxvk/rtx_render/rtx_small_linux_backends.cpp
+ create mode 100644 src/dxvk/rtx_render/rtx_xess_unavailable.cpp
+ create mode 100644 src/util/platform/logger_instance_linux.cpp
+ create mode 100644 src/vulkan/vulkan_presenter_linux.cpp
+
+diff --git a/src/d3d9/d3d9_linux_types.h b/src/d3d9/d3d9_linux_types.h
+index 6340461..6336a9a 100644
+--- a/src/d3d9/d3d9_linux_types.h
++++ b/src/d3d9/d3d9_linux_types.h
+@@ -182,6 +182,10 @@ struct D3DKMT_DESTROYDCFROMMEMORY {
+ #define D3DTS_WORLD2 D3DTS_WORLDMATRIX(2)
+ #define D3DTS_WORLD3 D3DTS_WORLDMATRIX(3)
+ 
++#define D3DCOLOR_ARGB(a, r, g, b) ((D3DCOLOR)((((a) & 0xff) << 24) | (((r) & 0xff) << 16) | (((g) & 0xff) << 8) | ((b) & 0xff)))
++#define D3DCOLOR_RGBA(r, g, b, a) D3DCOLOR_ARGB(a, r, g, b)
++#define D3DCOLOR_XRGB(r, g, b) D3DCOLOR_ARGB(0xff, r, g, b)
++
+ #define D3D_OK 0
+ #define D3DERR_INVALIDCALL 0x8876086Cu
+ #define D3DERR_NOTFOUND 0x8876086Au
+diff --git a/src/dxvk/dxvk_adapter.cpp b/src/dxvk/dxvk_adapter.cpp
+index 559131a..c8be739 100644
+--- a/src/dxvk/dxvk_adapter.cpp
++++ b/src/dxvk/dxvk_adapter.cpp
+@@ -351,7 +351,9 @@ namespace dxvk {
+           DxvkDeviceFeatures  enabledFeatures) {
+     DxvkDeviceExtensions devExtensions;
+ 
+-    std::array<DxvkExt*, 43> devExtensionList = {{
++    // Uzyj listy o zmiennym rozmiarze: warunkowe rozszerzenia (Win64/Linux)
++    // nie moga zostawiac pustych wpisow na koncu tablicy.
++    std::vector<DxvkExt*> devExtensionList = {
+       &devExtensions.amdMemoryOverallocationBehaviour,
+       &devExtensions.amdShaderFragmentMask,
+       &devExtensions.ext4444Formats,
+@@ -378,7 +380,7 @@ namespace dxvk {
+       &devExtensions.khrSamplerMirrorClampToEdge,
+       &devExtensions.khrShaderFloatControls,
+       &devExtensions.khrSwapchain,
+-#ifdef _WIN64
++#if defined(_WIN64) || defined(__x86_64__)
+       &devExtensions.khrDeferredHostOperations,
+       &devExtensions.khrAccelerationStructure,
+       &devExtensions.khrRayQueries,
+@@ -397,7 +399,7 @@ namespace dxvk {
+       &devExtensions.khrExternalSemaphore,
+       &devExtensions.khrExternalSemaphoreWin32,
+       &devExtensions.extShaderAtomicFloat,
+-    }};
++    };
+ 
+     // Only enable Cuda interop extensions in 64-bit builds in
+     // order to avoid potential driver or address space issues.
+diff --git a/src/dxvk/dxvk_extensions.cpp b/src/dxvk/dxvk_extensions.cpp
+index 6cb4c32..f566195 100644
+--- a/src/dxvk/dxvk_extensions.cpp
++++ b/src/dxvk/dxvk_extensions.cpp
+@@ -38,6 +38,12 @@ namespace dxvk {
+     for (uint32_t i = 0; i < numExtensions; i++) {
+       DxvkExt* ext = ppExtensions[i];
+ 
++      if (ext == nullptr) {
++        Logger::err(str::format("Null Vulkan extension entry at index ", i));
++        allRequiredEnabled = false;
++        continue;
++      }
++
+       if (ext->mode() == DxvkExtMode::Disabled)
+         continue;
+       
+diff --git a/src/dxvk/dxvk_instance.cpp b/src/dxvk/dxvk_instance.cpp
+index 3c09432..f825087 100644
+--- a/src/dxvk/dxvk_instance.cpp
++++ b/src/dxvk/dxvk_instance.cpp
+@@ -519,8 +519,10 @@ namespace dxvk {
+     // NV-DXVK end 
+ 
+     m_extProviders.push_back(&DxvkPlatformExts::s_instance);
++#ifdef _WIN32
+     m_extProviders.push_back(&VrInstance::s_instance);
+     m_extProviders.push_back(&DxvkXrProvider::s_instance);
++#endif
+ 
+     // NV-DXVK start: RTXIO
+ #ifdef WITH_RTXIO
+diff --git a/src/dxvk/platform/dxvk_linux_exts.cpp b/src/dxvk/platform/dxvk_linux_exts.cpp
+new file mode 100644
+index 0000000..d4c237a
+--- /dev/null
++++ b/src/dxvk/platform/dxvk_linux_exts.cpp
+@@ -0,0 +1,31 @@
++/*
++* Natywny provider rozszerzen platformy dla Linuksa (tryb offscreen).
++*
++* Do czasu dodania WSI Wayland/X11 nie dodajemy zadnych rozszerzen
++* powierzchni. Dzieki temu instancja Vulkan nie wymaga VK_KHR_win32_surface.
++*/
++#include "../dxvk_platform_exts.h"
++
++namespace dxvk {
++
++DxvkPlatformExts DxvkPlatformExts::s_instance;
++
++std::string_view DxvkPlatformExts::getName() {
++  return "Linux offscreen";
++}
++
++DxvkNameSet DxvkPlatformExts::getInstanceExtensions() {
++  return DxvkNameSet();
++}
++
++DxvkNameSet DxvkPlatformExts::getDeviceExtensions(uint32_t) {
++  return DxvkNameSet();
++}
++
++void DxvkPlatformExts::initInstanceExtensions() {
++}
++
++void DxvkPlatformExts::initDeviceExtensions(const DxvkInstance*) {
++}
++
++}
+diff --git a/src/dxvk/rtx_render/rtx_generation_array.h b/src/dxvk/rtx_render/rtx_generation_array.h
+index fccb298..5f4eb45 100644
+--- a/src/dxvk/rtx_render/rtx_generation_array.h
++++ b/src/dxvk/rtx_render/rtx_generation_array.h
+@@ -88,7 +88,7 @@ namespace dxvk {
+     }
+ 
+ 
+-    T* lset(Id id, T value = {}) {
++    T* lset(Id id, T value = T{}) {
+       if (!matches(id, State::Live)) {
+         return nullptr;
+       }
+@@ -157,7 +157,7 @@ namespace dxvk {
+ 
+     T completeFree(Id id) {
+       if (!matches(id, State::GpuPending)) {
+-        return {};
++        return T{};
+       }
+       T value = std::move(m_values[id.m_arrayIndex]);
+       m_values[id.m_arrayIndex] = T {};
+diff --git a/src/dxvk/rtx_render/rtx_nrc_unavailable.cpp b/src/dxvk/rtx_render/rtx_nrc_unavailable.cpp
+new file mode 100644
+index 0000000..9adac04
+--- /dev/null
++++ b/src/dxvk/rtx_render/rtx_nrc_unavailable.cpp
+@@ -0,0 +1,80 @@
++/*
++* Natywna warstwa NRC dla Linuksa: biblioteka NVIDIA NRC nie jest dostepna.
++*
++* Funkcje zwracaja jawny blad (UnsupportedHardware) lub puste listy; zadna
++* operacja nie jest wykonywana. RtxContext wykrywa brak wsparcia i wylacza NRC.
++*/
++#include <NrcVk.h>
++
++namespace nrc {
++
++nrc_uint2 ComputeIdealTrainingDimensions(const nrc_uint2& frameDimensions, uint32_t, float) {
++  return frameDimensions;
++}
++
++namespace vulkan {
++
++uint32_t GetVulkanDeviceExtensions(const char* const*& outStringArray) {
++  outStringArray = nullptr;
++  return 0;
++}
++
++uint32_t GetVulkanInstanceExtensions(const char* const*& outStringArray) {
++  outStringArray = nullptr;
++  return 0;
++}
++
++uint32_t GetVulkanDeviceFeatures(const char* const*& outStringArray) {
++  outStringArray = nullptr;
++  return 0;
++}
++
++Status Initialize(const GlobalSettings&) {
++  return Status::UnsupportedHardware;
++}
++
++void Shutdown() { }
++
++Status Context::Create(VkDevice, VkPhysicalDevice, VkInstance, Context*& outContext) {
++  outContext = nullptr;
++  return Status::UnsupportedHardware;
++}
++
++Status Context::Destroy(Context&) {
++  return Status::UnsupportedHardware;
++}
++
++Status Context::GetBuffersAllocationInfo(const ContextSettings&, BuffersAllocationInfo&) {
++  return Status::UnsupportedHardware;
++}
++
++Status Context::Configure(const ContextSettings&, const Buffers*, const char*) {
++  return Status::UnsupportedHardware;
++}
++
++Status Context::PopulateShaderConstants(NrcConstants&) const {
++  return Status::UnsupportedHardware;
++}
++
++Status Context::BeginFrame(VkCommandBuffer, const FrameSettings&) {
++  return Status::UnsupportedHardware;
++}
++
++Status Context::QueryAndTrain(VkCommandBuffer, float*) {
++  return Status::UnsupportedHardware;
++}
++
++Status Context::Resolve(VkCommandBuffer, VkImageView) {
++  return Status::UnsupportedHardware;
++}
++
++Status Context::EndFrame(VkQueue) {
++  return Status::UnsupportedHardware;
++}
++
++VkBufferUsageFlags Context::GetBufferUsageFlags(const AllocationInfo&) const {
++  return 0;
++}
++
++}
++}
+diff --git a/src/dxvk/rtx_render/rtx_small_linux_backends.cpp b/src/dxvk/rtx_render/rtx_small_linux_backends.cpp
+new file mode 100644
+index 0000000..553c064
+--- /dev/null
++++ b/src/dxvk/rtx_render/rtx_small_linux_backends.cpp
+@@ -0,0 +1,31 @@
++/*
++* Drobne warstwy linuksowe: okno (bez Win32), overlay (UI niedostepne),
++* kombinacja presetow DLSS-RR uzywana przez opcje renderera.
++*/
++#include "rtx_overlay_window.h"
++#include "rtx_ray_reconstruction.h"
++#include "rtx_imgui.h"
++#include "../util/util_window.h"
++#include "../util/log/log.h"
++
++namespace dxvk {
++
++GameOverlay::~GameOverlay() = default;
++
++namespace window {
++void saveWindowIconToFile(const std::string&, HWND) { }
++const std::string getWindowTitle(HWND) { return std::string(); }
++}
++
++// UI nie jest tworzone na Linuksie; kombinacja jest potrzebna do walidacji opcji.
++RemixGui::ComboWithKey<DxvkRayReconstruction::RayReconstructionPreset> rayReconstructionPresetCombo {
++  "DLSS RR Preset",
++  { {
++    { DxvkRayReconstruction::RayReconstructionPreset::Default, "Default", "Let DLSS pick the best preset per quality mode." },
++    { DxvkRayReconstruction::RayReconstructionPreset::D,       "D",       "Transformer model." },
++    { DxvkRayReconstruction::RayReconstructionPreset::E,       "E",       "Latest transformer model." },
++    { DxvkRayReconstruction::RayReconstructionPreset::F,       "F",       "Default RR2 model." },
++  } }
++};
++
++}
+diff --git a/src/dxvk/rtx_render/rtx_xess_unavailable.cpp b/src/dxvk/rtx_render/rtx_xess_unavailable.cpp
+new file mode 100644
+index 0000000..7215798
+--- /dev/null
++++ b/src/dxvk/rtx_render/rtx_xess_unavailable.cpp
+@@ -0,0 +1,64 @@
++/*
++* Natywna warstwa XeSS dla Linuksa: biblioteka Intel XeSS nie jest dostepna.
++* Upscaler jest nieaktywny, a zapytania zwracaja brak wsparcia.
++*/
++#include "rtx_xess.h"
++
++#include "../util/log/log.h"
++
++namespace dxvk {
++
++DxvkXeSS::DxvkXeSS(DxvkDevice* device)
++  : RtxPass(device), CommonDeviceObject(device),
++    m_initialized(false), m_xessContext(nullptr), m_targetExtent{0, 0, 1},
++    m_currentPreset(XeSSPreset::Balanced), m_preset(XeSSPreset::Balanced),
++    m_actualPreset(XeSSPreset::Balanced), m_inputSize{0, 0}, m_xessOutputSize{0, 0},
++    m_recreate(false), m_lastResolutionScale(0.0f) {
++}
++
++DxvkXeSS::~DxvkXeSS() = default;
++
++void DxvkXeSS::initialize(Rc<DxvkContext>, const VkExtent3D& targetExtent) {
++  m_targetExtent = targetExtent;
++  m_initialized = false;
++}
++
++VkExtent3D DxvkXeSS::getInputSize(const VkExtent3D& targetExtent) const {
++  return targetExtent;
++}
++
++void DxvkXeSS::dispatch(Rc<DxvkContext>, DxvkBarrierSet&, const Resources::RaytracingOutput&, bool) {
++}
++
++void DxvkXeSS::setSetting(const uint32_t displaySize[2], const XeSSPreset preset, uint32_t outRenderSize[2]) {
++  m_preset = preset;
++  m_actualPreset = preset;
++  outRenderSize[0] = displaySize[0];
++  outRenderSize[1] = displaySize[1];
++}
++
++void DxvkXeSS::getInputSize(uint32_t& width, uint32_t& height) const {
++  width = 0;
++  height = 0;
++}
++
++uint32_t DxvkXeSS::calcRecommendedJitterSequenceLength() const {
++  return DxvkXeSS::XessOptions::minJitterSequenceLength();
++}
++
++float DxvkXeSS::calcRecommendedMipBias() const {
++  return 0.0f;
++}
++
++bool DxvkXeSS::isEnabled() const {
++  return false;
++}
++
++bool DxvkXeSS::onActivation(Rc<DxvkContext>&) {
++  return false;
++}
++
++void DxvkXeSS::onDeactivation() {
++}
++
++}
+diff --git a/src/util/platform/logger_instance_linux.cpp b/src/util/platform/logger_instance_linux.cpp
+new file mode 100644
+index 0000000..279112e
+--- /dev/null
++++ b/src/util/platform/logger_instance_linux.cpp
+@@ -0,0 +1,10 @@
++/*
++* Instancja globalnego Loggera dla natywnego runtime (host nie definiuje jej
++* jak d3d9_main/d3d11_main). Poziom None zapobiega otwieraniu pliku podczas
++* statycznej inicjalizacji; runtime moze wywolac Logger::initRtxLog() pozniej.
++*/
++#include "../log/log.h"
++
++namespace dxvk {
++Logger Logger::s_instance("remix-native.log", LogLevel::None);
++}
+diff --git a/src/vulkan/vulkan_presenter_linux.cpp b/src/vulkan/vulkan_presenter_linux.cpp
+new file mode 100644
+index 0000000..76ea9ce
+--- /dev/null
++++ b/src/vulkan/vulkan_presenter_linux.cpp
+@@ -0,0 +1,65 @@
++/*
++* Natywna warstwa Presentera dla Linuksa (tryb bezokienkowy).
++*
++* Natywny runtime renderuje offscreen; nie ma powierzchni VkSurface ani
++* swapchain. Operacje prezentacji zwracaja jawny blad (brak WSI), a nie
++* falszywy sukces. Warstwa WSI Wayland/X11 zostanie dodana pozniej.
++*/
++#include "vulkan_presenter.h"
++
++namespace dxvk::vk {
++
++Presenter::Presenter(HWND window, const Rc<InstanceFn>& vki, const Rc<DeviceFn>& vkd,
++                     PresenterDevice device, const PresenterDesc& desc)
++  : m_vki(vki), m_vkd(vkd), m_device(device) {
++  (void) window;
++  (void) desc;
++  m_window = nullptr;
++  m_info = PresenterInfo{};
++  m_acquireStatus = VK_ERROR_SURFACE_LOST_KHR;
++}
++
++Presenter::~Presenter() = default;
++
++PresenterInfo Presenter::info() const {
++  return m_info;
++}
++
++PresenterImage Presenter::getImage(uint32_t) const {
++  return PresenterImage{};
++}
++
++VkResult Presenter::acquireNextImage(PresenterSync&, uint32_t&, bool) {
++  return VK_ERROR_SURFACE_LOST_KHR;
++}
++
++VkResult Presenter::presentImage(std::atomic<VkResult>* presentStatus,
++                                 const DxvkPresentInfo&,
++                                 const DxvkFrameInterpolationInfo&,
++                                 std::uint32_t, bool, VkSetPresentConfigNV*) {
++  if (presentStatus != nullptr) {
++    presentStatus->store(VK_ERROR_SURFACE_LOST_KHR, std::memory_order_release);
++  }
++  return VK_ERROR_SURFACE_LOST_KHR;
++}
++
++VkResult Presenter::recreateSwapChain(const PresenterDesc&) {
++  return VK_ERROR_SURFACE_LOST_KHR;
++}
++
++uint32_t Presenter::pickImageCount(const VkSurfaceCapabilitiesKHR&, VkPresentModeKHR, uint32_t) {
++  return 3;
++}
++
++void Presenter::setFrameRateLimit(double) { }
++void Presenter::setFrameRateLimiterRefreshRate(double) { }
++
++VkResult Presenter::acquireFullscreenExclusive() {
++  return VK_ERROR_FEATURE_NOT_PRESENT;
++}
++
++VkResult Presenter::releaseFullscreenExclusive() {
++  return VK_ERROR_FEATURE_NOT_PRESENT;
++}
++
++}

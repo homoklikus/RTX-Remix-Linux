@@ -13,3 +13,6 @@ __pycache__/
 metrics.txt
 Screenshots/
 rtx-remix/
+
+# Lokalne kopie zapasowe (git bundle / format-patch) - nie wersjonowane.
+backup/

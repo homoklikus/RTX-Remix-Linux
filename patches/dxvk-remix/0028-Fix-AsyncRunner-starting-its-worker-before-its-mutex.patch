@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Wed, 16 Dec 2026 00:14:10 +0100
+Subject: [PATCH 28/30] Fix AsyncRunner starting its worker before its mutexes
+ exist
+
+AsyncRunner::m_thread was declared before m_texturesToProcess_mutex and the
+other synchronisation members. Members are constructed in declaration order,
+so asyncLoop() could lock a mutex whose constructor had not run yet. On
+Linux this aborted Toolkit with std::system_error (EINVAL) in
+AsyncRunner::asyncLoop when a new runtime started. Declare the thread last.
+
+The same pattern exists in the Windows-only AsyncRunner_RTXIO (not built on
+Linux) and is left for upstream.
+---
+ src/dxvk/rtx_render/rtx_texture_manager.cpp | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/src/dxvk/rtx_render/rtx_texture_manager.cpp b/src/dxvk/rtx_render/rtx_texture_manager.cpp
+index 3023857..32257e1 100644
+--- a/src/dxvk/rtx_render/rtx_texture_manager.cpp
++++ b/src/dxvk/rtx_render/rtx_texture_manager.cpp
+@@ -472,7 +472,6 @@ namespace dxvk {
+     DxvkStagingBuffer         m_synchronousAlloc;
+ 
+     std::atomic<bool>         m_requiresShutdown;
+-    dxvk::thread              m_thread;
+ 
+     dxvk::mutex               m_texturesToProcess_mutex;
+     dxvk::condition_variable  m_texturesToProcess_cond;
+@@ -481,6 +480,13 @@ namespace dxvk {
+     dxvk::mutex               m_readyTextures_mutex;
+     dxvk::condition_variable  m_readyTextures_cond;
+     std::vector<ReadyToCopy>  m_readyTextures;
++
++    // Declared last: members are constructed in declaration order, and the worker
++    // starts running asyncLoop() as soon as m_thread is constructed, so every
++    // mutex, condition variable and container it touches must already exist.
++    // (Previously the thread started before the mutexes were constructed and could
++    // lock uninitialised memory: std::system_error EINVAL in asyncLoop on Linux.)
++    dxvk::thread              m_thread;
+   };
+ 
+ 

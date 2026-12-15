@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Mon, 14 Dec 2026 14:34:46 +0100
+Subject: [PATCH 09/30] Linux port: report Neural Radiance Cache as unavailable
+
+The NVIDIA NRC SDK ships Windows binaries only; the Linux layer returns
+UnsupportedHardware. The support check now reports that explicitly
+instead of claiming NRC is supported and prewarming shaders for a
+backend that cannot run.
+---
+ src/dxvk/rtx_render/rtx_nrc_context.cpp | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/src/dxvk/rtx_render/rtx_nrc_context.cpp b/src/dxvk/rtx_render/rtx_nrc_context.cpp
+index f270e88..4e20281 100644
+--- a/src/dxvk/rtx_render/rtx_nrc_context.cpp
++++ b/src/dxvk/rtx_render/rtx_nrc_context.cpp
+@@ -146,6 +146,17 @@ namespace dxvk {
+ 
+     s_isNrcSupported = true;
+ 
++#if !defined(_WIN32)
++    // NRC nie jest dostepny natywnie na Linuksie: biblioteka NVIDIA NRC ma
++    // tylko binaria Windows, a warstwa Linux zwraca UnsupportedHardware.
++    // Zglaszamy brak wsparcia zamiast falszywego sukcesu i nie prewarmujemy
++    // shaderow NRC.
++    s_isNrcSupported = false;
++    Logger::info("[RTX Neural Radiance Cache] not supported on this platform (no native NVIDIA NRC library)");
++    s_hasCheckedNrcSupport = true;
++    return s_isNrcSupported;
++#endif
++
+     struct ExtensionSupportCapability {
+       const char* name;
+       const bool isSupported;

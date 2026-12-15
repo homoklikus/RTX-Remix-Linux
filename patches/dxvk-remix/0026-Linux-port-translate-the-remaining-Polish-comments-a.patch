@@ -1,0 +1,1399 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Wed, 16 Dec 2026 00:14:10 +0100
+Subject: [PATCH 26/30] Linux port: translate the remaining Polish comments and
+ log messages to English
+
+The native port files mixed Polish and English. Comments, doc comments and
+runtime log messages in the Linux-specific sources and compatibility headers
+are now English, matching upstream dxvk-remix (audit item W11). No code
+changes.
+---
+ .../platform/GFSDK_Aftermath_GpuCrashDump.h   |  6 +--
+ include/platform/NvLowLatencyVk.h             |  4 +-
+ include/platform/Shlwapi.h                    |  4 +-
+ include/platform/Windows.h                    |  8 ++--
+ include/platform/Winternl.h                   |  2 +-
+ include/platform/d3d9types.h                  |  4 +-
+ include/platform/d3dcommon.h                  |  6 +--
+ include/platform/d3dkmdt.h                    |  2 +-
+ include/platform/d3dkmthk.h                   |  2 +-
+ include/platform/dxvk_nvapi.h                 |  8 ++--
+ include/platform/intrin.h                     |  4 +-
+ include/platform/ntstatus.h                   |  2 +-
+ include/platform/pclstats.h                   |  2 +-
+ include/platform/shlwapi.h                    |  4 +-
+ include/platform/windows.h                    |  8 ++--
+ public/include/remix/remix_c.h                |  2 +-
+ src/d3d9/d3d9_enums_linux.h                   |  2 +-
+ src/d3d9/d3d9_extra_linux.h                   |  2 +-
+ src/d3d9/d3d9_interfaces_linux.h              |  6 +--
+ src/dxvk/dxvk_adapter.cpp                     | 14 +++----
+ src/dxvk/dxvk_device.cpp                      |  4 +-
+ src/dxvk/dxvk_native_runtime.cpp              |  4 +-
+ src/dxvk/dxvk_native_runtime.h                | 36 ++++++++---------
+ src/dxvk/dxvk_state_cache.h                   |  8 ++--
+ src/dxvk/imgui/dxvk_imgui_linux.cpp           | 10 ++---
+ src/dxvk/platform/dxvk_linux_exts.cpp         |  6 +--
+ src/dxvk/rtx_render/rtx_env.cpp               |  4 +-
+ src/dxvk/rtx_render/rtx_file_watch_linux.cpp  | 16 ++++----
+ src/dxvk/rtx_render/rtx_gpu_profile_linux.cpp |  8 ++--
+ src/dxvk/rtx_render/rtx_initializer.cpp       |  6 +--
+ src/dxvk/rtx_render/rtx_ngx_wrapper_linux.cpp |  8 ++--
+ src/dxvk/rtx_render/rtx_nrc_context.cpp       |  8 ++--
+ src/dxvk/rtx_render/rtx_nrc_unavailable.cpp   |  6 +--
+ src/dxvk/rtx_render/rtx_option.h              |  4 +-
+ src/dxvk/rtx_render/rtx_reflex_linux.cpp      |  8 ++--
+ src/dxvk/rtx_render/rtx_remix_api.cpp         | 14 +++----
+ src/dxvk/rtx_render/rtx_remix_api_device.h    | 18 ++++-----
+ src/dxvk/rtx_render/rtx_semaphore.cpp         |  2 +-
+ .../rtx_render/rtx_small_linux_backends.cpp   |  6 +--
+ src/dxvk/rtx_render/rtx_system_info_linux.cpp |  4 +-
+ src/dxvk/rtx_render/rtx_texture_manager.h     |  6 +--
+ .../rtx_visible_set_exporter_linux.cpp        |  8 ++--
+ src/dxvk/rtx_render/rtx_xess_unavailable.cpp  |  4 +-
+ src/util/com/com_linux.h                      | 16 ++++----
+ src/util/platform/logger_instance_linux.cpp   |  6 +--
+ src/util/platform/util_env_linux.cpp          | 12 +++---
+ src/util/platform/util_monitor_linux.cpp      |  8 ++--
+ src/util/platform/win32_compat.h              | 26 ++++++------
+ src/util/util_aftermath_linux.cpp             |  6 +--
+ src/util/util_inotify_watcher.cpp             | 10 ++---
+ src/util/util_inotify_watcher.h               | 40 +++++++++----------
+ src/util/util_messagechannel_linux.cpp        | 10 ++---
+ src/util/util_posix_file.cpp                  |  6 +--
+ src/util/util_posix_file.h                    | 22 +++++-----
+ src/util/util_sentry_linux.cpp                |  6 +--
+ src/vulkan/vulkan_loader.h                    |  6 +--
+ src/vulkan/vulkan_presenter_linux.cpp         | 22 +++++-----
+ src/vulkan/vulkan_window_linux.h              |  6 +--
+ 58 files changed, 246 insertions(+), 246 deletions(-)
+
+diff --git a/include/platform/GFSDK_Aftermath_GpuCrashDump.h b/include/platform/GFSDK_Aftermath_GpuCrashDump.h
+index 5ab15ef..88f83f8 100644
+--- a/include/platform/GFSDK_Aftermath_GpuCrashDump.h
++++ b/include/platform/GFSDK_Aftermath_GpuCrashDump.h
+@@ -1,7 +1,7 @@
+ /*
+-* Zastepczy naglowek NVIDIA Aftermath dla Linuksa.
+-* Aftermath jest funkcja diagnostyczna Windows; na Linuksie jest wylaczona,
+-* a status zrzutu zawsze oznacza "nie rozpoczęto".
++* Stand-in NVIDIA Aftermath header for Linux.
++* Aftermath is a Windows diagnostic feature; on Linux it is disabled
++* and the crash dump status always reports "not started".
+ */
+ #pragma once
+ 
+diff --git a/include/platform/NvLowLatencyVk.h b/include/platform/NvLowLatencyVk.h
+index 89f97e9..2423059 100644
+--- a/include/platform/NvLowLatencyVk.h
++++ b/include/platform/NvLowLatencyVk.h
+@@ -1,6 +1,6 @@
+ /*
+-* Zastepczy naglowek NVIDIA Reflex (NvLowLatencyVk) dla Linuksa.
+-* Reflex nie jest czescia pierwszego etapu natywnego renderera.
++* Stand-in NVIDIA Reflex (NvLowLatencyVk) header for Linux.
++* Reflex is not available in the native Linux renderer.
+ */
+ #pragma once
+ 
+diff --git a/include/platform/Shlwapi.h b/include/platform/Shlwapi.h
+index ccf0343..a92b6ee 100644
+--- a/include/platform/Shlwapi.h
++++ b/include/platform/Shlwapi.h
+@@ -1,6 +1,6 @@
+ /*
+-* Shim <shlwapi.h> (Shell Lightweight Utility API) dla Linuksa.
+-* Uzywane sa tylko funkcje pomocnicze; ich odpowiedniki sa w warstwie platformowej.
++* <shlwapi.h> (Shell Lightweight Utility API) shim for Linux.
++* Only helper functions are used; their equivalents live in the platform layer.
+ */
+ #pragma once
+ #ifndef _WIN32
+diff --git a/include/platform/Windows.h b/include/platform/Windows.h
+index ce4929d..8f6f5dd 100644
+--- a/include/platform/Windows.h
++++ b/include/platform/Windows.h
+@@ -1,8 +1,8 @@
+ /*
+-* Shim naglowka <windows.h> dla natywnej kompilacji na Linuksie.
+-* Udostepnia minimalny zbior typow i stalych Win32 uzywanych przez wspolny kod
+-* DXVK/RTX Remix. Funkcje systemowe Win32 nie sa udawane — ich odpowiedniki
+-* znajduja sie w warstwie platformowej (src/util/platform).
++* <windows.h> shim for the native Linux build.
++* Provides the minimal set of Win32 types and constants used by the shared
++* DXVK/RTX Remix code. Win32 system functions are not emulated - their
++* equivalents live in the platform layer (src/util/platform).
+ */
+ #pragma once
+ 
+diff --git a/include/platform/Winternl.h b/include/platform/Winternl.h
+index 2f4ea43..f74552e 100644
+--- a/include/platform/Winternl.h
++++ b/include/platform/Winternl.h
+@@ -1,5 +1,5 @@
+ /*
+-* Shim naglowka <Winternl.h> dla Linuksa (funkcje jadra Windows niedostepne).
++* <Winternl.h> shim for Linux (Windows kernel functions are unavailable).
+ */
+ #pragma once
+ #ifndef _WIN32
+diff --git a/include/platform/d3d9types.h b/include/platform/d3d9types.h
+index cb3c6ee..61aef0f 100644
+--- a/include/platform/d3d9types.h
++++ b/include/platform/d3d9types.h
+@@ -1,6 +1,6 @@
+ /*
+-* Podzbior naglowka d3d9types.h dla natywnej kompilacji na Linuksie.
+-* Definicje znajduja sie w src/d3d9/d3d9_linux_types.h.
++* Subset of d3d9types.h for the native Linux build.
++* The definitions live in src/d3d9/d3d9_linux_types.h.
+ */
+ #pragma once
+ 
+diff --git a/include/platform/d3dcommon.h b/include/platform/d3dcommon.h
+index 60abdde..e9a0bb6 100644
+--- a/include/platform/d3dcommon.h
++++ b/include/platform/d3dcommon.h
+@@ -1,6 +1,6 @@
+ /*
+-* Podzbior naglowka d3dcommon.h dla natywnej kompilacji na Linuksie.
+-* Zawiera enumeracje wspolne dla shaderow D3D, uzywane przez konwerter dxso.
++* Subset of d3dcommon.h for the native Linux build.
++* Contains the D3D shader enumerations used by the dxso converter.
+ */
+ #pragma once
+ 
+@@ -8,7 +8,7 @@
+ 
+ #include <cstdint>
+ 
+-// Interfejsy D3D common (tylko deklaracje; implementacja w warstwie Windows).
++// D3D common interfaces (declarations only; implemented by the Windows layer).
+ struct ID3DBlob;
+ struct ID3DInclude;
+ 
+diff --git a/include/platform/d3dkmdt.h b/include/platform/d3dkmdt.h
+index fe8b437..db49ce4 100644
+--- a/include/platform/d3dkmdt.h
++++ b/include/platform/d3dkmdt.h
+@@ -1,5 +1,5 @@
+ /*
+-* Shim <d3dkmdt.h> (kernel-mode display types) dla Linuksa.
++* <d3dkmdt.h> (kernel-mode display types) shim for Linux.
+ */
+ #pragma once
+ #ifndef _WIN32
+diff --git a/include/platform/d3dkmthk.h b/include/platform/d3dkmthk.h
+index 41cc256..85c0f6c 100644
+--- a/include/platform/d3dkmthk.h
++++ b/include/platform/d3dkmthk.h
+@@ -1,5 +1,5 @@
+ /*
+-* Shim <d3dkmthk.h> (kernel-mode D3D API) dla Linuksa.
++* <d3dkmthk.h> (kernel-mode D3D API) shim for Linux.
+ */
+ #pragma once
+ #ifndef _WIN32
+diff --git a/include/platform/dxvk_nvapi.h b/include/platform/dxvk_nvapi.h
+index ac39848..5fa3881 100644
+--- a/include/platform/dxvk_nvapi.h
++++ b/include/platform/dxvk_nvapi.h
+@@ -1,7 +1,7 @@
+ /*
+-* Wrapper na <nvapi.h> dla GCC.
+-* Adnotacje SAL sa definiowane wylacznie na czas parsowania NVAPI i usuwane,
+-* aby nie kolidowaly z nazwami wewnetrznymi libstdc++.
++* <nvapi.h> wrapper for GCC.
++* SAL annotations are defined only while NVAPI is parsed and removed afterwards
++* so they do not clash with libstdc++ internal names.
+ */
+ #pragma once
+ #ifndef _WIN32
+@@ -9,7 +9,7 @@
+ #include "../../src/util/com/com_linux.h"
+ #include "d3dcommon.h"
+ 
+-/* SAL dla NVAPI (generowane; definiowane tylko na czas parsowania NVAPI). */
++/* SAL for NVAPI (generated; defined only while NVAPI is parsed). */
+ #define __bcount(...)
+ #define __bcount_opt(...)
+ #define __deref_bcount(...)
+diff --git a/include/platform/intrin.h b/include/platform/intrin.h
+index 0a5e52b..b22c957 100644
+--- a/include/platform/intrin.h
++++ b/include/platform/intrin.h
+@@ -1,6 +1,6 @@
+ /*
+-* Shim naglowka <intrin.h> (MSVC) dla GCC/Clang.
+-* GCC dostarcza __cpuid/__cpuidex w <cpuid.h>; reszta to aliasy MSVC.
++* <intrin.h> (MSVC) shim for GCC/Clang.
++* GCC provides __cpuid/__cpuidex in <cpuid.h>; the rest are MSVC aliases.
+ */
+ #pragma once
+ 
+diff --git a/include/platform/ntstatus.h b/include/platform/ntstatus.h
+index 406b819..b5448e2 100644
+--- a/include/platform/ntstatus.h
++++ b/include/platform/ntstatus.h
+@@ -1,5 +1,5 @@
+ /*
+-* Shim naglowka <ntstatus.h> dla Linuksa.
++* <ntstatus.h> shim for Linux.
+ */
+ #pragma once
+ #ifndef _WIN32
+diff --git a/include/platform/pclstats.h b/include/platform/pclstats.h
+index 47098e1..5da2316 100644
+--- a/include/platform/pclstats.h
++++ b/include/platform/pclstats.h
+@@ -1,5 +1,5 @@
+ /*
+-* Shim naglowka PCL stats (NVIDIA). Statystyki PCL nie sa dostepne na Linuksie.
++* NVIDIA PCL stats header shim. PCL statistics are not available on Linux.
+ */
+ #pragma once
+ #ifndef _WIN32
+diff --git a/include/platform/shlwapi.h b/include/platform/shlwapi.h
+index ccf0343..a92b6ee 100644
+--- a/include/platform/shlwapi.h
++++ b/include/platform/shlwapi.h
+@@ -1,6 +1,6 @@
+ /*
+-* Shim <shlwapi.h> (Shell Lightweight Utility API) dla Linuksa.
+-* Uzywane sa tylko funkcje pomocnicze; ich odpowiedniki sa w warstwie platformowej.
++* <shlwapi.h> (Shell Lightweight Utility API) shim for Linux.
++* Only helper functions are used; their equivalents live in the platform layer.
+ */
+ #pragma once
+ #ifndef _WIN32
+diff --git a/include/platform/windows.h b/include/platform/windows.h
+index ce4929d..8f6f5dd 100644
+--- a/include/platform/windows.h
++++ b/include/platform/windows.h
+@@ -1,8 +1,8 @@
+ /*
+-* Shim naglowka <windows.h> dla natywnej kompilacji na Linuksie.
+-* Udostepnia minimalny zbior typow i stalych Win32 uzywanych przez wspolny kod
+-* DXVK/RTX Remix. Funkcje systemowe Win32 nie sa udawane — ich odpowiedniki
+-* znajduja sie w warstwie platformowej (src/util/platform).
++* <windows.h> shim for the native Linux build.
++* Provides the minimal set of Win32 types and constants used by the shared
++* DXVK/RTX Remix code. Win32 system functions are not emulated - their
++* equivalents live in the platform layer (src/util/platform).
+ */
+ #pragma once
+ 
+diff --git a/public/include/remix/remix_c.h b/public/include/remix/remix_c.h
+index d62d618..c8d3422 100644
+--- a/public/include/remix/remix_c.h
++++ b/public/include/remix/remix_c.h
+@@ -29,7 +29,7 @@
+ #ifdef _WIN32
+ #include <windows.h>
+ #else
+-// Natywna kompilacja: minimalne typy Win32 wymagane przez API.
++// Native build: minimal Win32 types required by the API.
+ #include "../../src/util/platform/win32_compat.h"
+ #endif
+ #endif
+diff --git a/src/d3d9/d3d9_enums_linux.h b/src/d3d9/d3d9_enums_linux.h
+index e757154..bb05f01 100644
+--- a/src/d3d9/d3d9_enums_linux.h
++++ b/src/d3d9/d3d9_enums_linux.h
+@@ -1,4 +1,4 @@
+-/* Enumeracje D3D9 wygenerowane z mingw-w64. Plik generowany skryptem. */
++/* D3D9 enumerations generated from mingw-w64. Generated file. */
+ #pragma once
+ #ifndef _WIN32
+ #include <cstdint>
+diff --git a/src/d3d9/d3d9_extra_linux.h b/src/d3d9/d3d9_extra_linux.h
+index 9563179..f181066 100644
+--- a/src/d3d9/d3d9_extra_linux.h
++++ b/src/d3d9/d3d9_extra_linux.h
+@@ -1,4 +1,4 @@
+-/* Dodatkowe typy D3D9 wygenerowane z mingw-w64. Plik generowany skryptem. */
++/* Additional D3D9 types generated from mingw-w64. Generated file. */
+ #pragma once
+ #ifndef _WIN32
+ #include <cstdint>
+diff --git a/src/d3d9/d3d9_interfaces_linux.h b/src/d3d9/d3d9_interfaces_linux.h
+index bb482b2..1cca81e 100644
+--- a/src/d3d9/d3d9_interfaces_linux.h
++++ b/src/d3d9/d3d9_interfaces_linux.h
+@@ -1,7 +1,7 @@
+ /*
+-* Interfejsy COM D3D9 wygenerowane z naglowka Wine (same sygnatury).
+-* Plik generowany skryptem tools/native/gen_d3d9_interfaces.py.
+-* Implementacja COM/D3D9 pozostaje w warstwie Windows.
++* D3D9 COM interfaces generated from the Wine headers (signatures only).
++* Generated by tools/native/gen_d3d9_interfaces.py.
++* The COM/D3D9 implementation remains in the Windows layer.
+ */
+ #pragma once
+ #ifndef _WIN32
+diff --git a/src/dxvk/dxvk_adapter.cpp b/src/dxvk/dxvk_adapter.cpp
+index f2cac29..5fc605b 100644
+--- a/src/dxvk/dxvk_adapter.cpp
++++ b/src/dxvk/dxvk_adapter.cpp
+@@ -351,8 +351,8 @@ namespace dxvk {
+           DxvkDeviceFeatures  enabledFeatures) {
+     DxvkDeviceExtensions devExtensions;
+ 
+-    // Uzyj listy o zmiennym rozmiarze: warunkowe rozszerzenia (Win64/Linux)
+-    // nie moga zostawiac pustych wpisow na koncu tablicy.
++    // Use a variable-size list: conditional extensions (Win64/Linux)
++    // must not leave empty entries at the end of the table.
+     std::vector<DxvkExt*> devExtensionList = {
+       &devExtensions.amdMemoryOverallocationBehaviour,
+       &devExtensions.amdShaderFragmentMask,
+@@ -559,10 +559,10 @@ namespace dxvk {
+     enabledFeatures.vulkan12Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+     enabledFeatures.vulkan12Features.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.vulkan12Features);
+ 
+-    // Wazne: bez dopiecia tych struktur do lancucha pNext funkcje
+-    // accelerationStructure i rayQuery nie sa wlaczone w urzadzeniu, mimo
+-    // ze wartosci sa ustawione w enabledFeatures. Na Linuksie (x86_64) musi
+-    // to dzialac tak samo jak na Windows.
++    // Important: unless these structures are chained into pNext, the
++    // accelerationStructure and rayQuery features are not enabled on the device even
++    // though the values are set in enabledFeatures. On Linux (x86_64) this must
++    // behave exactly as on Windows.
+ #if defined(_WIN64) || defined(__x86_64__)
+     if (devExtensions.khrAccelerationStructure) {
+       enabledFeatures.khrAccelerationStructureFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR;
+@@ -696,7 +696,7 @@ namespace dxvk {
+ #ifdef _WIN32
+       const auto minDriverVersion = ::GetModuleHandle("winevulkan.dll") ? instance->options().nvidiaLinuxMinDriver : instance->options().nvidiaMinDriver;
+ #else
+-      // Natywna sciezka Linuksa: wymagamy sterownika Linux, nie Windows.
++      // Native Linux path: require the Linux driver, not the Windows one.
+       const auto minDriverVersion = instance->options().nvidiaLinuxMinDriver;
+ #endif
+ 
+diff --git a/src/dxvk/dxvk_device.cpp b/src/dxvk/dxvk_device.cpp
+index a250894..b4b81f6 100644
+--- a/src/dxvk/dxvk_device.cpp
++++ b/src/dxvk/dxvk_device.cpp
+@@ -609,8 +609,8 @@ namespace dxvk {
+     getSceneManager().onDestroy();
+     getGeometryInitializer().onDestroy();
+ 
+-    // AsyncRunner w menedzerze tekstur trzyma DxvkStagingBuffer, a ten
+-    // Rc<DxvkDevice>; zatrzymanie watku przerywa cykl referencji.
++    // The texture manager AsyncRunner holds a DxvkStagingBuffer, which holds an
++    // Rc<DxvkDevice>; stopping the thread breaks the reference cycle.
+     m_textureManager->onDestroy();
+ 
+     m_primaryDirectLightDenoiser.get().onDestroy();
+diff --git a/src/dxvk/dxvk_native_runtime.cpp b/src/dxvk/dxvk_native_runtime.cpp
+index 2a4fef4..3ee7a5a 100644
+--- a/src/dxvk/dxvk_native_runtime.cpp
++++ b/src/dxvk/dxvk_native_runtime.cpp
+@@ -74,12 +74,12 @@ namespace dxvk {
+ 
+   void DxvkDevice::shutdownNativeRuntime() {
+     std::call_once(m_nativeRuntimeShutdownOnce, [this]() {
+-      Logger::info("Zamykanie natywnego runtime RTX (waitForIdle + onDestroy)");
++      Logger::info("Shutting down the native RTX runtime (waitForIdle + onDestroy)");
+ 
+       this->waitForIdle();
+       this->getCommon()->onDestroy();
+ 
+-      Logger::info("Natywny runtime RTX zamkniety");
++      Logger::info("Native RTX runtime shut down");
+     });
+   }
+ 
+diff --git a/src/dxvk/dxvk_native_runtime.h b/src/dxvk/dxvk_native_runtime.h
+index cf62d7c..66014a9 100644
+--- a/src/dxvk/dxvk_native_runtime.h
++++ b/src/dxvk/dxvk_native_runtime.h
+@@ -1,17 +1,17 @@
+ /*
+-* Zamkniecie natywnego runtime RTX Remix (Linux, bez D3D9).
++* Shutdown of the native RTX Remix runtime (Linux, without D3D9).
+ *
+-* Na Windows `D3D9DeviceEx::~D3D9DeviceEx` wykonuje:
++* On Windows `D3D9DeviceEx::~D3D9DeviceEx` performs:
+ *   m_dxvkDevice->waitForIdle();
+ *   m_dxvkDevice->getCommon()->onDestroy();
+-* `DxvkObjects::onDestroy()` zatrzymuje i czeka na watki (prewarming shaderow,
+-* strumien komend, geometria, mody), anuluje ladowanie assetow i zwalnia
+-* zachowane konteksty. Bez tego kroku trzymany kontekst utrzymuje licznik
+-* referencji DxvkDevice, urzadzenie nigdy nie jest niszczone, a watki
+-* kompilacji shaderow przezywaja statyki procesu (uzycie po zwolnieniu).
++* `DxvkObjects::onDestroy()` stops and joins the threads (shader prewarming,
++* command stream, geometry, mods), cancels asset loading and releases the
++* retained contexts. Without this step a retained context keeps the DxvkDevice
++* reference count alive, the device is never destroyed and the shader
++* compilation threads outlive process statics (use after free).
+ *
+-* Host natywny (renderer offscreen, aplikacja) powinien wywolac te funkcje
+-* przed zwolnieniem Rc<DxvkDevice>.
++* A native host (offscreen renderer, application) must call this function
++* before releasing its Rc<DxvkDevice>.
+ */
+ #pragma once
+ 
+@@ -22,21 +22,21 @@ namespace dxvk {
+   class DxvkAdapter;
+ 
+   /**
+-   * \brief Wspierane cechy urzadzenia wymagane przez natywny runtime RTX
++   * \brief Device features required by the native RTX runtime
+    *
+-   * Odpowiednik `D3D9DeviceEx::GetDeviceFeatures` dla sciezki bez D3D9
+-   * (offscreen/API). `DxvkAdapter::createDevice` uzupelnia tylko czesc cech
+-   * samodzielnie; pozostale (m.in. zgodnosc rysowania, nullDescriptor,
+-   * shaderDrawParameters) musza byc jawnie zazadane przez hosta.
++   * Equivalent of `D3D9DeviceEx::GetDeviceFeatures` for the path without D3D9
++   * (offscreen/API). `DxvkAdapter::createDevice` fills in only some features
++   * by itself; the rest (e.g. draw compatibility, nullDescriptor,
++   * shaderDrawParameters) must be requested explicitly by the host.
+    */
+   DxvkDeviceFeatures createNativeDeviceFeatures(const DxvkAdapter& adapter);
+ 
+   /**
+-   * \brief Zamyka podsystemy RTX przed zwolnieniem urzadzenia
++   * \brief Shuts down the RTX subsystems before the device is released
+    *
+-   * Odpowiednik zachowania `D3D9DeviceEx::~D3D9DeviceEx` na Linuksie.
+-   * Funkcja jest idempotentna i bezpieczna przy rownoleglym wolaniu dla tego
+-   * samego urzadzenia; kazde nowe urzadzenie ma wlasny stan zamkniecia.
++   * Linux equivalent of the `D3D9DeviceEx::~D3D9DeviceEx` behaviour.
++   * The function is idempotent and safe to call concurrently for the same
++   * device; every new device has its own shutdown state.
+    */
+   void shutdownNativeRuntime(const Rc<DxvkDevice>& device);
+ 
+diff --git a/src/dxvk/dxvk_state_cache.h b/src/dxvk/dxvk_state_cache.h
+index 2100a47..dc211ff 100644
+--- a/src/dxvk/dxvk_state_cache.h
++++ b/src/dxvk/dxvk_state_cache.h
+@@ -185,10 +185,10 @@ namespace dxvk {
+     // NV-DXVK end
+     std::atomic<uint32_t>             m_workerBusy;
+     // NV-DXVK start
+-    // Liczba zakolejkowanych kompilacji shaderow Remix. Bez jawnej
+-    // inicjalizacji std::atomic<uint32_t> ma niezdefiniowana wartosc
+-    // (przed C++20), przez co RtxContext uznawal, ze kompilacja trwa
+-    // i nigdy nie rozpoczynal ray tracingu.
++    // Number of queued Remix shader compilations. Without explicit
++    // initialization std::atomic<uint32_t> has an indeterminate value
++    // (before C++20), so RtxContext assumed a compilation was in progress
++    // and never started ray tracing.
+     std::atomic<uint32_t>             m_workerCompilingRemixShaders{0};
+     // NV-DXVK end
+     std::vector<dxvk::thread>         m_workerThreads;
+diff --git a/src/dxvk/imgui/dxvk_imgui_linux.cpp b/src/dxvk/imgui/dxvk_imgui_linux.cpp
+index 7927bc6..0a7e86e 100644
+--- a/src/dxvk/imgui/dxvk_imgui_linux.cpp
++++ b/src/dxvk/imgui/dxvk_imgui_linux.cpp
+@@ -1,10 +1,10 @@
+ /*
+-* Natywna warstwa UI (ImGUI) dla Linuksa.
++* Native UI (ImGui) layer for Linux.
+ *
+-* Pelny overlay ImGui wymaga okna Win32 (kursory, okna warstwowe). W natywnym
+-* runtime offscreen UI nie jest tworzone; dostarczamy tylko symbole wymagane
+-* przez rejestracje opcji RTX, aby renderer dzialal bez interfejsu.
+-* checkHotkeyState zawsze zwraca false (brak klawiatury/hotkeyow).
++* The full ImGui overlay needs a Win32 window (cursors, layered windows). The
++* native offscreen runtime does not create the UI; only the symbols required
++* by RTX option registration are provided, so the renderer runs without UI.
++* checkHotkeyState always returns false (no keyboard/hotkeys).
+ */
+ #include "dxvk_imgui.h"
+ #include "dxvk_imgui_about.h"
+diff --git a/src/dxvk/platform/dxvk_linux_exts.cpp b/src/dxvk/platform/dxvk_linux_exts.cpp
+index d4c237a..1a726ab 100644
+--- a/src/dxvk/platform/dxvk_linux_exts.cpp
++++ b/src/dxvk/platform/dxvk_linux_exts.cpp
+@@ -1,8 +1,8 @@
+ /*
+-* Natywny provider rozszerzen platformy dla Linuksa (tryb offscreen).
++* Native platform extension provider for Linux (offscreen mode).
+ *
+-* Do czasu dodania WSI Wayland/X11 nie dodajemy zadnych rozszerzen
+-* powierzchni. Dzieki temu instancja Vulkan nie wymaga VK_KHR_win32_surface.
++* Surface extensions are added by the WSI layer (Wayland/X11) on demand,
++* so the Vulkan instance does not require VK_KHR_win32_surface.
+ */
+ #include "../dxvk_platform_exts.h"
+ 
+diff --git a/src/dxvk/rtx_render/rtx_env.cpp b/src/dxvk/rtx_render/rtx_env.cpp
+index 84c52d2..c51f181 100644
+--- a/src/dxvk/rtx_render/rtx_env.cpp
++++ b/src/dxvk/rtx_render/rtx_env.cpp
+@@ -38,8 +38,8 @@ namespace dxvk {
+ #ifdef _WIN32
+       MessageBox(NULL, text, caption, type | MB_ICONSTOP);
+ #else
+-      // Na Linuksie biblioteka renderujaca nie ma wlasnego GUI; komunikat
+-      // trafia na stderr, zeby nie blokowac watku renderowania.
++      // On Linux the rendering library has no GUI of its own; the message
++      // goes to stderr so the render thread is not blocked.
+       std::fprintf(stderr, "[%s] %s\n", caption != nullptr ? caption : "RTX Remix",
+                    text != nullptr ? text : "");
+       std::fflush(stderr);
+diff --git a/src/dxvk/rtx_render/rtx_file_watch_linux.cpp b/src/dxvk/rtx_render/rtx_file_watch_linux.cpp
+index e6d146a..f1f4594 100644
+--- a/src/dxvk/rtx_render/rtx_file_watch_linux.cpp
++++ b/src/dxvk/rtx_render/rtx_file_watch_linux.cpp
+@@ -1,14 +1,14 @@
+ /*
+-* Natywny backend FileWatch dla Linuksa (inotify).
++* Native FileWatch backend for Linux (inotify).
+ *
+-* Zachowuje publiczny interfejs i semantyke wersji Windows:
+-*  - obserwacja katalogow (installDir / removeAllWatchDirs),
+-*  - rejestracja tekstur do przeladowania (watchTexture),
+-*  - callbacki zmian plikow (add/removeFileChangedCallback),
+-*  - watek obserwujacy z mozliwoscia zatrzymania.
++* Keeps the public interface and semantics of the Windows version:
++*  - directory watches (installDir / removeAllWatchDirs),
++*  - textures registered for hot reload (watchTexture),
++*  - file change callbacks (add/removeFileChangedCallback),
++*  - a watcher thread that can be stopped.
+ *
+-* Zdarzenia IN_MODIFY / IN_CLOSE_WRITE / IN_MOVED_TO / IN_CREATE / IN_DELETE
+-* powoduja powiadomienie callbackow i requestHotReload dla tekstur.
++* IN_MODIFY / IN_CLOSE_WRITE / IN_MOVED_TO / IN_CREATE / IN_DELETE events
++* notify the callbacks and call requestHotReload for textures.
+ */
+ #include "rtx_file_watch.h"
+ 
+diff --git a/src/dxvk/rtx_render/rtx_gpu_profile_linux.cpp b/src/dxvk/rtx_render/rtx_gpu_profile_linux.cpp
+index 8893ee2..c9856c0 100644
+--- a/src/dxvk/rtx_render/rtx_gpu_profile_linux.cpp
++++ b/src/dxvk/rtx_render/rtx_gpu_profile_linux.cpp
+@@ -1,6 +1,6 @@
+ /*
+-* Natywna implementacja profilu GPU dla Linuksa (bez NVAPI).
+-* Wykorzystuje dane Vulkan (typ urzadzenia, pamiec) do wyboru presetu.
++* Native GPU profile implementation for Linux (without NVAPI).
++* Uses Vulkan data (device type, memory) to select the preset.
+ */
+ #include "rtx_gpu_profile.h"
+ 
+@@ -14,8 +14,8 @@ GpuHardwareInfo g_hardwareInfo;
+ }
+ 
+ bool isRtxSpark(const GpuHardwareInfo& info) {
+-  // RTX Spark to zintegrowany GPU NVIDIA rozpoznawany przez NVAPI, ktorego
+-  // nie ma na Linuksie.
++  // RTX Spark is an integrated NVIDIA GPU identified through NVAPI, which
++  // is not available on Linux.
+   return false;
+ }
+ 
+diff --git a/src/dxvk/rtx_render/rtx_initializer.cpp b/src/dxvk/rtx_render/rtx_initializer.cpp
+index 2cd433d..0a7b356 100644
+--- a/src/dxvk/rtx_render/rtx_initializer.cpp
++++ b/src/dxvk/rtx_render/rtx_initializer.cpp
+@@ -76,9 +76,9 @@ namespace dxvk {
+       RtxIo::get().initialize(m_device);
+     }
+ #endif
+-    // Menedzer tekstur musi wystartowac niezaleznie od RTXIO: bez tego
+-    // scheduleTextureLoad zostawia tekstury w stanie kQueuedForUpload i
+-    // zaden asset (dome, materialy) nie trafia do pamieci GPU.
++    // The texture manager must start regardless of RTXIO: otherwise
++    // scheduleTextureLoad leaves textures in kQueuedForUpload and
++    // no asset (dome, materials) ever reaches GPU memory.
+     pCommon->getTextureManager().startAsync();
+ 
+     m_device->getCommon()->getGeometryInitializer().start();
+diff --git a/src/dxvk/rtx_render/rtx_ngx_wrapper_linux.cpp b/src/dxvk/rtx_render/rtx_ngx_wrapper_linux.cpp
+index 032f78e..16d4a30 100644
+--- a/src/dxvk/rtx_render/rtx_ngx_wrapper_linux.cpp
++++ b/src/dxvk/rtx_render/rtx_ngx_wrapper_linux.cpp
+@@ -1,8 +1,8 @@
+ /*
+-* Natywna warstwa NGX (DLSS Super Resolution, DLSS Ray Reconstruction,
+-* DLSS Frame Generation) dla Linuksa, oparta na oficjalnym SDK NVIDIA NGX
+-* (submodules/dlss/include + lib/Linux_x86_64/libnvsdk_ngx.a) i sterownikowym
+-* libnvidia-ngx.so.1. Feature snippets sa ladowane z katalogu modulu/binarki
++* Native NGX layer (DLSS Super Resolution, DLSS Ray Reconstruction,
++* DLSS Frame Generation) for Linux, built on the official NVIDIA NGX SDK
++* (submodules/dlss/include + lib/Linux_x86_64/libnvsdk_ngx.a) and the driver's
++* libnvidia-ngx.so.1. Feature snippets are loaded from the module/binary directory
+ * (libnvidia-ngx-dlss.so.*, -dlssd.so.*, -dlssg.so.*).
+ *
+ * Copyright (c) 2023-2026, NVIDIA CORPORATION. All rights reserved.
+diff --git a/src/dxvk/rtx_render/rtx_nrc_context.cpp b/src/dxvk/rtx_render/rtx_nrc_context.cpp
+index 4e20281..ee170fe 100644
+--- a/src/dxvk/rtx_render/rtx_nrc_context.cpp
++++ b/src/dxvk/rtx_render/rtx_nrc_context.cpp
+@@ -147,10 +147,10 @@ namespace dxvk {
+     s_isNrcSupported = true;
+ 
+ #if !defined(_WIN32)
+-    // NRC nie jest dostepny natywnie na Linuksie: biblioteka NVIDIA NRC ma
+-    // tylko binaria Windows, a warstwa Linux zwraca UnsupportedHardware.
+-    // Zglaszamy brak wsparcia zamiast falszywego sukcesu i nie prewarmujemy
+-    // shaderow NRC.
++    // NRC is not available natively on Linux: the NVIDIA NRC library ships
++    // Windows binaries only and the Linux layer returns UnsupportedHardware.
++    // Report it as unsupported instead of a false success and do not prewarm
++    // the NRC shaders.
+     s_isNrcSupported = false;
+     Logger::info("[RTX Neural Radiance Cache] not supported on this platform (no native NVIDIA NRC library)");
+     s_hasCheckedNrcSupport = true;
+diff --git a/src/dxvk/rtx_render/rtx_nrc_unavailable.cpp b/src/dxvk/rtx_render/rtx_nrc_unavailable.cpp
+index 9adac04..e6cb159 100644
+--- a/src/dxvk/rtx_render/rtx_nrc_unavailable.cpp
++++ b/src/dxvk/rtx_render/rtx_nrc_unavailable.cpp
+@@ -1,8 +1,8 @@
+ /*
+-* Natywna warstwa NRC dla Linuksa: biblioteka NVIDIA NRC nie jest dostepna.
++* Native NRC layer for Linux: the NVIDIA NRC library is not available.
+ *
+-* Funkcje zwracaja jawny blad (UnsupportedHardware) lub puste listy; zadna
+-* operacja nie jest wykonywana. RtxContext wykrywa brak wsparcia i wylacza NRC.
++* Functions return an explicit error (UnsupportedHardware) or empty lists; no
++* operation is performed. RtxContext detects the missing support and disables NRC.
+ */
+ #include <NrcVk.h>
+ 
+diff --git a/src/dxvk/rtx_render/rtx_option.h b/src/dxvk/rtx_render/rtx_option.h
+index 890bfbf..15ba289 100644
+--- a/src/dxvk/rtx_render/rtx_option.h
++++ b/src/dxvk/rtx_render/rtx_option.h
+@@ -607,8 +607,8 @@ namespace dxvk {
+     // Prevent `new RtxOption` from being used.  Use the RTX_OPTION macro to create RtxOptions.
+     static void* operator new(size_t size) = delete;
+ #ifdef _MSC_VER
+-    // MSVC: usuniecie operator delete blokuje alokacje na stercie. GCC odrzuca
+-    // taki zapis, gdy klasa ma wirtualny destruktor (blad w type_traits).
++    // MSVC: deleting operator delete blocks heap allocation. GCC rejects
++    // that when the class has a virtual destructor (error in type_traits).
+     static void operator delete(void* ptr) = delete;
+ #endif
+ 
+diff --git a/src/dxvk/rtx_render/rtx_reflex_linux.cpp b/src/dxvk/rtx_render/rtx_reflex_linux.cpp
+index 4ea1c42..131c6ad 100644
+--- a/src/dxvk/rtx_render/rtx_reflex_linux.cpp
++++ b/src/dxvk/rtx_render/rtx_reflex_linux.cpp
+@@ -1,9 +1,9 @@
+ /*
+-* Natywna implementacja RtxReflex dla Linuksa.
++* Native RtxReflex implementation for Linux.
+ *
+-* NVIDIA Reflex wymaga biblioteki NvLowLatencyVk (Windows). Na Linuksie
+-* funkcja jest niedostepna: znaczniki i sleep sa pomijane, a stan zglasza
+-* brak inicjalizacji.
++* NVIDIA Reflex requires the NvLowLatencyVk library (Windows only). On Linux
++* the feature is unavailable: markers and sleep are skipped and the state
++* reports that Reflex is not initialized.
+ */
+ #include "rtx_reflex.h"
+ 
+diff --git a/src/dxvk/rtx_render/rtx_remix_api.cpp b/src/dxvk/rtx_render/rtx_remix_api.cpp
+index ea3e9b6..3f0171f 100644
+--- a/src/dxvk/rtx_render/rtx_remix_api.cpp
++++ b/src/dxvk/rtx_render/rtx_remix_api.cpp
+@@ -66,7 +66,7 @@
+ #include <unordered_map>
+ #include <unordered_set>
+ 
+-// Rejestracja natywnego urzadzenia Remix (Linux). Zdefiniowana na koncu pliku.
++// Native Remix device registration (Linux). Defined at the end of the file.
+ extern "C" bool remixapi_dxvk_RegisterNativeDevice(void* dxvkDevice, void* rtxContext);
+ 
+ namespace dxvk {
+@@ -2572,11 +2572,11 @@ namespace {
+   }
+ 
+ #else
+-  // Linux: brak D3D9 i swapchainu. Host natywny rejestruje DxvkDevice + RtxContext
+-  // przez remixapi_dxvk_RegisterNativeDevice, a klatki (endFrame/injectRTX)
+-  // steruje sam renderer offscreen.
++  // Linux: no D3D9 and no swapchain. The native host registers DxvkDevice + RtxContext
++  // through remixapi_dxvk_RegisterNativeDevice, and frames (endFrame/injectRTX)
++  // are driven by the host renderer itself.
+   remixapi_ErrorCode REMIXAPI_CALL remixapi_Startup(const remixapi_StartupInfo*) {
+-    dxvk::Logger::err("remixapi: Startup wymaga D3D9 (Windows); na Linuksie uzyj remixapi_dxvk_RegisterNativeDevice");
++    dxvk::Logger::err("remixapi: Startup requires D3D9 (Windows); on Linux use remixapi_dxvk_RegisterNativeDevice");
+     return REMIXAPI_ERROR_CODE_GENERAL_FAILURE;
+   }
+ 
+@@ -2586,8 +2586,8 @@ namespace {
+   }
+ 
+   remixapi_ErrorCode REMIXAPI_CALL remixapi_Present(const remixapi_PresentInfo*) {
+-    // Na Linuksie klatke konczy host (RtxContext::endFrame + submit),
+-    // wiec Present nie robi nic poza walidacja rejestracji.
++    // On Linux the host finishes the frame (RtxContext::endFrame + submit),
++    // so Present only validates the registration.
+     if (!tryAsDxvk()) {
+       return REMIXAPI_ERROR_CODE_REMIX_DEVICE_WAS_NOT_REGISTERED;
+     }
+diff --git a/src/dxvk/rtx_render/rtx_remix_api_device.h b/src/dxvk/rtx_render/rtx_remix_api_device.h
+index 462e636..46af701 100644
+--- a/src/dxvk/rtx_render/rtx_remix_api_device.h
++++ b/src/dxvk/rtx_render/rtx_remix_api_device.h
+@@ -1,14 +1,14 @@
+ /*
+-* Fasada urzadzenia dla API Remix poza D3D9.
++* Device facade for the Remix API outside D3D9.
+ *
+-* Wersja Windows API Remix dziala na IDirect3DDevice9Ex (D3D9DeviceEx), ktory
+-* m.in. kolejkuje lambdy na watku strumienia komend (EmitCs) i udostepnia
+-* DxvkDevice. Na Linuksie nie ma D3D9, wiec API dostaje te sama, minimalna
+-* fasade: DxvkDevice + RtxContext.
++* On Windows the Remix API runs on IDirect3DDevice9Ex (D3D9DeviceEx), which
++* among other things queues lambdas on the command stream thread (EmitCs) and exposes
++* the DxvkDevice. Linux has no D3D9, so the API gets the same minimal
++* facade: DxvkDevice + RtxContext.
+ *
+-* EmitCs wykonuje lambde natychmiast. Host (renderer offscreen) rozpoczyna
+-* nagrywanie listy komend przed wywolaniem API, wiec semantyka jest zgodna:
+-* wszystkie operacje trafiaja do biezacego nagrania.
++* EmitCs runs the lambda immediately. The host (offscreen renderer) begins
++* recording the command list before calling the API, so the semantics match:
++* all operations go into the current recording.
+ */
+ #pragma once
+ 
+@@ -35,7 +35,7 @@ namespace dxvk {
+ 
+     void SynchronizeCsThread() { }
+ 
+-    // Brak powierzchni prezentacji: API nie tworzy swapchainu na Linuksie.
++    // No presentation surface: the API does not create a swapchain on Linux.
+     vk::Presenter* GetExternalPresenter() const { return nullptr; }
+ 
+   private:
+diff --git a/src/dxvk/rtx_render/rtx_semaphore.cpp b/src/dxvk/rtx_render/rtx_semaphore.cpp
+index 55218d3..754d728 100644
+--- a/src/dxvk/rtx_render/rtx_semaphore.cpp
++++ b/src/dxvk/rtx_render/rtx_semaphore.cpp
+@@ -94,7 +94,7 @@ namespace dxvk {
+         ret->m_handle = win32Handle;
+       }
+ #else
+-      // Wspoldzielenie semaforow przez Win32 HANDLE nie jest dostepne na Linuksie.
++      // Sharing semaphores through a Win32 HANDLE is not available on Linux.
+       (void) shared;
+ #endif
+     }
+diff --git a/src/dxvk/rtx_render/rtx_small_linux_backends.cpp b/src/dxvk/rtx_render/rtx_small_linux_backends.cpp
+index 553c064..a17d06e 100644
+--- a/src/dxvk/rtx_render/rtx_small_linux_backends.cpp
++++ b/src/dxvk/rtx_render/rtx_small_linux_backends.cpp
+@@ -1,6 +1,6 @@
+ /*
+-* Drobne warstwy linuksowe: okno (bez Win32), overlay (UI niedostepne),
+-* kombinacja presetow DLSS-RR uzywana przez opcje renderera.
++* Small Linux layers: window (no Win32), overlay (UI unavailable),
++* the DLSS-RR preset combination used by renderer options.
+ */
+ #include "rtx_overlay_window.h"
+ #include "rtx_ray_reconstruction.h"
+@@ -17,7 +17,7 @@ void saveWindowIconToFile(const std::string&, HWND) { }
+ const std::string getWindowTitle(HWND) { return std::string(); }
+ }
+ 
+-// UI nie jest tworzone na Linuksie; kombinacja jest potrzebna do walidacji opcji.
++// No UI is created on Linux; the combination is needed for option validation.
+ RemixGui::ComboWithKey<DxvkRayReconstruction::RayReconstructionPreset> rayReconstructionPresetCombo {
+   "DLSS RR Preset",
+   { {
+diff --git a/src/dxvk/rtx_render/rtx_system_info_linux.cpp b/src/dxvk/rtx_render/rtx_system_info_linux.cpp
+index 85dcf1c..6f916ab 100644
+--- a/src/dxvk/rtx_render/rtx_system_info_linux.cpp
++++ b/src/dxvk/rtx_render/rtx_system_info_linux.cpp
+@@ -1,6 +1,6 @@
+ /*
+-* Natywna implementacja raportu systemowego dla Linuksa.
+-* Zastepuje wersje Windows (rejestr, GlobalMemoryStatusEx, RtlGetVersion).
++* Native system report implementation for Linux.
++* Replaces the Windows version (registry, GlobalMemoryStatusEx, RtlGetVersion).
+ */
+ #include "rtx_system_info.h"
+ 
+diff --git a/src/dxvk/rtx_render/rtx_texture_manager.h b/src/dxvk/rtx_render/rtx_texture_manager.h
+index 3dd436a..c67f3ae 100644
+--- a/src/dxvk/rtx_render/rtx_texture_manager.h
++++ b/src/dxvk/rtx_render/rtx_texture_manager.h
+@@ -66,9 +66,9 @@ namespace dxvk {
+ 
+     void startAsync();
+ 
+-    // Zatrzymuje watek asynchroniczny i zwalnia bufory stagingu (m.in.
+-    // DxvkStagingBuffer w AsyncRunner trzyma Rc<DxvkDevice>; bez tego
+-    // cykl referencji uniemozliwia zniszczenie DxvkDevice).
++    // Stops the async thread and releases the staging buffers (the
++    // DxvkStagingBuffer in AsyncRunner holds an Rc<DxvkDevice>; without this the
++    // reference cycle prevents DxvkDevice destruction).
+     void onDestroy();
+ 
+     /**
+diff --git a/src/dxvk/rtx_render/rtx_visible_set_exporter_linux.cpp b/src/dxvk/rtx_render/rtx_visible_set_exporter_linux.cpp
+index 60ee6d9..6f4de1b 100644
+--- a/src/dxvk/rtx_render/rtx_visible_set_exporter_linux.cpp
++++ b/src/dxvk/rtx_render/rtx_visible_set_exporter_linux.cpp
+@@ -1,8 +1,8 @@
+ /*
+-* Natywna implementacja eksportera widocznego zbioru dla Linuksa.
++* Native visible-set exporter implementation for Linux.
+ *
+-* Funkcja jest oparta na komunikatach Windows i wspolpracuje z Toolkitiem
+-* przez mostek Win32. W natywnym runtime zgloszenie jest niedostepne.
++* The feature relies on Windows messages and talks to the Toolkit
++* through the Win32 bridge. In the native runtime the request is unavailable.
+ */
+ #include "rtx_visible_set_exporter.h"
+ #include "../util/log/log.h"
+@@ -17,7 +17,7 @@ void VisibleSetExporter::onFrameEnd(CameraManager&, const std::vector<RtInstance
+   static bool logged = false;
+   if (!logged) {
+     logged = true;
+-    Logger::warn("[VisibleSetExporter] Eksport widocznego zbioru jest niedostepny na Linuksie (wymaga komunikatow Windows).");
++    Logger::warn("[VisibleSetExporter] Visible set export is unavailable on Linux (requires Windows messages).");
+   }
+ }
+ 
+diff --git a/src/dxvk/rtx_render/rtx_xess_unavailable.cpp b/src/dxvk/rtx_render/rtx_xess_unavailable.cpp
+index 7215798..a752a0a 100644
+--- a/src/dxvk/rtx_render/rtx_xess_unavailable.cpp
++++ b/src/dxvk/rtx_render/rtx_xess_unavailable.cpp
+@@ -1,6 +1,6 @@
+ /*
+-* Natywna warstwa XeSS dla Linuksa: biblioteka Intel XeSS nie jest dostepna.
+-* Upscaler jest nieaktywny, a zapytania zwracaja brak wsparcia.
++* Native XeSS layer for Linux: the Intel XeSS library is not available.
++* The upscaler stays inactive and queries report it as unsupported.
+ */
+ #include "rtx_xess.h"
+ 
+diff --git a/src/util/com/com_linux.h b/src/util/com/com_linux.h
+index 5efd435..4fec9f9 100644
+--- a/src/util/com/com_linux.h
++++ b/src/util/com/com_linux.h
+@@ -1,10 +1,10 @@
+ /*
+-* Minimalny shim COM dla natywnej kompilacji na Linuksie.
++* Minimal COM shim for the native Linux build.
+ *
+-* DXVK uzywa typow COM w naglowkach wspolnych (m.in. dxso, dxvk_device), nawet
+-* gdy sciezka wykonania nie tworzy obiektow COM. Ten naglowek dostarcza
+-* niezbedne deklaracje typow, aby kod kompilowal sie bez windows.h. Realne
+-* wywolania COM (CoCreateInstance, D3D9) pozostaja niedostepne na Linuksie.
++* DXVK uses COM types in shared headers (e.g. dxso, dxvk_device) even
++* when the execution path never creates COM objects. This header provides
++* the type declarations needed to build without windows.h. Real
++* COM calls (CoCreateInstance, D3D9) remain unavailable on Linux.
+ */
+ #pragma once
+ 
+@@ -68,9 +68,9 @@ inline bool IsEqualCLSID(REFCLSID a, REFCLSID b) {
+   return IsEqualGUID(a, b);
+ }
+ 
+-// Odpowiednik __uuidof dla GCC: stabilny, rozny dla kazdego typu GUID.
+-// COM na Linuksie nie jest funkcjonalny (warstwa D3D9 pozostaje Windows),
+-// ale porownania w kodzie wspolnym musza byc spojne.
++// GCC equivalent of __uuidof: stable and distinct for every GUID type.
++// COM is not functional on Linux (the D3D9 layer stays Windows-only),
++// but comparisons in shared code must be consistent.
+ template <typename T>
+ inline const GUID& _dxvkUuidOf() {
+   static const GUID guid = [] {
+diff --git a/src/util/platform/logger_instance_linux.cpp b/src/util/platform/logger_instance_linux.cpp
+index 279112e..2734b52 100644
+--- a/src/util/platform/logger_instance_linux.cpp
++++ b/src/util/platform/logger_instance_linux.cpp
+@@ -1,7 +1,7 @@
+ /*
+-* Instancja globalnego Loggera dla natywnego runtime (host nie definiuje jej
+-* jak d3d9_main/d3d11_main). Poziom None zapobiega otwieraniu pliku podczas
+-* statycznej inicjalizacji; runtime moze wywolac Logger::initRtxLog() pozniej.
++* Global Logger instance for the native runtime (the host does not define it
++* like d3d9_main/d3d11_main do). Level None avoids opening a file during
++* static initialization; the runtime may call Logger::initRtxLog() later.
+ */
+ #include "../log/log.h"
+ 
+diff --git a/src/util/platform/util_env_linux.cpp b/src/util/platform/util_env_linux.cpp
+index 15aab41..cc1bb6d 100644
+--- a/src/util/platform/util_env_linux.cpp
++++ b/src/util/platform/util_env_linux.cpp
+@@ -1,8 +1,8 @@
+ /*
+-* Natywna implementacja `dxvk::env` dla Linuksa.
++* Native `dxvk::env` implementation for Linux.
+ *
+-* Odpowiednik `util_env.cpp` z oryginalnego (Windows) drzewa. Korzysta wyłącznie
+-* z API POSIX/Linux: zmienne środowiskowe, /proc/self/exe, sysinfo, pthread.
++* Equivalent of `util_env.cpp` from the original (Windows) tree. Uses only
++* POSIX/Linux APIs: environment variables, /proc/self/exe, sysinfo, pthread.
+ */
+ #include "util_env.h"
+ #include "util_string.h"
+@@ -146,8 +146,8 @@ namespace dxvk::env {
+   }
+ 
+   std::string getModulePath(const char* module) {
+-    // Na Linuksie "modul" to biblioteka w mapowaniu procesu; zwracamy katalog
+-    // biblioteki glownej aplikacji, jesli nazwa jest pusta.
++    // On Linux the "module" is a library mapped into the process; return the
++    // directory of the main application library when the name is empty.
+     if (module == nullptr || module[0] == '\0') {
+       return std::filesystem::path(getExePath()).parent_path().string();
+     }
+@@ -194,7 +194,7 @@ namespace dxvk::env {
+   void openUrlInBrowser(const char* url) {
+     const std::string command = std::string("xdg-open \"") + url + "\" >/dev/null 2>&1 &";
+     if (std::system(command.c_str()) != 0) {
+-      Logger::warn(str::format("Nie mozna otworzyc adresu URL: ", url));
++      Logger::warn(str::format("Cannot open URL: ", url));
+     }
+   }
+ 
+diff --git a/src/util/platform/util_monitor_linux.cpp b/src/util/platform/util_monitor_linux.cpp
+index 2d8ef8c..2e58177 100644
+--- a/src/util/platform/util_monitor_linux.cpp
++++ b/src/util/platform/util_monitor_linux.cpp
+@@ -1,9 +1,9 @@
+ /*
+-* Natywna implementacja util_monitor dla Linuksa.
++* Native util_monitor implementation for Linux.
+ *
+-* Natywny runtime nie ma okien Win32 ani trybow wyswietlania; funkcje zwracaja
+-* brak monitora (FALSE / rozmiar 0). Prezentacja obrazu bedzie obslugiwana
+-* przez warstwe WSI (Wayland/X11) w osobnym module.
++* The native runtime has no Win32 windows or display modes; the functions report
++* no monitor (FALSE / size 0). Presentation is handled by the WSI layer
++* (Wayland/X11) in vulkan_presenter_linux.cpp.
+ */
+ #include "../util_monitor.h"
+ 
+diff --git a/src/util/platform/win32_compat.h b/src/util/platform/win32_compat.h
+index 37d0b1c..e5e27b4 100644
+--- a/src/util/platform/win32_compat.h
++++ b/src/util/platform/win32_compat.h
+@@ -1,10 +1,10 @@
+ /*
+-* Minimalna warstwa kompatybilności Win32 dla natywnej kompilacji na Linuksie.
++* Minimal Win32 compatibility layer for the native Linux build.
+ *
+-* Zawiera wyłącznie definicje typów, makr konwencji wywołań i kodów klawiszy
+-* wirtualnych, których kod DXVK/RTX Remix używa w sposób niezależny od systemu.
+-* Nie udaje API Win32 — funkcje systemowe mają osobne, natywne implementacje
+-* (np. w util_string.cpp, util_filesys.cpp).
++* Contains only type definitions, calling-convention macros and virtual-key
++* codes that DXVK/RTX Remix code uses in a platform-independent way.
++* It does not emulate the Win32 API - system functions have separate native
++* implementations (e.g. in util_string.cpp, util_filesys.cpp).
+ */
+ #pragma once
+ 
+@@ -22,7 +22,7 @@
+ #include <chrono>
+ #include <thread>
+ 
+-// Podstawowe typy Win32 używane w kodzie przenośnym.
++// Basic Win32 types used by portable code.
+ using BYTE = std::uint8_t;
+ using WORD = std::uint16_t;
+ using DWORD = std::uint32_t;
+@@ -89,7 +89,7 @@ struct SECURITY_ATTRIBUTES {
+ };
+ using WINBOOL = int;
+ using VOID = void;
+-// Bezpieczne funkcje MSVC (odpowiedniki dla GCC).
++// MSVC secure functions (GCC equivalents).
+ template <size_t N, typename... Args>
+ inline int sprintf_s(char (&buffer)[N], const char* format, Args... args) {
+   return std::snprintf(buffer, N, format, args...);
+@@ -327,7 +327,7 @@ using HCURSOR = void*;
+ #define FAILED(hr) (static_cast<HRESULT>(hr) < 0)
+ #endif
+ 
+-// Kody klawiszy wirtualnych (wartości z dokumentacji Win32).
++// Virtual-key codes (values from the Win32 documentation).
+ #define VK_LBUTTON 0x01
+ #define VK_RBUTTON 0x02
+ #define VK_CANCEL 0x03
+@@ -522,7 +522,7 @@ using HCURSOR = void*;
+ #define VK_PA1 0xFD
+ #define VK_OEM_CLEAR 0xFE
+ 
+-// Enumeracja z vulkan_win32.h uzywana w interfejsach prezentera.
++// Enumeration from vulkan_win32.h used by presenter interfaces.
+ #ifndef VK_STRUCTURE_TYPE_SURFACE_FULL_SCREEN_EXCLUSIVE_INFO_EXT
+ typedef enum VkFullScreenExclusiveEXT {
+   VK_FULL_SCREEN_EXCLUSIVE_DEFAULT_EXT = 0,
+@@ -533,8 +533,8 @@ typedef enum VkFullScreenExclusiveEXT {
+ } VkFullScreenExclusiveEXT;
+ #endif
+ 
+-// Nazwy rozszerzen Vulkan zwiazanych z Win32. Na Linuksie same rozszerzenia
+-// nie sa dostepne, ale nazwy sa potrzebne do kompilacji tabeli rozszerzen.
++// Names of Win32-specific Vulkan extensions. The extensions themselves are
++// unavailable on Linux, but the names are needed to build the extension table.
+ #ifndef VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME
+ #define VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME "VK_EXT_full_screen_exclusive"
+ #endif
+@@ -549,7 +549,7 @@ typedef enum VkFullScreenExclusiveEXT {
+ #endif
+ 
+ 
+-// --- Dodatki platformowe dla wspolnego kodu DXVK/RTX Remix ---
++// --- Platform additions for shared DXVK/RTX Remix code ---
+ 
+ 
+ #ifndef GENERIC_READ
+@@ -603,7 +603,7 @@ static inline unsigned int __popcnt(unsigned int value) { return static_cast<uns
+ static inline unsigned long long __popcnt64(unsigned long long value) { return static_cast<unsigned long long>(__builtin_popcountll(value)); }
+ #endif
+ 
+-// Wskazowka dla procesora w petli spinlock (odpowiednik YieldProcessor).
++// CPU hint for spin-lock loops (equivalent of YieldProcessor).
+ #if defined(__i386__) || defined(__x86_64__)
+ static inline void YieldProcessor() { __builtin_ia32_pause(); }
+ #else
+diff --git a/src/util/util_aftermath_linux.cpp b/src/util/util_aftermath_linux.cpp
+index 53e7a86..58eea42 100644
+--- a/src/util/util_aftermath_linux.cpp
++++ b/src/util/util_aftermath_linux.cpp
+@@ -1,7 +1,7 @@
+ /*
+-* Natywna warstwa Aftermath dla Linuksa.
+-* Aftermath (GPU crash dumps) jest funkcja Windows; na Linuksie rejestracja
+-* shaderow jest pomijana, a zrzuty nie sa tworzone.
++* Native Aftermath layer for Linux.
++* Aftermath (GPU crash dumps) is a Windows feature; on Linux shader
++* registration is skipped and no dumps are written.
+ */
+ #include "../util/util_aftermath.h"
+ #include "../util/log/log.h"
+diff --git a/src/util/util_inotify_watcher.cpp b/src/util/util_inotify_watcher.cpp
+index 3c8d168..3b95299 100644
+--- a/src/util/util_inotify_watcher.cpp
++++ b/src/util/util_inotify_watcher.cpp
+@@ -27,8 +27,8 @@ namespace dxvk::posix {
+ 
+       const auto* raw = reinterpret_cast<const inotify_event*>(data + offset);
+ 
+-      // event->len jest kontrolowane przez jadro, ale bufor mogl zostac
+-      // obciety (np. przez przerwany read), wiec sprawdzamy granice.
++      // event->len is controlled by the kernel, but the buffer may have been
++      // truncated (e.g. by an interrupted read), so the bounds are checked.
+       const size_t eventSize = sizeof(inotify_event) + raw->len;
+       if (eventSize > length - offset) {
+         complete = false;
+@@ -172,9 +172,9 @@ namespace dxvk::posix {
+             callback(event);
+           }
+ 
+-          // IN_IGNORED oznacza, ze jadro usunelo obserwacje (np. katalog
+-          // zostal usuniety). Czyscimy wpis, zeby kolejne zdarzenia nie
+-          // trafialy do nieistniejacego katalogu.
++          // IN_IGNORED means the kernel dropped the watch (e.g. the directory
++          // was deleted). Clear the entry so later events do not
++          // go to a directory that no longer exists.
+           if ((event.mask & IN_IGNORED) != 0) {
+             std::lock_guard<std::mutex> lock(m_mutex);
+             m_watches.erase(event.wd);
+diff --git a/src/util/util_inotify_watcher.h b/src/util/util_inotify_watcher.h
+index 8bcf87c..f159bdd 100644
+--- a/src/util/util_inotify_watcher.h
++++ b/src/util/util_inotify_watcher.h
+@@ -1,9 +1,9 @@
+ /*
+-* Narzedzia POSIX: obserwacja katalogow przez inotify.
++* POSIX helpers: watching directories with inotify.
+ *
+-* Wydzielone z FileWatch, zeby logika parsowania zdarzen i cyklu zycia
+-* obserwacji byla testowalna bez RTX Runtime. Warstwa RTX (FileWatch)
+-* dostaje zdarzenia i decyduje o przeladowaniu tekstur.
++* Split out of FileWatch so the event parsing and watch lifetime logic
++* can be tested without the RTX runtime. The RTX layer (FileWatch)
++* receives the events and decides about texture reloads.
+ */
+ #pragma once
+ 
+@@ -19,7 +19,7 @@
+ namespace dxvk::posix {
+ 
+   /**
+-   * \brief Pojedyncze zdarzenie inotify
++   * \brief A single inotify event
+    */
+   struct InotifyEvent {
+     int         wd       = -1;
+@@ -29,16 +29,16 @@ namespace dxvk::posix {
+   };
+ 
+   /**
+-   * \brief Parsuje bufor zdarzen inotify
++   * \brief Parses an inotify event buffer
+    *
+-   * Zdarzenia sa kopiowane do callbacku, wiec bufor moze byc zwolniony
+-   * po powrocie. Bufor obciety (ostatnie zdarzenie niekompletne) jest
+-   * odrzucany i powoduje zwrot \c false.
++   * Events are copied into the callback, so the buffer may be released
++   * on return. A truncated buffer (incomplete last event) is
++   * rejected and makes the function return \c false.
+    *
+-   * \param [in] data Bufor zwrocony przez read()
+-   * \param [in] length Liczba odczytanych bajtow
+-   * \param [in] fn Callback dla kazdego kompletnego zdarzenia
+-   * \param [out] consumed Opcjonalnie: liczba skonsumowanych bajtow
++   * \param [in] data Buffer returned by read()
++   * \param [in] length Number of bytes read
++   * \param [in] fn Callback for every complete event
++   * \param [out] consumed Optional: number of bytes consumed
+    */
+   bool parseInotifyBuffer(
+     const char*                                       data,
+@@ -47,10 +47,10 @@ namespace dxvk::posix {
+     size_t*                                           consumed = nullptr);
+ 
+   /**
+-   * \brief Watcher katalogow oparty o inotify
++   * \brief Directory watcher based on inotify
+    *
+-   * Katalogi sa przechowywane w stabilnym kontenerze, wiec usuniecie
+-   * obserwacji w trakcie dzialania watku nie powoduje zwisajacych wskaznikow.
++   * Directories are kept in a stable container, so removing a
++   * watch while the thread runs does not leave dangling pointers.
+    */
+   class InotifyWatcher {
+   public:
+@@ -65,8 +65,8 @@ namespace dxvk::posix {
+     bool valid() const { return m_fd >= 0; }
+ 
+     /**
+-     * \brief Dodaje obserwacje katalogu
+-     * \returns Deskryptor obserwacji (>= 0) lub -1 przy bledzie
++     * \brief Adds a directory watch
++     * \returns Watch descriptor (>= 0) or -1 on error
+      */
+     int addWatch(const std::string& dirpath);
+ 
+@@ -75,12 +75,12 @@ namespace dxvk::posix {
+     void setEventCallback(EventFn fn);
+ 
+     /**
+-     * \brief Uruchamia watek obserwujacy (idempotentnie)
++     * \brief Starts the watcher thread (idempotent)
+      */
+     bool start();
+ 
+     /**
+-     * \brief Zatrzymuje watek i czeka na jego zakonczenie
++     * \brief Stops the thread and waits for it to finish
+      */
+     void stop();
+ 
+diff --git a/src/util/util_messagechannel_linux.cpp b/src/util/util_messagechannel_linux.cpp
+index 92ea632..5d3a494 100644
+--- a/src/util/util_messagechannel_linux.cpp
++++ b/src/util/util_messagechannel_linux.cpp
+@@ -1,8 +1,8 @@
+ /*
+-* Natywna implementacja kanalu komunikatow (Windows messages) dla Linuksa.
++* Native message channel (Windows messages) implementation for Linux.
+ *
+-* Kanal sluzy do komunikacji z mostkiem Remix na Windows; natywny runtime go
+-* nie uzywa. Operacje zglaszaja niedostepnosc zamiast udawac sukces.
++* The channel is used to talk to the Remix bridge on Windows; the native runtime
++* does not use it. Operations report that it is unavailable instead of faking success.
+ */
+ #include "../util/util_messagechannel.h"
+ #include "../util/log/log.h"
+@@ -17,12 +17,12 @@ MessageChannelBase::MessageChannelBase(const char* handshakeMsgName)
+ MessageChannelServer::~MessageChannelServer() { }
+ 
+ bool MessageChannelServer::send(const char* msgName, uint32_t wParam, uint32_t lParam) {
+-  Logger::warn(str::format("MessageChannel niedostepny na Linuksie (", msgName, ")"));
++  Logger::warn(str::format("MessageChannel is unavailable on Linux (", msgName, ")"));
+   return false;
+ }
+ 
+ bool MessageChannelServer::send(uint32_t msg, uint32_t wParam, uint32_t lParam) {
+-  Logger::warn(str::format("MessageChannel niedostepny na Linuksie (msg ", msg, ")"));
++  Logger::warn(str::format("MessageChannel is unavailable on Linux (msg ", msg, ")"));
+   return false;
+ }
+ 
+diff --git a/src/util/util_posix_file.cpp b/src/util/util_posix_file.cpp
+index 3ed435b..3689830 100644
+--- a/src/util/util_posix_file.cpp
++++ b/src/util/util_posix_file.cpp
+@@ -84,8 +84,8 @@ namespace dxvk::posix {
+ 
+     const uint64_t actualSize = static_cast<uint64_t>(st.st_size);
+ 
+-    // Rozmiar musi sie zgadzac z tym, co zobaczyl loader pliku. Inaczej
+-    // offset danych moglby wskazywac poza mapowanie.
++    // The size must match what the file loader saw. Otherwise
++    // the data offset could point outside the mapping.
+     if (expectedSize != 0 && actualSize != expectedSize) {
+       ::close(fd);
+       return fail(Status::SizeMismatch, "file size changed on disk");
+@@ -102,7 +102,7 @@ namespace dxvk::posix {
+     m_map = map;
+     m_size = static_cast<size_t>(actualSize);
+ 
+-    // Deskryptor nie jest juz potrzebny do utrzymania mapowania.
++    // The descriptor is no longer needed to keep the mapping alive.
+     ::close(m_fd);
+     m_fd = -1;
+ 
+diff --git a/src/util/util_posix_file.h b/src/util/util_posix_file.h
+index 667e292..a0aa8ee 100644
+--- a/src/util/util_posix_file.h
++++ b/src/util/util_posix_file.h
+@@ -1,10 +1,10 @@
+ /*
+-* Narzedzia POSIX: mapowanie plikow tylko do odczytu.
++* POSIX helpers: read-only file mapping.
+ *
+-* AssetDataManager mapuje pliki DDS raz na instancje AssetData. Ten maly
+-* helper wydziela sama logike open/fstat/mmap/munmap, zeby mogla byc
+-* testowana bez calego RTX Runtime i zeby walidacja rozmiaru byla w jednym
+-* miejscu.
++* AssetDataManager maps DDS files once per AssetData instance. This small
++* helper isolates the open/fstat/mmap/munmap logic so it can be
++* tested without the whole RTX runtime and size validation lives in one
++* place.
+ */
+ #pragma once
+ 
+@@ -15,9 +15,9 @@
+ namespace dxvk::posix {
+ 
+   /**
+-   * \brief Mapowanie pliku tylko do odczytu
++   * \brief Read-only file mapping
+    *
+-   * Obiekt jest ruchomy, ale nie kopiowalny. Zwalnia mapowanie w destruktorze.
++   * The object is movable but not copyable. It releases the mapping in its destructor.
+    */
+   class MappedFile {
+   public:
+@@ -40,11 +40,11 @@ namespace dxvk::posix {
+     MappedFile& operator = (MappedFile&& other) noexcept;
+ 
+     /**
+-     * \brief Mapuje plik i weryfikuje jego rozmiar
++     * \brief Maps the file and verifies its size
+      *
+-     * \param [in] path Sciezka pliku
+-     * \param [in] expectedSize Rozmiar oczekiwany przez wolajacego (0 = dowolny)
+-     * \param [out] error Opcjonalny opis bledu
++     * \param [in] path File path
++     * \param [in] expectedSize Size expected by the caller (0 = any)
++     * \param [out] error Optional error description
+      */
+     Status mapReadOnly(
+       const char*   path,
+diff --git a/src/util/util_sentry_linux.cpp b/src/util/util_sentry_linux.cpp
+index 6ebe65a..1a9cb25 100644
+--- a/src/util/util_sentry_linux.cpp
++++ b/src/util/util_sentry_linux.cpp
+@@ -1,8 +1,8 @@
+ /*
+-* Natywna implementacja warstwy Sentry dla Linuksa.
++* Native Sentry layer implementation for Linux.
+ *
+-* Sentry to zewnetrzna usluga raportowania awarii; natywny runtime nie wysyla
+-* danych. Funkcje zapisuja informacje lokalnie w logu i nie wykonuja transmisji.
++* Sentry is an external crash reporting service; the native runtime sends no
++* data. The functions log the information locally and transmit nothing.
+ */
+ #include "../util/util_sentry.h"
+ #include "../util/log/log.h"
+diff --git a/src/vulkan/vulkan_loader.h b/src/vulkan/vulkan_loader.h
+index 575c90a..b196d62 100644
+--- a/src/vulkan/vulkan_loader.h
++++ b/src/vulkan/vulkan_loader.h
+@@ -27,9 +27,9 @@
+ #ifdef _WIN32
+ #define VK_USE_PLATFORM_WIN32_KHR 1
+ #else
+-// Natywna sciezka Linuksa: powierzchnie WSI (Wayland/X11) sa ladowane
+-// dynamicznie w vulkan_presenter_linux.cpp, bez wciagania naglowkow X11
+-// do pozostalych jednostek kompilacji.
++// Native Linux path: WSI surfaces (Wayland/X11) are loaded
++// dynamically in vulkan_presenter_linux.cpp, without pulling X11 headers
++// into other translation units.
+ #if defined(DXVK_WSI_XCB) && !defined(VK_USE_PLATFORM_XCB_KHR)
+ #define VK_USE_PLATFORM_XCB_KHR 1
+ #endif
+diff --git a/src/vulkan/vulkan_presenter_linux.cpp b/src/vulkan/vulkan_presenter_linux.cpp
+index 098ce02..eab255f 100644
+--- a/src/vulkan/vulkan_presenter_linux.cpp
++++ b/src/vulkan/vulkan_presenter_linux.cpp
+@@ -1,10 +1,10 @@
+ /*
+-* Natywna warstwa WSI Presentera dla Linuksa (Wayland + X11/XWayland).
++* Native WSI presenter layer for Linux (Wayland + X11/XWayland).
+ *
+-* Tworzy VkSurfaceKHR z uchwytu okna (dxvk::linux_wsi::WindowHandle),
+-* negocjuje format/prezentacje i utrzymuje VkSwapchainKHR wraz z obrazami,
+-* widokami i semaforami acquire/present. Offscreen i HdRemix nie wymagaja
+-* Presentera, wiec pozostaja bez zmian.
++* Creates a VkSurfaceKHR from the window handle (dxvk::linux_wsi::WindowHandle),
++* negotiates format/present mode and maintains the VkSwapchainKHR with its images,
++* views and acquire/present semaphores. Offscreen rendering and HdRemix do not
++* need the presenter, so they are unaffected.
+ */
+ #include "vulkan_presenter.h"
+ #include "vulkan_window_linux.h"
+@@ -26,8 +26,8 @@ namespace dxvk::vk {
+   Presenter::Presenter(HWND window, const Rc<InstanceFn>& vki, const Rc<DeviceFn>& vkd,
+                        PresenterDevice device, const PresenterDesc& desc)
+     : m_vki(vki), m_vkd(vkd), m_device(device), m_window(window) {
+-    // Linux nie ma Win32 exclusive fullscreen; aplikacja zarzadza trybem
+-    // pelnoekranowym przez Wayland xdg_toplevel / EWMH.
++    // Linux has no Win32 exclusive fullscreen; the application manages
++    // fullscreen through Wayland xdg_toplevel / EWMH.
+     m_device.features.fullScreenExclusive = false;
+ 
+     if (createSurface() != VK_SUCCESS)
+@@ -112,8 +112,8 @@ namespace dxvk::vk {
+ 
+     VkResult status = m_vkd->vkQueuePresentKHR(m_device.queue, &info);
+     if (status == VK_SUBOPTIMAL_KHR) {
+-      // NVIDIA Linux WSI zwraca VK_SUBOPTIMAL_KHR tam, gdzie Windows zwraca
+-      // sukces; obraz zostal zaprezentowany, ale swapchain wymaga odtworzenia.
++      // NVIDIA Linux WSI returns VK_SUBOPTIMAL_KHR where Windows returns
++      // success; the image was presented, but the swapchain must be recreated.
+       if (presentStatus != nullptr)
+         presentStatus->store(VK_SUCCESS, std::memory_order_release);
+     } else if (presentStatus != nullptr) {
+@@ -180,8 +180,8 @@ namespace dxvk::vk {
+       return VK_SUCCESS;
+     }
+ 
+-    // Minimalny zestaw uzyc wymagany przez DXVK SwapchainBlitter i ewentualny
+-    // transfer; wybieramy tylko wspierane przez surface.
++    // Minimal usage set required by the DXVK SwapchainBlitter and an optional
++    // transfer; only usages supported by the surface are selected.
+     VkImageUsageFlags usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                               VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+     if ((caps.supportedUsageFlags & usage) != usage) {
+diff --git a/src/vulkan/vulkan_window_linux.h b/src/vulkan/vulkan_window_linux.h
+index d408832..42cd2c8 100644
+--- a/src/vulkan/vulkan_window_linux.h
++++ b/src/vulkan/vulkan_window_linux.h
+@@ -9,9 +9,9 @@ namespace dxvk::linux_wsi {
+     Wayland,
+   };
+ 
+-  // Opisywany przez aplikacje uchwyt okna przekazywany do vk::Presenter.
+-  // Wskaźniki są typami natywnymi (Display* / wl_display*, Window / wl_surface*),
+-  // ale nagłówek celowo nie wciąga nagłówków X11/Wayland do reszty runtime.
++  // Window handle described by the application and passed to vk::Presenter.
++  // The pointers are native types (Display* / wl_display*, Window / wl_surface*),
++  // but the header deliberately does not pull X11/Wayland headers into the rest of the runtime.
+   struct WindowHandle {
+     Platform platform = Platform::X11;
+     void* display = nullptr;          // Display* (X11) lub wl_display* (Wayland)

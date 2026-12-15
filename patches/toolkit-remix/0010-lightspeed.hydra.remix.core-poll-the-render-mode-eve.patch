@@ -1,0 +1,166 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RTX Remix Linux port <port@localhost>
+Date: Wed, 16 Dec 2026 00:14:43 +0100
+Subject: [PATCH 10/11] lightspeed.hydra.remix.core: poll the render mode every
+ 60 frames once applied
+
+The extension polled the viewport render mode every frame for the whole
+session. It now polls every frame only until the requested mode is applied,
+then every 60 frames (audit W12).
+---
+ .../lightspeed/hydra/remix/core/extension.py  | 65 ++++++++++++-------
+ 1 file changed, 40 insertions(+), 25 deletions(-)
+
+diff --git a/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/extension.py b/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/extension.py
+index 6657eaf..533e9e5 100644
+--- a/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/extension.py
++++ b/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/extension.py
+@@ -40,6 +40,11 @@ from .backend import (
+ from .renderer_ui import RendererMenu
+ 
+ 
++# Frames between checks for a re-created Pxr Hydra engine once the render mode
++# has been applied (about 0.5 s at 120 FPS).
++RENDER_MODE_POLL_FRAMES = 60
++
++
+ class HdRemixFinalizer(omni.ext.IExt):
+     """Loads HdRemix.dll early and shows whether Remix is supported"""
+ 
+@@ -55,8 +60,8 @@ class HdRemixFinalizer(omni.ext.IExt):
+         carb.log_info("[lightspeed.hydra.remix.core] Startup")
+         backend = resolve_backend()
+         if get_requested_backend() is RenderBackend.RTX:
+-            # Rozszerzenia RTX startują później niż to rozszerzenie — dostępność
+-            # sprawdzamy w zadaniu odroczonym.
++            # The RTX extensions start after this extension, so availability
++            # is checked in a deferred task.
+             backend = RenderBackend.RTX
+         apply_backend_settings(backend)
+         self._backend_task = asyncio.ensure_future(self._reapply_backend_after_startup(backend))
+@@ -73,7 +78,7 @@ class HdRemixFinalizer(omni.ext.IExt):
+         )
+ 
+     async def _build_renderer_menu(self) -> None:
+-        """Dodaje menu wyboru mechanizmu renderowania."""
++        """Adds the render backend selection menu."""
+         app = omni.kit.app.get_app()
+         for _ in range(12):
+             await app.next_update_async()
+@@ -90,19 +95,19 @@ class HdRemixFinalizer(omni.ext.IExt):
+                 )
+             ]
+             add_menu_items(items, TEXTS["title"])
+-        except Exception as exc:  # noqa: BLE001 - menu jest dodatkiem, nie może blokować startu
++        except Exception as exc:  # noqa: BLE001 - the menu is optional and must not block startup
+             carb.log_warn(f"[lightspeed.hydra.remix.core] Cannot create the renderer menu: {exc}")
+ 
+     async def _reapply_backend_after_startup(self, backend):
+-        """Ponownie ustawia profil backendu po zastosowaniu ustawień rozszerzeń.
++        """Re-applies the backend profile after the extension settings are applied.
+ 
+-        Ustawienia z `config/extension.toml` (m.in. `renderer.active`) są aplikowane
+-        po `on_startup`, więc pierwszy zapis profilu zostałby nadpisany.
++        Settings from `config/extension.toml` (e.g. `renderer.active`) are applied
++        after `on_startup`, so the first profile write would be overwritten.
+         """
+         app = omni.kit.app.get_app()
+         ext_manager = app.get_extension_manager()
+         if backend is RenderBackend.RTX:
+-            # Silnik RTX rejestruje się dopiero po starcie omni.hydra.rtx.
++            # The RTX engine registers only after omni.hydra.rtx has started.
+             available = False
+             for _ in range(240):
+                 if ext_manager.get_enabled_extension_id("omni.hydra.rtx"):
+@@ -126,22 +131,32 @@ class HdRemixFinalizer(omni.ext.IExt):
+             self._render_mode_task = asyncio.ensure_future(self._sync_pxr_render_mode(backend))
+ 
+     async def _sync_pxr_render_mode(self, backend):
+-        """Wymusza tryb delegata Pxr po podłączeniu silnika Hydra.
++        """Forces the Pxr delegate render mode once the Hydra engine is attached.
+ 
+-        Ustawienie ``/pxr/rendermode`` jest aplikowane przed utworzeniem
+-        ``PxrHydraEngine``, dlatego silnik startuje z delegatem Storm i wymaga
+-        zdarzenia zmiany ustawienia po podłączeniu do kontekstu USD.
++        The ``/pxr/rendermode`` setting is applied before ``PxrHydraEngine`` is
++        created, so the engine starts with the Storm delegate and needs a
++        setting change event after it is attached to the USD context.
+         """
+         profile = get_backend_profile(backend)
+         app = omni.kit.app.get_app()
+         applied_key = None
++        # Until the Pxr engine is attached and configured, check every frame.
++        # Afterwards only engine re-creation (viewport reopen) has to be
++        # detected, so the check runs every RENDER_MODE_POLL_FRAMES frames
++        # instead of on every frame for the whole session (audit W12).
++        idle_frames = 0
+         while True:
+             await app.next_update_async()
++            if applied_key is not None:
++                idle_frames += 1
++                if idle_frames < RENDER_MODE_POLL_FRAMES:
++                    continue
++                idle_frames = 0
+             try:
+                 context = omni.usd.get_context()
+                 names = tuple(context.get_attached_hydra_engine_names()) if context else ()
+                 uids = tuple(context.get_attached_hydra_engine_uids()) if context else ()
+-            except Exception:  # noqa: BLE001 - brak kontekstu w trakcie zamykania
++            except Exception:  # noqa: BLE001 - no context during shutdown
+                 names = ()
+                 uids = ()
+             if HYDRA_ENGINE_NAME not in names:
+@@ -162,12 +177,12 @@ class HdRemixFinalizer(omni.ext.IExt):
+                 await self._ensure_remix_support_ready()
+ 
+     async def _ensure_remix_support_ready(self):
+-        """Inicjalizuje obsługę HdRemix po aktywacji delegata w silniku Pxr.
++        """Initializes HdRemix support once the delegate is active in the Pxr engine.
+ 
+-        W pełnym interfejsie StageCraft robi to aktywacja viewportu, ale
+-        viewporty tworzone skryptowo lub bez StageCraft nie wywołują tamtej
+-        ścieżki. Bez zainicjowanego ``extern`` wybieranie obiektów i zapytania
+-        o pozycję świata pozostają wyłączone.
++        In the full StageCraft UI viewport activation does this, but viewports
++        created from scripts or outside StageCraft do not go through that
++        path. Without an initialized ``extern`` object picking and world
++        position queries stay disabled.
+         """
+         support_level, _ = extern.is_remix_supported()
+         if support_level == extern.RemixSupport.SUPPORTED and extern.is_remix_extern_ready():
+@@ -177,12 +192,12 @@ class HdRemixFinalizer(omni.ext.IExt):
+         await extern.retry_remix_support_async(reason="HdRemix render mode active")
+ 
+     def _preload_hdremix_dll(self, ext_id):
+-        """Ładuje natywną bibliotekę HdRemix i rejestruje jej plugin USD.
++        """Loads the native HdRemix library and registers its USD plugin.
+ 
+-        Na Windows rejestruje katalogi DLL (w tym RemixParticleSystem.dll) przez
+-        `os.add_dll_directory`, a następnie ładuje `HdRemix.dll`. Na Linuksie
+-        ładuje `HdRemix.so` z katalogu `deps/hdremix` (lub z
+-        `RTX_REMIX_HDREMIX_DIR`) i rejestruje go w rejestrze pluginów USD.
++        On Windows it registers the DLL directories (including RemixParticleSystem.dll)
++        with `os.add_dll_directory` and then loads `HdRemix.dll`. On Linux it
++        loads `HdRemix.so` from `deps/hdremix` (or from `RTX_REMIX_HDREMIX_DIR`)
++        and registers it with the USD plugin registry.
+         """
+         if sys.platform != "win32":
+             self._preload_hdremix_linux(ext_id)
+@@ -224,7 +239,7 @@ class HdRemixFinalizer(omni.ext.IExt):
+         self._register_hdremix_usd_plugins(hdremix_dir)
+ 
+     def _register_hdremix_usd_plugins(self, hdremix_dir):
+-        """Rejestruje katalog pluginów USD delegata HdRemix."""
++        """Registers the USD plugin directory of the HdRemix delegate."""
+         plugins = Plug.Registry().RegisterPlugins(hdremix_dir)
+         if plugins:
+             carb.log_info(
+@@ -239,7 +254,7 @@ class HdRemixFinalizer(omni.ext.IExt):
+             extern.mark_remix_not_supported(message)
+ 
+     def _preload_hdremix_linux(self, ext_id):
+-        """Ładuje HdRemix.so i rejestruje plugin USD na Linuksie."""
++        """Loads HdRemix.so and registers the USD plugin on Linux."""
+         hdremix_dir = get_hdremix_plugin_dir(ext_id)
+         if not hdremix_dir:
+             ext_path = omni.kit.app.get_app().get_extension_manager().get_extension_path(ext_id)

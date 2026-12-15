@@ -1,0 +1,123 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Mon, 14 Dec 2026 23:27:27 +0100
+Subject: [PATCH 20/30] Linux port: tie native shutdown state to DxvkDevice
+ lifetime
+
+---
+ src/dxvk/dxvk_device.h           | 12 ++++++++++++
+ src/dxvk/dxvk_native_runtime.cpp | 33 ++++++++++++--------------------
+ src/dxvk/dxvk_native_runtime.h   |  3 ++-
+ 3 files changed, 26 insertions(+), 22 deletions(-)
+
+diff --git a/src/dxvk/dxvk_device.h b/src/dxvk/dxvk_device.h
+index ac63e6b..d56e563 100644
+--- a/src/dxvk/dxvk_device.h
++++ b/src/dxvk/dxvk_device.h
+@@ -21,6 +21,8 @@
+ */
+ #pragma once
+ 
++#include <mutex>
++
+ #include "dxvk_adapter.h"
+ #include "dxvk_buffer.h"
+ #include "dxvk_compute.h"
+@@ -646,6 +648,12 @@ namespace dxvk {
+       return &m_objects;
+     }
+ 
++    // NV-DXVK start: native runtime shutdown
++    // One-time, thread-safe teardown of RTX subsystems for this device.
++    // State is tied to the DxvkDevice lifetime, not a global address registry.
++    void shutdownNativeRuntime();
++    // NV-DXVK end
++
+     // NV-DXVK start: DLFG integration
+     // release the current presenter stashed in the device
+     void synchronizePresenter() {
+@@ -682,6 +690,10 @@ namespace dxvk {
+     
+     DxvkSubmissionQueue m_submissionQueue;
+ 
++    // NV-DXVK start: native runtime shutdown
++    std::once_flag      m_nativeRuntimeShutdownOnce;
++    // NV-DXVK end
++
+     DxvkDevicePerfHints getPerfHints();
+     
+     void recycleCommandList(
+diff --git a/src/dxvk/dxvk_native_runtime.cpp b/src/dxvk/dxvk_native_runtime.cpp
+index 6530b3c..2a4fef4 100644
+--- a/src/dxvk/dxvk_native_runtime.cpp
++++ b/src/dxvk/dxvk_native_runtime.cpp
+@@ -2,18 +2,10 @@
+ 
+ #include "dxvk_adapter.h"
+ 
+-#include <mutex>
+-#include <unordered_set>
+-
+ #include "util/log/log.h"
+ 
+ namespace dxvk {
+ 
+-  namespace {
+-    std::mutex g_mutex;
+-    std::unordered_set<const DxvkDevice*> g_shutdownDevices;
+-  }
+-
+   DxvkDeviceFeatures createNativeDeviceFeatures(const DxvkAdapter& adapter) {
+     const DxvkDeviceFeatures& supported = adapter.features();
+     DxvkDeviceFeatures enabled = {};
+@@ -80,24 +72,23 @@ namespace dxvk {
+     return enabled;
+   }
+ 
++  void DxvkDevice::shutdownNativeRuntime() {
++    std::call_once(m_nativeRuntimeShutdownOnce, [this]() {
++      Logger::info("Zamykanie natywnego runtime RTX (waitForIdle + onDestroy)");
++
++      this->waitForIdle();
++      this->getCommon()->onDestroy();
++
++      Logger::info("Natywny runtime RTX zamkniety");
++    });
++  }
++
+   void shutdownNativeRuntime(const Rc<DxvkDevice>& device) {
+     if (device == nullptr) {
+       return;
+     }
+ 
+-    {
+-      std::lock_guard<std::mutex> lock(g_mutex);
+-      if (!g_shutdownDevices.insert(device.ptr()).second) {
+-        return;
+-      }
+-    }
+-
+-    Logger::info("Zamykanie natywnego runtime RTX (waitForIdle + onDestroy)");
+-
+-    device->waitForIdle();
+-    device->getCommon()->onDestroy();
+-
+-    Logger::info("Natywny runtime RTX zamkniety");
++    device->shutdownNativeRuntime();
+   }
+ 
+ }
+diff --git a/src/dxvk/dxvk_native_runtime.h b/src/dxvk/dxvk_native_runtime.h
+index 8337371..cf62d7c 100644
+--- a/src/dxvk/dxvk_native_runtime.h
++++ b/src/dxvk/dxvk_native_runtime.h
+@@ -35,7 +35,8 @@ namespace dxvk {
+    * \brief Zamyka podsystemy RTX przed zwolnieniem urzadzenia
+    *
+    * Odpowiednik zachowania `D3D9DeviceEx::~D3D9DeviceEx` na Linuksie.
+-   * Funkcja jest idempotentna dla danego urzadzenia.
++   * Funkcja jest idempotentna i bezpieczna przy rownoleglym wolaniu dla tego
++   * samego urzadzenia; kazde nowe urzadzenie ma wlasny stan zamkniecia.
+    */
+   void shutdownNativeRuntime(const Rc<DxvkDevice>& device);
+ 

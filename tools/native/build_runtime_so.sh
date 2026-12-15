@@ -8,6 +8,8 @@
 set -euo pipefail
 
 _ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+# shellcheck source=/dev/null
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/native_flags.sh"
 SRC="$_ROOT/sources/dxvk-remix"
 OBJ="$_ROOT/.data/native/dxvk-core/obj"
 OUT="${NATIVE_BUILD_DIR:-$_ROOT/.data/native/dxvk-core}"
@@ -35,7 +37,7 @@ INC=(
   -I"$SRC/submodules/dlss/include" -I"$SRC/submodules/nrc/Include"
   -I"$SRC/submodules/nvapi" -I"$SRC/src/tracy"
   -I"$_ROOT/.data/src/OpenUSD-25.11" -I"$_ROOT/.data/src/oneTBB-2021.13.0/include"
-  -I"$_ROOT/sources/nrd/Include" -I/tmp/usdinc
+  -I"$_ROOT/sources/nrd/Include" -I"$USD_CONFIG_INC"
   -I"$OUT" -I"$_ROOT/.data/native/dxvk-shaders" -I"$_ROOT/.data/native/dxvk-fonts"
 )
 CXXFLAGS=(-std=c++17 -fPIC -O2 -DNDEBUG -w -Wno-changes-meaning "${SAN_FLAGS[@]}"
@@ -50,8 +52,8 @@ echo "== Klasyfikacja brakujacych symboli pelnego runtime"
 mapfile -t USD_ARR < <(ls "$USDLIB"/libusd_*.so)
 g++ "${CXXFLAGS[@]}" -shared "$_ROOT/tools/native/remix_device_probe.cpp" \
   "$OUT/libdxvk_native.a" "$NGX_LIB" -o "$OUT/libdxvk_native_full.so" -Wl,--no-undefined \
-  "${USD_ARR[@]}" "$_ROOT/.data/native/usd-plugins/usdg/usdg.so" -L"$USDLIB" -ltbb -L"$PYPLUG" -lpython3.12 \
-  -Wl,-rpath,"$USDLIB" -Wl,-rpath,"$PYPLUG" -lpthread -ldl -lvulkan \
+  "${USD_ARR[@]}" "$_ROOT/.data/native/usd-plugins/usdg/usdg.so" -Wl,-rpath,"$(native_rel_rpath "$OUT" "$(dirname "$_ROOT/.data/native/usd-plugins/usdg/usdg.so")")" -L"$USDLIB" -ltbb -L"$PYPLUG" -lpython3.12 \
+  -Wl,-rpath,"$(native_rel_rpath "$OUT" "$USDLIB"):$(native_rel_rpath "$OUT" "$PYPLUG")" -lpthread -ldl -lvulkan \
   > "$OUT/link-report.txt" 2>&1 || true
 
 grep "undefined reference" "$OUT/link-report.txt" 2>/dev/null \

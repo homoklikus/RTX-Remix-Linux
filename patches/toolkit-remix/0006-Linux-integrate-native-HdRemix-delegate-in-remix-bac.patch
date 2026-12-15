@@ -1,0 +1,729 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RTX Remix Linux port <port@localhost>
+Date: Tue, 15 Dec 2026 08:24:14 +0100
+Subject: [PATCH 06/11] Linux: integrate native HdRemix delegate in remix
+ backend
+
+---
+ .../config/extension.toml                     |   8 +-
+ .../lightspeed/hydra/remix/core/backend.py    |  80 +++++++++++-
+ .../lightspeed/hydra/remix/core/catalog_ui.py |   5 +
+ .../lightspeed/hydra/remix/core/extension.py  | 121 ++++++++++++++++--
+ .../lightspeed/hydra/remix/core/extern.py     |  33 +++--
+ .../remix/core/tests/unit/test_backend.py     |  25 +++-
+ .../remix/core/tests/unit/test_extension.py   |  47 +++++--
+ .../remix/core/tests/unit/test_extern.py      |  46 +++++++
+ .../lightspeed.l10n/data/l10n/en.json         |   6 +
+ .../lightspeed.l10n/data/l10n/pl.json         |   1 +
+ .../config/extension.toml                     |   4 +-
+ 11 files changed, 330 insertions(+), 46 deletions(-)
+
+diff --git a/source/extensions/lightspeed.hydra.remix.core/config/extension.toml b/source/extensions/lightspeed.hydra.remix.core/config/extension.toml
+index 7553714..d6552ca 100644
+--- a/source/extensions/lightspeed.hydra.remix.core/config/extension.toml
++++ b/source/extensions/lightspeed.hydra.remix.core/config/extension.toml
+@@ -69,7 +69,7 @@ startupTimeoutFrames = 500
+ 
+ [[env]]
+ name = "PXR_PLUGINPATH_NAME"
+-value = "${lightspeed.hydra.remix.core}/deps/hdremix"
++value = "${app}/../exts/lightspeed.hydra.remix.core/deps/hdremix"
+ isPath = true
+ append = true
+ override = false
+@@ -79,14 +79,14 @@ override = false
+ # Add both HdRemix package DLL directories to PATH before Python on_startup runs.
+ [[env]]
+ name = "PATH"
+-value = "${lightspeed.hydra.remix.core}/deps/hdremix"
++value = "${app}/../exts/lightspeed.hydra.remix.core/deps/hdremix"
+ isPath = true
+ append = true
+ override = false
+ 
+ [[env]]
+ name = "PATH"
+-value = "${lightspeed.hydra.remix.core}/deps/hdremix/usd/plugins/RemixParticleSystem"
++value = "${app}/../exts/lightspeed.hydra.remix.core/deps/hdremix/usd/plugins/RemixParticleSystem"
+ isPath = true
+ append = true
+ override = false
+@@ -118,7 +118,7 @@ override = true
+ # Setup CUDA DLL path
+ [[env]]
+ name = "RTX_NRC_CUDA_DEPS_DIR"
+-value = "${lightspeed.hydra.remix.core}/deps/hdremix"
++value = "${app}/../exts/lightspeed.hydra.remix.core/deps/hdremix"
+ isPath = true
+ append = true
+ override = false
+diff --git a/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/backend.py b/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/backend.py
+index 83d2f8d..f80fe74 100644
+--- a/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/backend.py
++++ b/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/backend.py
+@@ -30,9 +30,12 @@ __all__ = [
+     "RenderBackend",
+     "RenderBackendProfile",
+     "apply_backend_settings",
++    "apply_pxr_render_mode",
+     "get_backend_profile",
+     "get_backend_statuses",
+     "get_requested_backend",
++    "get_hdremix_library_path",
++    "get_hdremix_plugin_dir",
+     "is_backend_available",
+     "resolve_backend",
+ ]
+@@ -48,6 +51,9 @@ import carb.settings
+ BACKEND_SETTING = "/app/renderer/backend"
+ PERSISTED_BACKEND_SETTING = "/persist/app/renderer/backend"
+ BACKEND_ENV_VAR = "RTX_REMIX_RENDER_BACKEND"
++HDREMIX_PLUGIN_DIR_ENV = "RTX_REMIX_HDREMIX_DIR"
++HDREMIX_EXTENSION_NAME = "lightspeed.hydra.remix.core"
++HDREMIX_LIBRARY_NAME = "HdRemix.dll" if sys.platform == "win32" else "HdRemix.so"
+ HYDRA_ENGINE_NAME = "pxr"
+ REMIX_RENDER_MODE = "HdRemixRendererPlugin"
+ REMIX_RENDERERS_SETTING = "HdRemixRendererPlugin:Remix"
+@@ -132,6 +138,49 @@ def get_requested_backend() -> RenderBackend:
+     return RenderBackend.AUTO
+ 
+ 
++def get_hdremix_plugin_dir(extension_id: str | None = None) -> str:
++    """Zwraca katalog z natywnym pluginem HdRemix.
++
++    Na Linuksie można go nadpisać zmienną `RTX_REMIX_HDREMIX_DIR`. Domyślnie
++    używany jest katalog `deps/hdremix` rozszerzenia, spójny z konfiguracją
++    `PXR_PLUGINPATH_NAME` w `extension.toml`.
++    """
++    override = os.environ.get(HDREMIX_PLUGIN_DIR_ENV, "").strip()
++    if override:
++        return os.path.normpath(override)
++    try:
++        import omni.kit.app
++
++        extension_manager = omni.kit.app.get_app().get_extension_manager()
++        extension_path = None
++        if extension_id:
++            extension_path = extension_manager.get_extension_path(extension_id)
++        if not extension_path:
++            extension_path = extension_manager.get_extension_path(HDREMIX_EXTENSION_NAME)
++        if not extension_path:
++            enabled_id = extension_manager.get_enabled_extension_id(HDREMIX_EXTENSION_NAME)
++            if enabled_id:
++                extension_path = extension_manager.get_extension_path(enabled_id)
++        if extension_path:
++            return os.path.normpath(os.path.join(extension_path, "deps", "hdremix"))
++    except Exception:  # noqa: BLE001 - brak środowiska Kitu w testach jednostkowych
++        return ""
++    return ""
++
++
++def get_hdremix_library_path() -> str:
++    """Zwraca ścieżkę do biblioteki natywnego delegata HdRemix."""
++    plugin_dir = get_hdremix_plugin_dir()
++    if not plugin_dir:
++        return ""
++    return os.path.join(plugin_dir, HDREMIX_LIBRARY_NAME)
++
++
++def _is_linux_hdremix_available() -> bool:
++    library_path = get_hdremix_library_path()
++    return bool(library_path) and os.path.isfile(library_path)
++
++
+ def is_backend_available(backend: RenderBackend) -> bool:
+     """Sprawdza, czy rozszerzenia wymagane przez backend są dostępne."""
+     if backend is RenderBackend.RTX:
+@@ -139,6 +188,10 @@ def is_backend_available(backend: RenderBackend) -> bool:
+ 
+         extension_manager = omni.kit.app.get_app().get_extension_manager()
+         return bool(extension_manager.get_enabled_extension_id(RTX_EXTENSION_NAME))
++    if backend is RenderBackend.REMIX:
++        if sys.platform == "win32":
++            return True
++        return _is_linux_hdremix_available()
+     return True
+ 
+ 
+@@ -173,8 +226,13 @@ def get_backend_statuses() -> list[BackendStatus]:
+ 
+     statuses: list[BackendStatus] = []
+ 
+-    remix_available = sys.platform == "win32"
+-    remix_reason = "" if remix_available else "Requires the HdRemix library, which is available only on Windows."
++    remix_available = is_backend_available(RenderBackend.REMIX)
++    if remix_available:
++        remix_reason = ""
++    elif sys.platform == "win32":
++        remix_reason = "Requires the HdRemix library, which is available only on Windows."
++    else:
++        remix_reason = "Requires the native HdRemix library (HdRemix.so), which is not installed."
+     statuses.append(BackendStatus(RenderBackend.REMIX, remix_available, remix_reason))
+ 
+     rtx_available = is_backend_available(RenderBackend.RTX)
+@@ -190,6 +248,22 @@ def get_backend_profile(backend: RenderBackend | None = None) -> RenderBackendPr
+     return _PROFILES[backend if backend is not None else resolve_backend()]
+ 
+ 
++def apply_pxr_render_mode(render_mode: str) -> None:
++    """Ustawia tryb renderowania ``omni.hydra.pxr`` i wymusza powiadomienie o zmianie.
++
++    ``PxrHydraEngine`` tworzy początkowy delegat z domyślnego Storm, jeśli
++    ``/pxr/rendermode`` zostało ustawione przed utworzeniem silnika. Zapisanie
++    tej samej wartości przez ``set_string`` wysyła zdarzenie zmiany, dzięki
++    czemu silnik przełącza się na wybrany delegat (np. HdRemix).
++    """
++    settings = carb.settings.get_settings()
++    set_string = getattr(settings, "set_string", None)
++    if callable(set_string):
++        set_string("/pxr/rendermode", render_mode)
++    else:
++        settings.set("/pxr/rendermode", render_mode)
++
++
+ def apply_backend_settings(backend: RenderBackend | None = None) -> RenderBackendProfile:
+     """Zapisuje w ustawieniach Kitu profil wybranego backendu i go zwraca."""
+     profile = get_backend_profile(backend)
+@@ -200,11 +274,11 @@ def apply_backend_settings(backend: RenderBackend | None = None) -> RenderBacken
+         ("/app/renderer/active", profile.hydra_engine),
+         ("/renderer/enabled", profile.hydra_engine),
+         ("/renderer/active", profile.hydra_engine),
+-        ("/pxr/rendermode", profile.render_mode),
+         ("/pxr/renderers", profile.renderers_setting),
+         (REMIX_ACTIVATION_SETTING, profile.activates_remix),
+         *((profile.extra_settings or {}).items()),
+     ):
+         if settings.get(setting_path) != value:
+             settings.set(setting_path, value)
++    apply_pxr_render_mode(profile.render_mode)
+     return profile
+diff --git a/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/catalog_ui.py b/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/catalog_ui.py
+index 5000411..c00b0a4 100644
+--- a/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/catalog_ui.py
++++ b/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/catalog_ui.py
+@@ -40,6 +40,7 @@ TEXTS = {
+     "rtx": "Omniverse RTX",
+     "storm": "Pixar Storm",
+     "reason_remix": "Requires the HdRemix library, which is available only on Windows.",
++    "reason_remix_linux": "Requires the native HdRemix library (HdRemix.so), which is not installed.",
+     "reason_rtx": "Requires the omni.hydra.rtx extension, which is not installed.",
+ }
+ 
+@@ -65,6 +66,10 @@ def backend_label(backend: RenderBackend) -> str:
+ 
+ def backend_reason(status: BackendStatus) -> str:
+     """Zwraca przetłumaczony powód niedostępności backendu."""
++    import sys
++
+     if status.available:
+         return ui_text("available")
++    if status.backend is RenderBackend.REMIX and sys.platform != "win32":
++        return ui_text("reason_remix_linux")
+     return ui_text(f"reason_{status.backend.value}")
+diff --git a/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/extension.py b/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/extension.py
+index 8d8d59a..6657eaf 100644
+--- a/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/extension.py
++++ b/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/extension.py
+@@ -26,7 +26,17 @@ import omni.kit.app
+ import omni.usd
+ from pxr import Plug
+ 
+-from .backend import RenderBackend, apply_backend_settings, get_requested_backend, resolve_backend
++from .backend import (
++    HDREMIX_LIBRARY_NAME,
++    HYDRA_ENGINE_NAME,
++    RenderBackend,
++    apply_backend_settings,
++    apply_pxr_render_mode,
++    get_backend_profile,
++    get_hdremix_plugin_dir,
++    get_requested_backend,
++    resolve_backend,
++)
+ from .renderer_ui import RendererMenu
+ 
+ 
+@@ -39,6 +49,7 @@ class HdRemixFinalizer(omni.ext.IExt):
+         self._backend_task = None
+         self._renderer_menu = None
+         self._renderer_menu_task = None
++        self._render_mode_task = None
+ 
+     def on_startup(self, ext_id):
+         carb.log_info("[lightspeed.hydra.remix.core] Startup")
+@@ -111,21 +122,72 @@ class HdRemixFinalizer(omni.ext.IExt):
+             "[lightspeed.hydra.remix.core] Applied render backend after startup: "
+             f"{backend.value}, active={settings.get('/app/renderer/active')}"
+         )
++        if get_backend_profile(backend).hydra_engine == HYDRA_ENGINE_NAME:
++            self._render_mode_task = asyncio.ensure_future(self._sync_pxr_render_mode(backend))
+ 
+-    def _preload_hdremix_dll(self, ext_id):
+-        """Register HdRemix.dll's directory for Python ctypes DLL resolution.
++    async def _sync_pxr_render_mode(self, backend):
++        """Wymusza tryb delegata Pxr po podłączeniu silnika Hydra.
++
++        Ustawienie ``/pxr/rendermode`` jest aplikowane przed utworzeniem
++        ``PxrHydraEngine``, dlatego silnik startuje z delegatem Storm i wymaga
++        zdarzenia zmiany ustawienia po podłączeniu do kontekstu USD.
++        """
++        profile = get_backend_profile(backend)
++        app = omni.kit.app.get_app()
++        applied_key = None
++        while True:
++            await app.next_update_async()
++            try:
++                context = omni.usd.get_context()
++                names = tuple(context.get_attached_hydra_engine_names()) if context else ()
++                uids = tuple(context.get_attached_hydra_engine_uids()) if context else ()
++            except Exception:  # noqa: BLE001 - brak kontekstu w trakcie zamykania
++                names = ()
++                uids = ()
++            if HYDRA_ENGINE_NAME not in names:
++                applied_key = None
++                continue
++            engine_index = names.index(HYDRA_ENGINE_NAME)
++            uid = uids[engine_index] if engine_index < len(uids) else None
++            key = (uid, profile.render_mode)
++            if applied_key == key:
++                continue
++            apply_pxr_render_mode(profile.render_mode)
++            applied_key = key
++            carb.log_info(
++                "[lightspeed.hydra.remix.core] Applied Pxr render mode for active engine: "
++                f"{profile.render_mode} (uid={uid})"
++            )
++            if backend is RenderBackend.REMIX:
++                await self._ensure_remix_support_ready()
+ 
+-        HdRemix.dll imports RemixParticleSystem.dll from a nested plugin folder.
+-        PATH is pre-populated with both HdRemix package DLL directories via extension.toml [[env]] so that
+-        USD's LoadLibraryW calls can resolve the renderer plugin before Python on_startup runs.
++    async def _ensure_remix_support_ready(self):
++        """Inicjalizuje obsługę HdRemix po aktywacji delegata w silniku Pxr.
+ 
+-        os.add_dll_directory registers the directory for LOAD_LIBRARY_SEARCH_DEFAULT_DIRS,
+-        which is the search mode used by Python 3.8+ ctypes calls (e.g. check_support).
+-        The token is kept alive for the extension's lifetime; closing it removes the dir.
++        W pełnym interfejsie StageCraft robi to aktywacja viewportu, ale
++        viewporty tworzone skryptowo lub bez StageCraft nie wywołują tamtej
++        ścieżki. Bez zainicjowanego ``extern`` wybieranie obiektów i zapytania
++        o pozycję świata pozostają wyłączone.
++        """
++        support_level, _ = extern.is_remix_supported()
++        if support_level == extern.RemixSupport.SUPPORTED and extern.is_remix_extern_ready():
++            return
++        if support_level == extern.RemixSupport.NOT_SUPPORTED and not extern.is_remix_timeout():
++            return
++        await extern.retry_remix_support_async(reason="HdRemix render mode active")
++
++    def _preload_hdremix_dll(self, ext_id):
++        """Ładuje natywną bibliotekę HdRemix i rejestruje jej plugin USD.
++
++        Na Windows rejestruje katalogi DLL (w tym RemixParticleSystem.dll) przez
++        `os.add_dll_directory`, a następnie ładuje `HdRemix.dll`. Na Linuksie
++        ładuje `HdRemix.so` z katalogu `deps/hdremix` (lub z
++        `RTX_REMIX_HDREMIX_DIR`) i rejestruje go w rejestrze pluginów USD.
+         """
+         if sys.platform != "win32":
+-            carb.log_info(f"[lightspeed.hydra.remix.core] Skipping Windows HdRemix DLL registration on {sys.platform}.")
++            self._preload_hdremix_linux(ext_id)
+             return
++
+         ext_path = omni.kit.app.get_app().get_extension_manager().get_extension_path(ext_id)
+         hdremix_dir = os.path.normpath(os.path.join(ext_path, "deps", "hdremix"))
+         particle_system_dir = os.path.normpath(os.path.join(hdremix_dir, "usd", "plugins", "RemixParticleSystem"))
+@@ -159,6 +221,10 @@ class HdRemixFinalizer(omni.ext.IExt):
+ 
+         # Kit 110 no longer appears to discover HdRemix reliably via PXR_PLUGINPATH_NAME alone during startup.
+         # Register the plugin directory explicitly so the HdRemix render delegate is visible before viewport init.
++        self._register_hdremix_usd_plugins(hdremix_dir)
++
++    def _register_hdremix_usd_plugins(self, hdremix_dir):
++        """Rejestruje katalog pluginów USD delegata HdRemix."""
+         plugins = Plug.Registry().RegisterPlugins(hdremix_dir)
+         if plugins:
+             carb.log_info(
+@@ -172,11 +238,46 @@ class HdRemixFinalizer(omni.ext.IExt):
+             carb.log_error(f"[lightspeed.hydra.remix.core] {message}")
+             extern.mark_remix_not_supported(message)
+ 
++    def _preload_hdremix_linux(self, ext_id):
++        """Ładuje HdRemix.so i rejestruje plugin USD na Linuksie."""
++        hdremix_dir = get_hdremix_plugin_dir(ext_id)
++        if not hdremix_dir:
++            ext_path = omni.kit.app.get_app().get_extension_manager().get_extension_path(ext_id)
++            if ext_path:
++                hdremix_dir = os.path.normpath(os.path.join(ext_path, "deps", "hdremix"))
++        library_path = os.path.join(hdremix_dir, HDREMIX_LIBRARY_NAME) if hdremix_dir else ""
++        if not hdremix_dir or not os.path.isdir(hdremix_dir):
++            message = f"HdRemix plugin directory not found: {hdremix_dir}"
++            carb.log_error(f"[lightspeed.hydra.remix.core] {message}")
++            extern.mark_remix_not_supported(message)
++            return
++        if not library_path or not os.path.isfile(library_path):
++            message = f"HdRemix plugin library not found: {library_path}"
++            carb.log_error(f"[lightspeed.hydra.remix.core] {message}")
++            extern.mark_remix_not_supported(message)
++            return
++
++        preload_ok, preload_message = extern.RemixExtern.preload_hdremix_dll(library_path)
++        if preload_ok:
++            carb.log_info(f"[lightspeed.hydra.remix.core] {preload_message}")
++        else:
++            carb.log_error(f"[lightspeed.hydra.remix.core] {preload_message}")
++            extern.mark_remix_not_supported(preload_message)
++            return
++
++        plugin_paths = [p for p in os.environ.get("PXR_PLUGINPATH_NAME", "").split(os.pathsep) if p]
++        if hdremix_dir not in plugin_paths:
++            os.environ["PXR_PLUGINPATH_NAME"] = os.pathsep.join([hdremix_dir, *plugin_paths])
++        self._register_hdremix_usd_plugins(hdremix_dir)
++
+     def on_shutdown(self):
+         carb.log_info("[lightspeed.hydra.remix.core] Shutdown")
+         if self._backend_task is not None:
+             self._backend_task.cancel()
+             self._backend_task = None
++        if self._render_mode_task is not None:
++            self._render_mode_task.cancel()
++            self._render_mode_task = None
+         if self._renderer_menu_task is not None:
+             self._renderer_menu_task.cancel()
+             self._renderer_menu_task = None
+diff --git a/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/extern.py b/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/extern.py
+index beed28b..daa9f2c 100644
+--- a/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/extern.py
++++ b/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/extern.py
+@@ -49,6 +49,7 @@ __all__ = [
+ 
+ import asyncio
+ import ctypes
++import os
+ import time
+ from enum import Enum
+ from collections.abc import Callable
+@@ -164,13 +165,16 @@ class RemixExtern:
+     @classmethod
+     def preload_hdremix_dll(cls, path: str) -> tuple[bool, str]:
+         cls._hdremix_dll_path = path
++        # Normalizuj separator ścieżki, aby komunikaty były spójne na Linuksie
++        # także wtedy, gdy ścieżka pochodzi z systemu Windows.
++        library_name = os.path.basename(path.replace("\\", "/")) or path
+         try:
+             cls.__load_hdremix_library()
+         except FileNotFoundError as exc:
+-            return False, f"HdRemix.dll not found: {exc}"
++            return False, f"{library_name} not found: {exc}"
+         except OSError as exc:
+-            return False, f"HdRemix.dll load error: {exc}"
+-        return True, "HdRemix.dll loaded."
++            return False, f"{library_name} load error: {exc}"
++        return True, f"{library_name} loaded."
+ 
+     def __init__(self):
+         self.__c_objectpicking_request = None
+@@ -354,9 +358,10 @@ class RemixExtern:
+                 "or couldn't find 'findworldposition_request' function in it"
+             )
+             return
+-        self.__c_findworldposition_request(request_id, pix_x, pix_y)
+-        # save callback
++        # Zapisz callback przed wywołaniem natywnym: implementacje mogą
++        # dokończyć żądanie synchronicznie (np. odczyt AOV na Linuksie).
+         request_dict_push(self.__requestdict_findworldposition, request_id, callback)
++        self.__c_findworldposition_request(request_id, pix_x, pix_y)
+ 
+     # Called by HdRemix, when find world position request has been completed
+     def findworldposition_oncomplete(
+@@ -375,9 +380,10 @@ class RemixExtern:
+                 "or couldn't find 'objectpicking_request' function in it"
+             )
+             return
+-        self.__c_objectpicking_request(x0, y0, x1, y1)
+-        # save callback
++        # Zapisz callback przed wywołaniem natywnym, aby obsłużyć również
++        # synchroniczne dokończenie żądania przez natywny delegat.
+         request_dict_push(self.__requestdict_objectpicking, request_id, callback)
++        self.__c_objectpicking_request(x0, y0, x1, y1)
+ 
+     # Called by HdRemix, when object picking request has been completed
+     def objectpicking_oncomplete(self, request_id: int, selected_paths: set[str]):
+@@ -420,12 +426,15 @@ class RemixExtern:
+     def __c_objectpicking_oncomplete(selectedpaths_cstr_values, selectedpaths_cstr_count):
+         if _instance is None:
+             return
+-        cstr_array = ctypes.cast(
+-            selectedpaths_cstr_values, ctypes.POINTER(ctypes.c_char_p * selectedpaths_cstr_count)
+-        ).contents
+         selected_paths = set()
+-        for i in range(selectedpaths_cstr_count):
+-            selected_paths.add(cstr_array[i].decode("utf-8"))
++        if selectedpaths_cstr_count > 0 and bool(selectedpaths_cstr_values):
++            cstr_array = ctypes.cast(
++                selectedpaths_cstr_values, ctypes.POINTER(ctypes.c_char_p * selectedpaths_cstr_count)
++            ).contents
++            for i in range(selectedpaths_cstr_count):
++                value = cstr_array[i]
++                if value:
++                    selected_paths.add(value.decode("utf-8"))
+         _instance.objectpicking_oncomplete(_GLOBAL_OBJECTPICKING_REQUEST_ID, selected_paths)
+ 
+ 
+diff --git a/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/tests/unit/test_backend.py b/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/tests/unit/test_backend.py
+index ed0d683..760e3c7 100644
+--- a/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/tests/unit/test_backend.py
++++ b/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/tests/unit/test_backend.py
+@@ -15,7 +15,7 @@
+ * limitations under the License.
+ """
+ 
+-from unittest.mock import patch
++from unittest.mock import MagicMock, patch
+ 
+ import omni.kit.test
+ 
+@@ -178,6 +178,29 @@ class TestRenderBackend(omni.kit.test.AsyncTestCase):
+         self.assertEqual("pxr", settings["/renderer/active"])
+         self.assertFalse(settings[_backend.REMIX_ACTIVATION_SETTING])
+ 
++    async def test_apply_pxr_render_mode_prefers_set_string_change_notification(self):
++        # Arrange
++        settings = _FakeSettings()
++        settings.set_string = MagicMock()
++
++        # Act
++        with patch.object(_backend.carb.settings, "get_settings", return_value=settings):
++            _backend.apply_pxr_render_mode(_backend.REMIX_RENDER_MODE)
++
++        # Assert
++        settings.set_string.assert_called_once_with("/pxr/rendermode", _backend.REMIX_RENDER_MODE)
++
++    async def test_apply_pxr_render_mode_falls_back_to_set_without_set_string(self):
++        # Arrange
++        settings = _FakeSettings()
++
++        # Act
++        with patch.object(_backend.carb.settings, "get_settings", return_value=settings):
++            _backend.apply_pxr_render_mode(_backend.REMIX_RENDER_MODE)
++
++        # Assert
++        self.assertEqual(_backend.REMIX_RENDER_MODE, settings["/pxr/rendermode"])
++
+     async def test_apply_backend_settings_sets_remix_delegate(self):
+         # Arrange
+         settings = _FakeSettings()
+diff --git a/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/tests/unit/test_extension.py b/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/tests/unit/test_extension.py
+index 866dde2..47b1b70 100644
+--- a/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/tests/unit/test_extension.py
++++ b/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/tests/unit/test_extension.py
+@@ -15,7 +15,10 @@
+ * limitations under the License.
+ """
+ 
+-from unittest.mock import MagicMock, patch
++import asyncio
++import os
++from contextlib import suppress
++from unittest.mock import AsyncMock, MagicMock, patch
+ 
+ import omni.kit.test
+ 
+@@ -74,20 +77,16 @@ class TestHdRemixFinalizer(omni.kit.test.AsyncTestCase):
+ 
+         destroy_mock.assert_called_once_with()
+ 
+-    async def test_preload_hdremix_dll_logs_non_windows_noop(self):
++    async def test_preload_hdremix_dll_uses_linux_loader_on_non_windows(self):
+         finalizer = _extension.HdRemixFinalizer()
+ 
+         with (
+             patch.object(_extension.sys, "platform", "linux"),
+-            patch.object(_extension.carb, "log_info") as log_info_mock,
+-            patch.object(_extension.os, "add_dll_directory") as add_dll_directory_mock,
++            patch.object(finalizer, "_preload_hdremix_linux") as linux_preload_mock,
+         ):
+             finalizer._preload_hdremix_dll("lightspeed.hydra.remix.core")
+ 
+-        add_dll_directory_mock.assert_not_called()
+-        log_info_mock.assert_any_call(
+-            "[lightspeed.hydra.remix.core] Skipping Windows HdRemix DLL registration on linux."
+-        )
++        linux_preload_mock.assert_called_once_with("lightspeed.hydra.remix.core")
+ 
+     async def test_preload_hdremix_dll_logs_windows_load_failure(self):
+         # Arrange
+@@ -100,14 +99,14 @@ class TestHdRemixFinalizer(omni.kit.test.AsyncTestCase):
+         plugin.name = "HdRemixRendererPlugin"
+ 
+         def isdir(path):
+-            return path.endswith("deps\\hdremix")
++            return path.replace("\\", "/").endswith("deps/hdremix")
+ 
+         # Act
+         with (
+             patch.object(_extension.sys, "platform", "win32"),
+             patch.object(_extension.omni.kit.app, "get_app", return_value=app),
+             patch.object(_extension.os.path, "isdir", side_effect=isdir),
+-            patch.object(_extension.os, "add_dll_directory", return_value=dll_token),
++            patch.object(_extension.os, "add_dll_directory", return_value=dll_token, create=True),
+             patch.object(
+                 _extension.extern.RemixExtern, "preload_hdremix_dll", return_value=(False, "load failed")
+             ) as preload_mock,
+@@ -120,7 +119,7 @@ class TestHdRemixFinalizer(omni.kit.test.AsyncTestCase):
+ 
+         # Assert
+         log_error_mock.assert_called_with("[lightspeed.hydra.remix.core] load failed")
+-        preload_mock.assert_called_once_with(r"C:\extensions\hdremix\deps\hdremix\HdRemix.dll")
++        preload_mock.assert_called_once_with(os.path.join(r"C:\extensions\hdremix", "deps", "hdremix", "HdRemix.dll"))
+         support_level, error_message = _extension.extern.is_remix_supported()
+         self.assertEqual(_extension.extern.RemixSupport.NOT_SUPPORTED, support_level)
+         self.assertEqual("load failed", error_message)
+@@ -152,14 +151,14 @@ class TestHdRemixFinalizer(omni.kit.test.AsyncTestCase):
+         dll_token = MagicMock()
+ 
+         def isdir(path):
+-            return path.endswith("deps\\hdremix")
++            return path.replace("\\", "/").endswith("deps/hdremix")
+ 
+         # Act
+         with (
+             patch.object(_extension.sys, "platform", "win32"),
+             patch.object(_extension.omni.kit.app, "get_app", return_value=app),
+             patch.object(_extension.os.path, "isdir", side_effect=isdir),
+-            patch.object(_extension.os, "add_dll_directory", return_value=dll_token),
++            patch.object(_extension.os, "add_dll_directory", return_value=dll_token, create=True),
+             patch.object(
+                 _extension.extern.RemixExtern, "preload_hdremix_dll", return_value=(True, "loaded")
+             ) as preload_mock,
+@@ -174,5 +173,25 @@ class TestHdRemixFinalizer(omni.kit.test.AsyncTestCase):
+         support_level, error_message = _extension.extern.is_remix_supported()
+         self.assertEqual(_extension.extern.RemixSupport.NOT_SUPPORTED, support_level)
+         self.assertIn("No USD plugins were registered", error_message)
+-        preload_mock.assert_called_once_with(r"C:\extensions\hdremix\deps\hdremix\HdRemix.dll")
++        preload_mock.assert_called_once_with(os.path.join(r"C:\extensions\hdremix", "deps", "hdremix", "HdRemix.dll"))
+         log_error_mock.assert_called_once()
++
++    async def test_ensure_remix_support_ready_initializes_when_waiting(self):
++        finalizer = _extension.HdRemixFinalizer()
++        with (
++            patch.object(_extension.extern, "is_remix_supported", return_value=(_extension.extern.RemixSupport.WAITING_FOR_INIT, "")),
++            patch.object(_extension.extern, "is_remix_extern_ready", return_value=False),
++            patch.object(_extension.extern, "retry_remix_support_async", new=AsyncMock(return_value=1)) as retry_mock,
++        ):
++            await finalizer._ensure_remix_support_ready()
++        retry_mock.assert_awaited_once()
++
++    async def test_ensure_remix_support_ready_skips_when_supported_and_ready(self):
++        finalizer = _extension.HdRemixFinalizer()
++        with (
++            patch.object(_extension.extern, "is_remix_supported", return_value=(_extension.extern.RemixSupport.SUPPORTED, "")),
++            patch.object(_extension.extern, "is_remix_extern_ready", return_value=True),
++            patch.object(_extension.extern, "retry_remix_support_async", new=AsyncMock()) as retry_mock,
++        ):
++            await finalizer._ensure_remix_support_ready()
++        retry_mock.assert_not_awaited()
+diff --git a/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/tests/unit/test_extern.py b/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/tests/unit/test_extern.py
+index 7e5ba9e..00c02cd 100644
+--- a/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/tests/unit/test_extern.py
++++ b/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/tests/unit/test_extern.py
+@@ -437,3 +437,49 @@ class TestExtern(omni.kit.test.AsyncTestCase):
+             "HdRemix.dll returned invalid DLSS Neural Rendering support status 2. "
+             "DLSS Neural Rendering settings will remain hidden."
+         )
++
++    async def test_findworldposition_request_handles_synchronous_native_callback(self):
++        """A native delegate may complete a query synchronously before returning."""
++        extern = object.__new__(_extern.RemixExtern)
++        extern._RemixExtern__requestdict_findworldposition = {}
++        extern._RemixExtern__requestdict_objectpicking = {}
++        received = []
++
++        def native_request(request_id, pix_x, pix_y):
++            extern.findworldposition_oncomplete(request_id, pix_x, pix_y, 1.0, 2.0, 3.0)
++
++        extern._RemixExtern__c_findworldposition_request = native_request
++
++        extern.findworldposition_request(
++            10, 20, lambda x, y, wx, wy, wz: received.append((x, y, wx, wy, wz)), 42
++        )
++
++        self.assertEqual([(10, 20, 1.0, 2.0, 3.0)], received)
++        self.assertEqual({}, extern._RemixExtern__requestdict_findworldposition)
++
++    async def test_objectpicking_request_handles_synchronous_native_callback(self):
++        """Picking callbacks registered before invocation survive synchronous completion."""
++        extern = object.__new__(_extern.RemixExtern)
++        extern._RemixExtern__requestdict_findworldposition = {}
++        extern._RemixExtern__requestdict_objectpicking = {}
++        received = []
++
++        def native_request(x0, y0, x1, y1):
++            extern.objectpicking_oncomplete(0, {"/World/Cube"})
++
++        extern._RemixExtern__c_objectpicking_request = native_request
++
++        extern.objectpicking_request(1, 2, 3, 4, lambda paths: received.append(paths), 0)
++
++        self.assertEqual([{"/World/Cube"}], received)
++        self.assertEqual({}, extern._RemixExtern__requestdict_objectpicking)
++
++    async def test_objectpicking_oncomplete_accepts_null_path_pointer(self):
++        """An empty native pick result can be reported with a null pointer."""
++        _extern._instance = MagicMock()
++
++        _extern.RemixExtern._RemixExtern__c_objectpicking_oncomplete(None, 0)
++
++        _extern._instance.objectpicking_oncomplete.assert_called_once_with(
++            _extern._GLOBAL_OBJECTPICKING_REQUEST_ID, set()
++        )
+diff --git a/source/extensions/lightspeed.l10n/data/l10n/en.json b/source/extensions/lightspeed.l10n/data/l10n/en.json
+index 5325d3e..35c984a 100644
+--- a/source/extensions/lightspeed.l10n/data/l10n/en.json
++++ b/source/extensions/lightspeed.l10n/data/l10n/en.json
+@@ -9550,6 +9550,12 @@
+         "sources/toolkit-remix/source/extensions/lightspeed.trex.stage_manager.plugin.widget.usd/lightspeed/trex/stage_manager/plugin/widget/usd/info_remap_skeleton.py"
+       ],
+       "count": 1
++    },
++    "Requires the native HdRemix library (HdRemix.so), which is not installed.": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/backend.py"
++      ],
++      "count": 1
+     }
+   }
+ }
+diff --git a/source/extensions/lightspeed.l10n/data/l10n/pl.json b/source/extensions/lightspeed.l10n/data/l10n/pl.json
+index b3b0644..79dbd2b 100644
+--- a/source/extensions/lightspeed.l10n/data/l10n/pl.json
++++ b/source/extensions/lightspeed.l10n/data/l10n/pl.json
+@@ -1375,6 +1375,7 @@
+     "Request timed out": "Przekroczono limit czasu żądania",
+     "Required": "Wymagane",
+     "Requires the HdRemix library, which is available only on Windows.": "Wymaga biblioteki HdRemix, dostępnej tylko w systemie Windows.",
++    "Requires the native HdRemix library (HdRemix.so), which is not installed.": "Wymaga natywnej biblioteki HdRemix (HdRemix.so), która nie jest zainstalowana.",
+     "Requires the omni.hydra.rtx extension, which is not installed.": "Wymaga rozszerzenia omni.hydra.rtx, które nie jest zainstalowane.",
+     "Reset": "Resetuj",
+     "Reset All": "Resetuj wszystko",
+diff --git a/source/extensions/lightspeed.trex.schemas/config/extension.toml b/source/extensions/lightspeed.trex.schemas/config/extension.toml
+index bc15561..66fb737 100644
+--- a/source/extensions/lightspeed.trex.schemas/config/extension.toml
++++ b/source/extensions/lightspeed.trex.schemas/config/extension.toml
+@@ -23,14 +23,14 @@ icon = "data/icon.png"
+ # Native libraries load before Python startup, so configure PATH here.
+ [[env]]
+ name = "PATH"
+-value = "${lightspeed.trex.schemas}/deps/hdremix"
++value = "${app}/../exts/lightspeed.trex.schemas/deps/hdremix"
+ isPath = true
+ append = true
+ override = false
+ 
+ [[env]]
+ name = "PATH"
+-value = "${lightspeed.trex.schemas}/deps/hdremix/usd/plugins/RemixParticleSystem"
++value = "${app}/../exts/lightspeed.trex.schemas/deps/hdremix/usd/plugins/RemixParticleSystem"
+ isPath = true
+ append = true
+ override = false

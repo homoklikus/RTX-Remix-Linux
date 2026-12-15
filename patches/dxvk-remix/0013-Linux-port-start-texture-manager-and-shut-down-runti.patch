@@ -1,0 +1,113 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Mon, 14 Dec 2026 22:42:54 +0100
+Subject: [PATCH 13/30] Linux port: start texture manager and shut down runtime
+ resources cleanly
+
+---
+ src/dxvk/dxvk_device.cpp                       |  4 ++++
+ src/dxvk/rtx_render/rtx_asset_data_manager.cpp |  6 ++++++
+ src/dxvk/rtx_render/rtx_initializer.cpp        |  6 ++++--
+ src/dxvk/rtx_render/rtx_texture_manager.cpp    | 15 ++++++++++-----
+ src/dxvk/rtx_render/rtx_texture_manager.h      |  5 +++++
+ 5 files changed, 29 insertions(+), 7 deletions(-)
+
+diff --git a/src/dxvk/dxvk_device.cpp b/src/dxvk/dxvk_device.cpp
+index 6b189fd..a250894 100644
+--- a/src/dxvk/dxvk_device.cpp
++++ b/src/dxvk/dxvk_device.cpp
+@@ -609,6 +609,10 @@ namespace dxvk {
+     getSceneManager().onDestroy();
+     getGeometryInitializer().onDestroy();
+ 
++    // AsyncRunner w menedzerze tekstur trzyma DxvkStagingBuffer, a ten
++    // Rc<DxvkDevice>; zatrzymanie watku przerywa cykl referencji.
++    m_textureManager->onDestroy();
++
+     m_primaryDirectLightDenoiser.get().onDestroy();
+     m_primaryIndirectLightDenoiser.get().onDestroy();
+     m_primaryCombinedLightDenoiser.get().onDestroy();
+diff --git a/src/dxvk/rtx_render/rtx_asset_data_manager.cpp b/src/dxvk/rtx_render/rtx_asset_data_manager.cpp
+index 95841fe..313806d 100644
+--- a/src/dxvk/rtx_render/rtx_asset_data_manager.cpp
++++ b/src/dxvk/rtx_render/rtx_asset_data_manager.cpp
+@@ -722,6 +722,12 @@ namespace dxvk {
+   };
+ 
+   AssetDataManager::AssetDataManager() {
++#ifndef _WIN32
++    // Kolejnosc zniszczenia singletonow: destruktor AssetDataManager
++    // wywoluje FileWatch::get().removeAllWatchDirs(), wiec FileWatch musi
++    // zostac utworzony wczesniej (i zniszczony pozniej).
++    (void) FileWatch::get();
++#endif
+   }
+ 
+   AssetDataManager::~AssetDataManager() {
+diff --git a/src/dxvk/rtx_render/rtx_initializer.cpp b/src/dxvk/rtx_render/rtx_initializer.cpp
+index d36f777..2cd433d 100644
+--- a/src/dxvk/rtx_render/rtx_initializer.cpp
++++ b/src/dxvk/rtx_render/rtx_initializer.cpp
+@@ -75,9 +75,11 @@ namespace dxvk {
+     if (RtxIo::enabled()) {
+       RtxIo::get().initialize(m_device);
+     }
+-    // start async before starting asset loading
+-    pCommon->getTextureManager().startAsync();
+ #endif
++    // Menedzer tekstur musi wystartowac niezaleznie od RTXIO: bez tego
++    // scheduleTextureLoad zostawia tekstury w stanie kQueuedForUpload i
++    // zaden asset (dome, materialy) nie trafia do pamieci GPU.
++    pCommon->getTextureManager().startAsync();
+ 
+     m_device->getCommon()->getGeometryInitializer().start();
+ 
+diff --git a/src/dxvk/rtx_render/rtx_texture_manager.cpp b/src/dxvk/rtx_render/rtx_texture_manager.cpp
+index f0347c2..3023857 100644
+--- a/src/dxvk/rtx_render/rtx_texture_manager.cpp
++++ b/src/dxvk/rtx_render/rtx_texture_manager.cpp
+@@ -957,6 +957,15 @@ namespace dxvk {
+     FileWatch::get().setTextureManager(this);
+   }
+ 
++  void RtxTextureManager::onDestroy() {
++    delete m_asyncThread;
++    m_asyncThread = nullptr;
++#ifdef WITH_RTXIO
++    delete m_asyncThread_rtxio;
++    m_asyncThread_rtxio = nullptr;
++#endif
++  }
++
+   void RtxTextureManager::startAsync() {
+ #ifdef WITH_RTXIO
+     if (RtxIo::enabled()) {
+@@ -970,11 +979,7 @@ namespace dxvk {
+ 
+   RtxTextureManager::~RtxTextureManager() {
+     FileWatch::get().clearTextureManager(this);
+-
+-    delete m_asyncThread;
+-#ifdef WITH_RTXIO
+-    delete m_asyncThread_rtxio;
+-#endif
++    onDestroy();
+   }
+ 
+   static ManagedTexture::State processManagedTextureState(ManagedTexture* tex) {
+diff --git a/src/dxvk/rtx_render/rtx_texture_manager.h b/src/dxvk/rtx_render/rtx_texture_manager.h
+index 1b1d81c..3dd436a 100644
+--- a/src/dxvk/rtx_render/rtx_texture_manager.h
++++ b/src/dxvk/rtx_render/rtx_texture_manager.h
+@@ -66,6 +66,11 @@ namespace dxvk {
+ 
+     void startAsync();
+ 
++    // Zatrzymuje watek asynchroniczny i zwalnia bufory stagingu (m.in.
++    // DxvkStagingBuffer w AsyncRunner trzyma Rc<DxvkDevice>; bez tego
++    // cykl referencji uniemozliwia zniszczenie DxvkDevice).
++    void onDestroy();
++
+     /**
+       * \return Linearized table of textures in the texture cache.
+       */

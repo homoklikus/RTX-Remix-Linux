@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RTX Remix Linux port <port@localhost>
+Date: Mon, 14 Dec 2026 23:38:53 +0100
+Subject: [PATCH 05/11] Linux port: make l10n UI hook test honor active glyph
+ mapping
+
+---
+ .../lightspeed/l10n/tests/unit/test_ui_hook.py              | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/source/extensions/lightspeed.l10n/lightspeed/l10n/tests/unit/test_ui_hook.py b/source/extensions/lightspeed.l10n/lightspeed/l10n/tests/unit/test_ui_hook.py
+index 2ca3d73..b97d33a 100644
+--- a/source/extensions/lightspeed.l10n/lightspeed/l10n/tests/unit/test_ui_hook.py
++++ b/source/extensions/lightspeed.l10n/lightspeed/l10n/tests/unit/test_ui_hook.py
+@@ -52,7 +52,11 @@ class TestUiHook(omni.kit.test.AsyncTestCase):
+         # Assert
+         self.assertEqual("Delete the layer", label.text)
+         self.assertEqual("Delete the layer", label._l10n_source_text)
+-        self.assertEqual("Usuń warstwę", _ui_hook._ORIGINAL_CLASSES["Label"].text.fget(label))
++        # Base widget stores display text after optional glyph mapping (fonts.to_display).
++        self.assertEqual(
++            _fonts.to_display("Usuń warstwę"),
++            _ui_hook._ORIGINAL_CLASSES["Label"].text.fget(label),
++        )
+ 
+     async def test_button_tooltip_is_translated(self):
+         # Arrange

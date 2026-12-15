@@ -1,0 +1,179 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Mon, 14 Dec 2026 22:42:54 +0100
+Subject: [PATCH 11/30] Linux port: enable required Vulkan device features for
+ native path
+
+---
+ src/dxvk/dxvk_adapter.cpp        | 34 +++++++++++++++-
+ src/dxvk/dxvk_native_runtime.cpp | 68 ++++++++++++++++++++++++++++++++
+ src/dxvk/dxvk_native_runtime.h   | 12 ++++++
+ 3 files changed, 113 insertions(+), 1 deletion(-)
+
+diff --git a/src/dxvk/dxvk_adapter.cpp b/src/dxvk/dxvk_adapter.cpp
+index c8be739..02fd5fb 100644
+--- a/src/dxvk/dxvk_adapter.cpp
++++ b/src/dxvk/dxvk_adapter.cpp
+@@ -552,7 +552,11 @@ namespace dxvk {
+     enabledFeatures.vulkan12Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+     enabledFeatures.vulkan12Features.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.vulkan12Features);
+ 
+-#ifdef _WIN64
++    // Wazne: bez dopiecia tych struktur do lancucha pNext funkcje
++    // accelerationStructure i rayQuery nie sa wlaczone w urzadzeniu, mimo
++    // ze wartosci sa ustawione w enabledFeatures. Na Linuksie (x86_64) musi
++    // to dzialac tak samo jak na Windows.
++#if defined(_WIN64) || defined(__x86_64__)
+     if (devExtensions.khrAccelerationStructure) {
+       enabledFeatures.khrAccelerationStructureFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR;
+       enabledFeatures.khrAccelerationStructureFeatures.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.khrAccelerationStructureFeatures);
+@@ -832,6 +836,29 @@ namespace dxvk {
+     }
+     // NV-DXVK end
+ 
++    // NV-DXVK start: shader execution reordering feature
++    // Rozszerzenie VK_NV_ray_tracing_invocation_reorder bylo wlaczane, ale
++    // bez dopiecia VkPhysicalDeviceRayTracingInvocationReorderFeaturesNV do
++    // lancza pNext funkcja rayTracingInvocationReorder pozostawala wylaczona
++    // (naruszenie specyfikacji Vulkan przy shaderach HitObject/ReorderThread).
++    VkPhysicalDeviceRayTracingInvocationReorderFeaturesNV nvInvocationReorderFeatures;
++    nvInvocationReorderFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_INVOCATION_REORDER_FEATURES_NV;
++    nvInvocationReorderFeatures.pNext = nullptr;
++    nvInvocationReorderFeatures.rayTracingInvocationReorder = VK_FALSE;
++    bool enableInvocationReorder = false;
++    if (devExtensions.nvRayTracingInvocationReorder) {
++      VkPhysicalDeviceFeatures2 query;
++      query.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
++      query.pNext = &nvInvocationReorderFeatures;
++      query.features = {};
++      m_vki->vkGetPhysicalDeviceFeatures2(m_handle, &query);
++      enableInvocationReorder = nvInvocationReorderFeatures.rayTracingInvocationReorder == VK_TRUE;
++      nvInvocationReorderFeatures.rayTracingInvocationReorder = enableInvocationReorder ? VK_TRUE : VK_FALSE;
++      Logger::info(str::format("Shader Execution Reordering feature: ",
++        enableInvocationReorder ? "supported" : "not supported"));
++    }
++    // NV-DXVK end
++
+     VkDeviceCreateInfo info;
+     info.sType                      = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+     info.pNext                      = enabledFeatures.core.pNext;
+@@ -847,6 +874,11 @@ namespace dxvk {
+     if (devExtensions.amdMemoryOverallocationBehaviour)
+       overallocInfo.pNext = std::exchange(info.pNext, &overallocInfo);
+ 
++    // NV-DXVK start: shader execution reordering feature
++    if (enableInvocationReorder)
++      nvInvocationReorderFeatures.pNext = const_cast<void*>(std::exchange(info.pNext, &nvInvocationReorderFeatures));
++    // NV-DXVK end
++
+     // NV-DXVK start: Integrate Aftermath
+     if (devExtensions.nvDeviceDiagnostics && instance->options().enableAftermath)
+       deviceDiag.pNext = std::exchange(info.pNext, &deviceDiag);
+diff --git a/src/dxvk/dxvk_native_runtime.cpp b/src/dxvk/dxvk_native_runtime.cpp
+index 04f4e05..6530b3c 100644
+--- a/src/dxvk/dxvk_native_runtime.cpp
++++ b/src/dxvk/dxvk_native_runtime.cpp
+@@ -1,5 +1,7 @@
+ #include "dxvk_native_runtime.h"
+ 
++#include "dxvk_adapter.h"
++
+ #include <mutex>
+ #include <unordered_set>
+ 
+@@ -12,6 +14,72 @@ namespace dxvk {
+     std::unordered_set<const DxvkDevice*> g_shutdownDevices;
+   }
+ 
++  DxvkDeviceFeatures createNativeDeviceFeatures(const DxvkAdapter& adapter) {
++    const DxvkDeviceFeatures& supported = adapter.features();
++    DxvkDeviceFeatures enabled = {};
++
++    const VkPhysicalDeviceFeatures& core = supported.core.features;
++    VkPhysicalDeviceFeatures& dst = enabled.core.features;
++
++    // Zestaw cech funkcjonalnych DXVK/Remix (odpowiednik D3D9DeviceEx).
++    dst.robustBufferAccess = core.robustBufferAccess;
++    dst.fullDrawIndexUint32 = core.fullDrawIndexUint32;
++    dst.imageCubeArray = core.imageCubeArray;
++    dst.independentBlend = core.independentBlend;
++    dst.geometryShader = core.geometryShader;
++    dst.sampleRateShading = core.sampleRateShading;
++    dst.dualSrcBlend = core.dualSrcBlend;
++    dst.logicOp = core.logicOp;
++    dst.multiDrawIndirect = core.multiDrawIndirect;
++    dst.drawIndirectFirstInstance = core.drawIndirectFirstInstance;
++    dst.depthClamp = core.depthClamp;
++    dst.depthBiasClamp = core.depthBiasClamp;
++    dst.fillModeNonSolid = core.fillModeNonSolid;
++    dst.depthBounds = core.depthBounds;
++    dst.multiViewport = core.multiViewport;
++    dst.samplerAnisotropy = core.samplerAnisotropy;
++    dst.textureCompressionBC = core.textureCompressionBC;
++    dst.occlusionQueryPrecise = core.occlusionQueryPrecise;
++    dst.pipelineStatisticsQuery = core.pipelineStatisticsQuery;
++    dst.vertexPipelineStoresAndAtomics = core.vertexPipelineStoresAndAtomics;
++    dst.fragmentStoresAndAtomics = core.fragmentStoresAndAtomics;
++    dst.shaderImageGatherExtended = core.shaderImageGatherExtended;
++    dst.shaderStorageImageExtendedFormats = core.shaderStorageImageExtendedFormats;
++    dst.shaderStorageImageReadWithoutFormat = core.shaderStorageImageReadWithoutFormat;
++    dst.shaderStorageImageWriteWithoutFormat = core.shaderStorageImageWriteWithoutFormat;
++    dst.shaderClipDistance = core.shaderClipDistance;
++    dst.shaderCullDistance = core.shaderCullDistance;
++    dst.shaderFloat64 = core.shaderFloat64;
++    dst.shaderInt16 = core.shaderInt16;
++    dst.shaderInt64 = core.shaderInt64;
++    dst.variableMultisampleRate = core.variableMultisampleRate;
++    dst.inheritedQueries = core.inheritedQueries;
++
++    const VkPhysicalDeviceVulkan11Features& v11 = supported.vulkan11Features;
++    enabled.vulkan11Features.shaderDrawParameters = v11.shaderDrawParameters;
++
++    const VkPhysicalDeviceVulkan12Features& v12 = supported.vulkan12Features;
++    enabled.vulkan12Features.hostQueryReset = v12.hostQueryReset;
++    enabled.vulkan12Features.shaderOutputViewportIndex = v12.shaderOutputViewportIndex;
++    enabled.vulkan12Features.shaderOutputLayer = v12.shaderOutputLayer;
++    enabled.vulkan12Features.drawIndirectCount = v12.drawIndirectCount;
++    enabled.vulkan12Features.samplerMirrorClampToEdge = v12.samplerMirrorClampToEdge;
++
++    enabled.extCustomBorderColor.customBorderColors = supported.extCustomBorderColor.customBorderColors;
++    enabled.extCustomBorderColor.customBorderColorWithoutFormat = supported.extCustomBorderColor.customBorderColorWithoutFormat;
++    enabled.extDepthClipEnable.depthClipEnable = supported.extDepthClipEnable.depthClipEnable;
++    enabled.extMemoryPriority.memoryPriority = supported.extMemoryPriority.memoryPriority;
++    enabled.extRobustness2.robustBufferAccess2 = supported.extRobustness2.robustBufferAccess2;
++    enabled.extRobustness2.robustImageAccess2 = supported.extRobustness2.robustImageAccess2;
++    enabled.extRobustness2.nullDescriptor = supported.extRobustness2.nullDescriptor;
++    enabled.extShaderDemoteToHelperInvocation.shaderDemoteToHelperInvocation = supported.extShaderDemoteToHelperInvocation.shaderDemoteToHelperInvocation;
++    enabled.extTransformFeedback.transformFeedback = supported.extTransformFeedback.transformFeedback;
++    enabled.extVertexAttributeDivisor.vertexAttributeInstanceRateDivisor = supported.extVertexAttributeDivisor.vertexAttributeInstanceRateDivisor;
++    enabled.extVertexAttributeDivisor.vertexAttributeInstanceRateZeroDivisor = supported.extVertexAttributeDivisor.vertexAttributeInstanceRateZeroDivisor;
++
++    return enabled;
++  }
++
+   void shutdownNativeRuntime(const Rc<DxvkDevice>& device) {
+     if (device == nullptr) {
+       return;
+diff --git a/src/dxvk/dxvk_native_runtime.h b/src/dxvk/dxvk_native_runtime.h
+index ea95584..8337371 100644
+--- a/src/dxvk/dxvk_native_runtime.h
++++ b/src/dxvk/dxvk_native_runtime.h
+@@ -19,6 +19,18 @@
+ 
+ namespace dxvk {
+ 
++  class DxvkAdapter;
++
++  /**
++   * \brief Wspierane cechy urzadzenia wymagane przez natywny runtime RTX
++   *
++   * Odpowiednik `D3D9DeviceEx::GetDeviceFeatures` dla sciezki bez D3D9
++   * (offscreen/API). `DxvkAdapter::createDevice` uzupelnia tylko czesc cech
++   * samodzielnie; pozostale (m.in. zgodnosc rysowania, nullDescriptor,
++   * shaderDrawParameters) musza byc jawnie zazadane przez hosta.
++   */
++  DxvkDeviceFeatures createNativeDeviceFeatures(const DxvkAdapter& adapter);
++
+   /**
+    * \brief Zamyka podsystemy RTX przed zwolnieniem urzadzenia
+    *

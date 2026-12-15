@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Mon, 14 Dec 2026 22:42:54 +0100
+Subject: [PATCH 12/30] Linux port: initialize raytracing pipeline compiled
+ flag
+
+---
+ src/dxvk/dxvk_raytracing.cpp | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/src/dxvk/dxvk_raytracing.cpp b/src/dxvk/dxvk_raytracing.cpp
+index 9f0ec81..bc15aaa 100644
+--- a/src/dxvk/dxvk_raytracing.cpp
++++ b/src/dxvk/dxvk_raytracing.cpp
+@@ -154,7 +154,8 @@ namespace dxvk {
+   DxvkRaytracingPipeline::DxvkRaytracingPipeline(
+     DxvkPipelineManager* pipeMgr,
+     const DxvkRaytracingPipelineShaders& shaders)
+-    : m_vkd(pipeMgr->m_device->vkd())
++    : m_isCompiled(false)
++    , m_vkd(pipeMgr->m_device->vkd())
+     , m_pipeMgr(pipeMgr)
+     , m_shaders(shaders) {
+     createLayout();

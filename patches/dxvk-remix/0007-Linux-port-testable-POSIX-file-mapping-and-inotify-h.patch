@@ -1,0 +1,523 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Mon, 14 Dec 2026 14:15:48 +0100
+Subject: [PATCH 07/30] Linux port: testable POSIX file mapping and inotify
+ helpers
+
+- util_posix_file: MappedFile RAII wrapper (open/fstat/mmap/munmap) with
+  size validation, used by AssetDataManager.
+- util_inotify_watcher: standalone inotify watcher with stable watch
+  storage, bounded event parsing, IN_Q_OVERFLOW accounting and IN_IGNORED
+  cleanup.
+Both are dependency-free so they can be unit tested without the RTX
+runtime.
+---
+ src/util/util_inotify_watcher.cpp | 190 ++++++++++++++++++++++++++++++
+ src/util/util_inotify_watcher.h   | 107 +++++++++++++++++
+ src/util/util_posix_file.cpp      | 112 ++++++++++++++++++
+ src/util/util_posix_file.h        |  66 +++++++++++
+ 4 files changed, 475 insertions(+)
+ create mode 100644 src/util/util_inotify_watcher.cpp
+ create mode 100644 src/util/util_inotify_watcher.h
+ create mode 100644 src/util/util_posix_file.cpp
+ create mode 100644 src/util/util_posix_file.h
+
+diff --git a/src/util/util_inotify_watcher.cpp b/src/util/util_inotify_watcher.cpp
+new file mode 100644
+index 0000000..3c8d168
+--- /dev/null
++++ b/src/util/util_inotify_watcher.cpp
+@@ -0,0 +1,190 @@
++#include "util_inotify_watcher.h"
++
++#include <algorithm>
++#include <cerrno>
++#include <cstring>
++#include <vector>
++
++#include <poll.h>
++#include <sys/inotify.h>
++#include <unistd.h>
++
++namespace dxvk::posix {
++
++  bool parseInotifyBuffer(
++    const char*                                       data,
++    size_t                                            length,
++    const std::function<void(const InotifyEvent&)>&   fn,
++    size_t*                                           consumed) {
++    size_t offset = 0;
++    bool complete = true;
++
++    while (offset < length) {
++      if (length - offset < sizeof(inotify_event)) {
++        complete = false;
++        break;
++      }
++
++      const auto* raw = reinterpret_cast<const inotify_event*>(data + offset);
++
++      // event->len jest kontrolowane przez jadro, ale bufor mogl zostac
++      // obciety (np. przez przerwany read), wiec sprawdzamy granice.
++      const size_t eventSize = sizeof(inotify_event) + raw->len;
++      if (eventSize > length - offset) {
++        complete = false;
++        break;
++      }
++
++      InotifyEvent event;
++      event.wd = raw->wd;
++      event.mask = raw->mask;
++      event.overflow = (raw->mask & IN_Q_OVERFLOW) != 0;
++
++      if (raw->len > 0 && raw->name[0] != 0) {
++        event.name.assign(raw->name, strnlen(raw->name, raw->len));
++      }
++
++      if (fn) {
++        fn(event);
++      }
++
++      offset += eventSize;
++    }
++
++    if (consumed != nullptr) {
++      *consumed = offset;
++    }
++    return complete;
++  }
++
++
++  InotifyWatcher::InotifyWatcher() {
++    m_fd = ::inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
++  }
++
++
++  InotifyWatcher::~InotifyWatcher() {
++    stop();
++
++    if (m_fd >= 0) {
++      ::close(m_fd);
++      m_fd = -1;
++    }
++  }
++
++
++  int InotifyWatcher::addWatch(const std::string& dirpath) {
++    if (m_fd < 0 || dirpath.empty()) {
++      return -1;
++    }
++
++    const int wd = ::inotify_add_watch(m_fd, dirpath.c_str(),
++      IN_MODIFY | IN_CLOSE_WRITE | IN_ATTRIB | IN_CREATE | IN_DELETE |
++      IN_MOVED_FROM | IN_MOVED_TO | IN_MOVE_SELF | IN_DELETE_SELF);
++
++    if (wd < 0) {
++      return -1;
++    }
++
++    std::lock_guard<std::mutex> lock(m_mutex);
++    m_watches[wd] = dirpath;
++    return wd;
++  }
++
++
++  void InotifyWatcher::removeAllWatches() {
++    std::lock_guard<std::mutex> lock(m_mutex);
++
++    if (m_fd >= 0) {
++      for (const auto& [wd, path] : m_watches) {
++        ::inotify_rm_watch(m_fd, wd);
++      }
++    }
++
++    m_watches.clear();
++  }
++
++
++  void InotifyWatcher::setEventCallback(EventFn fn) {
++    std::lock_guard<std::mutex> lock(m_mutex);
++    m_callback = std::move(fn);
++  }
++
++
++  bool InotifyWatcher::start() {
++    if (m_fd < 0) {
++      return false;
++    }
++
++    if (m_running.exchange(true, std::memory_order_acq_rel)) {
++      return true;
++    }
++
++    m_stop.store(false, std::memory_order_release);
++    m_thread = std::thread([this] { threadFunc(); });
++    return true;
++  }
++
++
++  void InotifyWatcher::stop() {
++    m_stop.store(true, std::memory_order_release);
++
++    if (m_thread.joinable()) {
++      m_thread.join();
++    }
++
++    m_running.store(false, std::memory_order_release);
++  }
++
++
++  void InotifyWatcher::threadFunc() {
++    std::vector<char> buffer(64 * 1024);
++
++    while (!m_stop.load(std::memory_order_acquire)) {
++      if (m_fd < 0) {
++        break;
++      }
++
++      pollfd pfd = { m_fd, POLLIN, 0 };
++      const int pollResult = ::poll(&pfd, 1, 100);
++      if (pollResult <= 0 || (pfd.revents & POLLIN) == 0) {
++        continue;
++      }
++
++      const ssize_t length = ::read(m_fd, buffer.data(), buffer.size());
++      if (length <= 0) {
++        continue;
++      }
++
++      EventFn callback;
++      {
++        std::lock_guard<std::mutex> lock(m_mutex);
++        callback = m_callback;
++      }
++
++      const bool complete = parseInotifyBuffer(buffer.data(), static_cast<size_t>(length),
++        [&](const InotifyEvent& event) {
++          if (event.overflow) {
++            m_overflowEvents.fetch_add(1, std::memory_order_relaxed);
++          }
++
++          if (callback) {
++            callback(event);
++          }
++
++          // IN_IGNORED oznacza, ze jadro usunelo obserwacje (np. katalog
++          // zostal usuniety). Czyscimy wpis, zeby kolejne zdarzenia nie
++          // trafialy do nieistniejacego katalogu.
++          if ((event.mask & IN_IGNORED) != 0) {
++            std::lock_guard<std::mutex> lock(m_mutex);
++            m_watches.erase(event.wd);
++          }
++        });
++
++      if (!complete) {
++        m_malformedBuffers.fetch_add(1, std::memory_order_relaxed);
++      }
++    }
++  }
++
++}
+diff --git a/src/util/util_inotify_watcher.h b/src/util/util_inotify_watcher.h
+new file mode 100644
+index 0000000..8bcf87c
+--- /dev/null
++++ b/src/util/util_inotify_watcher.h
+@@ -0,0 +1,107 @@
++/*
++* Narzedzia POSIX: obserwacja katalogow przez inotify.
++*
++* Wydzielone z FileWatch, zeby logika parsowania zdarzen i cyklu zycia
++* obserwacji byla testowalna bez RTX Runtime. Warstwa RTX (FileWatch)
++* dostaje zdarzenia i decyduje o przeladowaniu tekstur.
++*/
++#pragma once
++
++#include <atomic>
++#include <cstddef>
++#include <cstdint>
++#include <functional>
++#include <map>
++#include <mutex>
++#include <string>
++#include <thread>
++
++namespace dxvk::posix {
++
++  /**
++   * \brief Pojedyncze zdarzenie inotify
++   */
++  struct InotifyEvent {
++    int         wd       = -1;
++    uint32_t    mask     = 0;
++    std::string name;
++    bool        overflow = false;
++  };
++
++  /**
++   * \brief Parsuje bufor zdarzen inotify
++   *
++   * Zdarzenia sa kopiowane do callbacku, wiec bufor moze byc zwolniony
++   * po powrocie. Bufor obciety (ostatnie zdarzenie niekompletne) jest
++   * odrzucany i powoduje zwrot \c false.
++   *
++   * \param [in] data Bufor zwrocony przez read()
++   * \param [in] length Liczba odczytanych bajtow
++   * \param [in] fn Callback dla kazdego kompletnego zdarzenia
++   * \param [out] consumed Opcjonalnie: liczba skonsumowanych bajtow
++   */
++  bool parseInotifyBuffer(
++    const char*                                       data,
++    size_t                                            length,
++    const std::function<void(const InotifyEvent&)>&   fn,
++    size_t*                                           consumed = nullptr);
++
++  /**
++   * \brief Watcher katalogow oparty o inotify
++   *
++   * Katalogi sa przechowywane w stabilnym kontenerze, wiec usuniecie
++   * obserwacji w trakcie dzialania watku nie powoduje zwisajacych wskaznikow.
++   */
++  class InotifyWatcher {
++  public:
++    using EventFn = std::function<void(const InotifyEvent&)>;
++
++    InotifyWatcher();
++    ~InotifyWatcher();
++
++    InotifyWatcher(const InotifyWatcher&) = delete;
++    InotifyWatcher& operator = (const InotifyWatcher&) = delete;
++
++    bool valid() const { return m_fd >= 0; }
++
++    /**
++     * \brief Dodaje obserwacje katalogu
++     * \returns Deskryptor obserwacji (>= 0) lub -1 przy bledzie
++     */
++    int addWatch(const std::string& dirpath);
++
++    void removeAllWatches();
++
++    void setEventCallback(EventFn fn);
++
++    /**
++     * \brief Uruchamia watek obserwujacy (idempotentnie)
++     */
++    bool start();
++
++    /**
++     * \brief Zatrzymuje watek i czeka na jego zakonczenie
++     */
++    void stop();
++
++    uint64_t malformedBuffers() const { return m_malformedBuffers.load(std::memory_order_relaxed); }
++    uint64_t overflowEvents() const { return m_overflowEvents.load(std::memory_order_relaxed); }
++
++  private:
++    void threadFunc();
++
++    int  m_fd = -1;
++
++    mutable std::mutex m_mutex;
++    std::map<int, std::string> m_watches;
++    EventFn m_callback;
++
++    std::thread m_thread;
++    std::atomic<bool> m_stop{false};
++    std::atomic<bool> m_running{false};
++
++    std::atomic<uint64_t> m_malformedBuffers{0};
++    std::atomic<uint64_t> m_overflowEvents{0};
++  };
++
++}
+diff --git a/src/util/util_posix_file.cpp b/src/util/util_posix_file.cpp
+new file mode 100644
+index 0000000..3ed435b
+--- /dev/null
++++ b/src/util/util_posix_file.cpp
+@@ -0,0 +1,112 @@
++#include "util_posix_file.h"
++
++#include <cerrno>
++#include <cstring>
++#include <utility>
++
++#include <fcntl.h>
++#include <sys/mman.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++namespace dxvk::posix {
++
++  MappedFile::~MappedFile() {
++    reset();
++  }
++
++
++  MappedFile::MappedFile(MappedFile&& other) noexcept
++    : m_map(std::exchange(other.m_map, nullptr)),
++      m_size(std::exchange(other.m_size, 0)),
++      m_fd(std::exchange(other.m_fd, -1)) {
++  }
++
++
++  MappedFile& MappedFile::operator = (MappedFile&& other) noexcept {
++    if (this != &other) {
++      reset();
++      m_map = std::exchange(other.m_map, nullptr);
++      m_size = std::exchange(other.m_size, 0);
++      m_fd = std::exchange(other.m_fd, -1);
++    }
++    return *this;
++  }
++
++
++  void MappedFile::reset() {
++    if (m_map != nullptr) {
++      ::munmap(m_map, m_size);
++      m_map = nullptr;
++    }
++    m_size = 0;
++
++    if (m_fd >= 0) {
++      ::close(m_fd);
++      m_fd = -1;
++    }
++  }
++
++
++  MappedFile::Status MappedFile::mapReadOnly(
++    const char*   path,
++          uint64_t expectedSize,
++          std::string* error) {
++    reset();
++
++    auto fail = [error](Status status, const char* message) {
++      if (error != nullptr) {
++        *error = message;
++      }
++      return status;
++    };
++
++    if (path == nullptr || path[0] == 0) {
++      return fail(Status::OpenFailed, "empty path");
++    }
++
++    const int fd = ::open(path, O_RDONLY | O_CLOEXEC);
++    if (fd < 0) {
++      return fail(Status::OpenFailed, std::strerror(errno));
++    }
++
++    struct stat st = {};
++    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
++      const char* message = errno != 0 ? std::strerror(errno) : "not a regular file";
++      ::close(fd);
++      return fail(Status::StatFailed, message);
++    }
++
++    if (st.st_size <= 0) {
++      ::close(fd);
++      return fail(Status::EmptyFile, "file is empty");
++    }
++
++    const uint64_t actualSize = static_cast<uint64_t>(st.st_size);
++
++    // Rozmiar musi sie zgadzac z tym, co zobaczyl loader pliku. Inaczej
++    // offset danych moglby wskazywac poza mapowanie.
++    if (expectedSize != 0 && actualSize != expectedSize) {
++      ::close(fd);
++      return fail(Status::SizeMismatch, "file size changed on disk");
++    }
++
++    void* map = ::mmap(nullptr, static_cast<size_t>(actualSize), PROT_READ, MAP_PRIVATE, fd, 0);
++    if (map == MAP_FAILED) {
++      const char* message = std::strerror(errno);
++      ::close(fd);
++      return fail(Status::MapFailed, message);
++    }
++
++    m_fd = fd;
++    m_map = map;
++    m_size = static_cast<size_t>(actualSize);
++
++    // Deskryptor nie jest juz potrzebny do utrzymania mapowania.
++    ::close(m_fd);
++    m_fd = -1;
++
++    return Status::Ok;
++  }
++
++}
+diff --git a/src/util/util_posix_file.h b/src/util/util_posix_file.h
+new file mode 100644
+index 0000000..667e292
+--- /dev/null
++++ b/src/util/util_posix_file.h
+@@ -0,0 +1,66 @@
++/*
++* Narzedzia POSIX: mapowanie plikow tylko do odczytu.
++*
++* AssetDataManager mapuje pliki DDS raz na instancje AssetData. Ten maly
++* helper wydziela sama logike open/fstat/mmap/munmap, zeby mogla byc
++* testowana bez calego RTX Runtime i zeby walidacja rozmiaru byla w jednym
++* miejscu.
++*/
++#pragma once
++
++#include <cstddef>
++#include <cstdint>
++#include <string>
++
++namespace dxvk::posix {
++
++  /**
++   * \brief Mapowanie pliku tylko do odczytu
++   *
++   * Obiekt jest ruchomy, ale nie kopiowalny. Zwalnia mapowanie w destruktorze.
++   */
++  class MappedFile {
++  public:
++    enum class Status {
++      Ok,
++      OpenFailed,
++      StatFailed,
++      EmptyFile,
++      SizeMismatch,
++      MapFailed,
++    };
++
++    MappedFile() = default;
++    ~MappedFile();
++
++    MappedFile(const MappedFile&) = delete;
++    MappedFile& operator = (const MappedFile&) = delete;
++
++    MappedFile(MappedFile&& other) noexcept;
++    MappedFile& operator = (MappedFile&& other) noexcept;
++
++    /**
++     * \brief Mapuje plik i weryfikuje jego rozmiar
++     *
++     * \param [in] path Sciezka pliku
++     * \param [in] expectedSize Rozmiar oczekiwany przez wolajacego (0 = dowolny)
++     * \param [out] error Opcjonalny opis bledu
++     */
++    Status mapReadOnly(
++      const char*   path,
++      uint64_t      expectedSize,
++      std::string*  error = nullptr);
++
++    void reset();
++
++    bool valid() const { return m_map != nullptr; }
++    const uint8_t* data() const { return static_cast<const uint8_t*>(m_map); }
++    size_t size() const { return m_size; }
++
++  private:
++    void*  m_map  = nullptr;
++    size_t m_size = 0;
++    int    m_fd   = -1;
++  };
++
++}

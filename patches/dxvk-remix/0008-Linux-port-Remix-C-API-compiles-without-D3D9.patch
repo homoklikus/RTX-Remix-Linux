@@ -1,0 +1,600 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Mon, 14 Dec 2026 14:23:25 +0100
+Subject: [PATCH 08/30] Linux port: Remix C API compiles without D3D9
+
+- rtx_remix_api_device.h: RemixApiDevice facade (DxvkDevice + RtxContext,
+  immediate EmitCs) used instead of D3D9DeviceEx on Linux.
+- rtx_remix_api.cpp: Windows D3D9 startup/present/swapchain/AOV-copy paths
+  are guarded; Linux registers a native device through
+  remixapi_dxvk_RegisterNativeDevice and reports explicit errors for
+  D3D9-only entry points.
+- sizeof(T) instead of sizeof T (GCC rejects the latter with remix_c.h).
+- meson.build: add the new header.
+
+The scene API (materials, meshes, instances, lights, camera, config
+layers) is now available without a D3D9 device.
+---
+ src/dxvk/meson.build                       |   1 +
+ src/dxvk/rtx_render/rtx_remix_api.cpp      | 153 +++++++++++++++------
+ src/dxvk/rtx_render/rtx_remix_api_device.h |  46 +++++++
+ 3 files changed, 159 insertions(+), 41 deletions(-)
+ create mode 100644 src/dxvk/rtx_render/rtx_remix_api_device.h
+
+diff --git a/src/dxvk/meson.build b/src/dxvk/meson.build
+index a03b8be..b18e415 100644
+--- a/src/dxvk/meson.build
++++ b/src/dxvk/meson.build
+@@ -343,6 +343,7 @@ dxvk_src = files([
+   'rtx_render/rtx_reflex.cpp',
+   'rtx_render/rtx_reflex.h',
+   'rtx_render/rtx_remix_api.cpp',
++  'rtx_render/rtx_remix_api_device.h',
+   'rtx_render/rtx_resources.cpp',
+   'rtx_render/rtx_resources.h',
+   'rtx_render/rtx_restir_gi_rayquery.cpp',
+diff --git a/src/dxvk/rtx_render/rtx_remix_api.cpp b/src/dxvk/rtx_render/rtx_remix_api.cpp
+index 9514d4a..ea3e9b6 100644
+--- a/src/dxvk/rtx_render/rtx_remix_api.cpp
++++ b/src/dxvk/rtx_render/rtx_remix_api.cpp
+@@ -47,9 +47,15 @@
+ #include "../../util/util_string.h"
+ #include "../../util/util_sentry.h"
+ 
++#ifdef _WIN32
+ #include "../../d3d9/d3d9_swapchain.h"
++#else
++#include "rtx_remix_api_device.h"
++#endif
+ 
++#ifdef _WIN32
+ #include <windows.h>
++#endif
+ 
+ #include <algorithm>
+ #include <atomic>
+@@ -60,7 +66,11 @@
+ #include <unordered_map>
+ #include <unordered_set>
+ 
++// Rejestracja natywnego urzadzenia Remix (Linux). Zdefiniowana na koncu pliku.
++extern "C" bool remixapi_dxvk_RegisterNativeDevice(void* dxvkDevice, void* rtxContext);
++
+ namespace dxvk {
++#ifdef _WIN32
+   HRESULT CreateD3D9(
+           bool           Extended,
+           IDirect3D9Ex** ppDirect3D9Ex,
+@@ -68,6 +78,10 @@ namespace dxvk {
+           bool           WithDrawCallConversion,
+           bool           WithRemixAPI);
+ 
++  // Windows: API dziala na urzadzeniu D3D9 (kolejka strumienia komend).
++  using RemixApiDevice = D3D9DeviceEx;
++#endif
++
+   extern bool g_allowSrgbConversionForOutput;
+   extern bool g_forceKeepObjectPickingImage;
+   extern bool g_remixApiEditorModeEnabled;   // defined in rtx_scene_manager.cpp
+@@ -84,8 +98,13 @@ namespace dxvk {
+ 
+ namespace {
+   uint64_t s_apiVersion{ 0 };
++#ifdef _WIN32
+   IDirect3D9Ex* s_dxvkD3D9 { nullptr };
+-  dxvk::D3D9DeviceEx* s_dxvkDevice { nullptr };
++  dxvk::RemixApiDevice* s_dxvkDevice { nullptr };
++#else
++  std::unique_ptr<dxvk::RemixApiDevice> s_nativeDevice;
++  dxvk::RemixApiDevice* s_dxvkDevice { nullptr };
++#endif
+   dxvk::mutex s_mutex {};
+   std::atomic<uint64_t> s_nextMeshId { 1 };
+ 
+@@ -107,7 +126,7 @@ namespace {
+   std::unordered_map<const dxvk::RtxOptionLayer*, uint64_t> s_configLayerIds;
+ 
+ 
+-  dxvk::D3D9DeviceEx* tryAsDxvk() {
++  dxvk::RemixApiDevice* tryAsDxvk() {
+     return s_dxvkDevice;
+   }
+ 
+@@ -144,7 +163,7 @@ namespace {
+     using namespace dxvk;
+ 
+     std::string tostr(const remixapi_MaterialHandle& h) {
+-      static_assert(sizeof h == sizeof uint64_t);
++      static_assert(sizeof h == sizeof(uint64_t));
+       return std::to_string(reinterpret_cast<uint64_t>(h));
+     }
+ 
+@@ -568,7 +587,7 @@ namespace {
+             params->farPlane,
+             isLhs ? PROJ_LEFT_HANDED : 0);
+           static_assert(sizeof result.viewToProjection == sizeof proj);
+-          memcpy(&result.viewToProjection, &proj, sizeof float4x4);
++          memcpy(&result.viewToProjection, &proj, sizeof(float4x4));
+         }
+         return result;
+       }
+@@ -942,7 +961,7 @@ std::unique_ptr<dxvk::ExternalDrawState> dxvk::RemixAPIPrivateAccessor::toRtDraw
+ }
+ 
+ namespace {
+-  dxvk::GpuResidentScene* tryGpuResidentScene(dxvk::D3D9DeviceEx* remixDevice) {
++  dxvk::GpuResidentScene* tryGpuResidentScene(dxvk::RemixApiDevice* remixDevice) {
+     return remixDevice->GetDXVKDevice()->getCommon()->getSceneManager().tryGpuResidentScene();
+   }
+ 
+@@ -965,7 +984,7 @@ namespace {
+   }
+ 
+   remixapi_ErrorCode createGpuResidentMaterial(
+-    dxvk::D3D9DeviceEx* remixDevice,
++    dxvk::RemixApiDevice* remixDevice,
+     dxvk::GpuResidentScene& scene,
+     const remixapi_MaterialInfo& info,
+     remixapi_MaterialHandle* out_handle) {
+@@ -989,7 +1008,7 @@ namespace {
+   }
+ 
+   remixapi_ErrorCode destroyGpuResidentMaterial(
+-    dxvk::D3D9DeviceEx* remixDevice,
++    dxvk::RemixApiDevice* remixDevice,
+     dxvk::GpuResidentScene& scene,
+     remixapi_MaterialHandle handle) {
+     const dxvk::MaterialId id = dxvk::unpackGenerationArrayId<dxvk::MaterialId>(handle);
+@@ -1010,7 +1029,7 @@ namespace {
+   remixapi_ErrorCode REMIXAPI_CALL remixapi_CreateMaterial(
+     const remixapi_MaterialInfo* info,
+     remixapi_MaterialHandle* out_handle) {
+-    dxvk::D3D9DeviceEx* remixDevice = tryAsDxvk();
++    dxvk::RemixApiDevice* remixDevice = tryAsDxvk();
+     if (!remixDevice) {
+       return REMIXAPI_ERROR_CODE_REMIX_DEVICE_WAS_NOT_REGISTERED;
+     }
+@@ -1094,7 +1113,7 @@ namespace {
+ 
+     std::lock_guard lock { s_mutex };
+     // The device is read under s_mutex, so a concurrent shutdown cannot release it before EmitCs.
+-    dxvk::D3D9DeviceEx* remixDevice = tryAsDxvk();
++    dxvk::RemixApiDevice* remixDevice = tryAsDxvk();
+     if (!remixDevice) {
+       return REMIXAPI_ERROR_CODE_REMIX_DEVICE_WAS_NOT_REGISTERED;
+     }
+@@ -1141,7 +1160,7 @@ namespace {
+ 
+     std::lock_guard lock { s_mutex };
+     // The device is read under s_mutex, so a concurrent shutdown cannot release it before EmitCs.
+-    dxvk::D3D9DeviceEx* remixDevice = tryAsDxvk();
++    dxvk::RemixApiDevice* remixDevice = tryAsDxvk();
+     if (!remixDevice) {
+       return REMIXAPI_ERROR_CODE_REMIX_DEVICE_WAS_NOT_REGISTERED;
+     }
+@@ -1193,7 +1212,7 @@ namespace {
+ 
+   // Allocates GPU buffers for a single surface and builds its RasterGeometry.
+   dxvk::RasterGeometry allocateSurfaceGeometry(
+-    dxvk::D3D9DeviceEx* device,
++    dxvk::RemixApiDevice* device,
+     const remixapi_MeshInfoSurfaceTriangles& src) {
+     ScopedCpuProfileZone();
+ 
+@@ -1295,7 +1314,7 @@ namespace {
+ 
+   // Unlike the hash-keyed path, the GPU-resident scene rejects meshes without surfaces.
+   remixapi_ErrorCode createGpuResidentMesh(
+-    dxvk::D3D9DeviceEx* remixDevice,
++    dxvk::RemixApiDevice* remixDevice,
+     dxvk::GpuResidentScene& scene,
+     const remixapi_MeshInfo& info,
+     remixapi_MeshHandle* out_handle) {
+@@ -1322,7 +1341,7 @@ namespace {
+   }
+ 
+   remixapi_ErrorCode destroyGpuResidentMesh(
+-    dxvk::D3D9DeviceEx* remixDevice,
++    dxvk::RemixApiDevice* remixDevice,
+     dxvk::GpuResidentScene& scene,
+     remixapi_MeshHandle handle) {
+     const dxvk::BlasId id = dxvk::unpackGenerationArrayId<dxvk::BlasId>(handle);
+@@ -1339,7 +1358,7 @@ namespace {
+   remixapi_ErrorCode REMIXAPI_CALL remixapi_CreateMesh(
+     const remixapi_MeshInfo* info,
+     remixapi_MeshHandle* out_handle) {
+-    dxvk::D3D9DeviceEx* remixDevice = tryAsDxvk();
++    dxvk::RemixApiDevice* remixDevice = tryAsDxvk();
+     if (!remixDevice) {
+       return REMIXAPI_ERROR_CODE_REMIX_DEVICE_WAS_NOT_REGISTERED;
+     }
+@@ -1377,7 +1396,7 @@ namespace {
+ 
+   remixapi_ErrorCode REMIXAPI_CALL remixapi_DestroyMesh(
+     remixapi_MeshHandle handle) {
+-    dxvk::D3D9DeviceEx* remixDevice = tryAsDxvk();
++    dxvk::RemixApiDevice* remixDevice = tryAsDxvk();
+     if (!remixDevice) {
+       return REMIXAPI_ERROR_CODE_REMIX_DEVICE_WAS_NOT_REGISTERED;
+     }
+@@ -1394,7 +1413,7 @@ namespace {
+ 
+   remixapi_ErrorCode REMIXAPI_CALL remixapi_SetupCamera(
+     const remixapi_CameraInfo* info) {
+-    dxvk::D3D9DeviceEx* remixDevice = tryAsDxvk();
++    dxvk::RemixApiDevice* remixDevice = tryAsDxvk();
+     if (!remixDevice) {
+       return REMIXAPI_ERROR_CODE_REMIX_DEVICE_WAS_NOT_REGISTERED;
+     }
+@@ -1419,7 +1438,7 @@ namespace {
+ 
+   remixapi_ErrorCode REMIXAPI_CALL remixapi_SetCameraMediumMaterial(
+     const remixapi_CameraMediumInfo* info) {
+-    dxvk::D3D9DeviceEx* remixDevice = tryAsDxvk();
++    dxvk::RemixApiDevice* remixDevice = tryAsDxvk();
+     if (!remixDevice) {
+       return REMIXAPI_ERROR_CODE_REMIX_DEVICE_WAS_NOT_REGISTERED;
+     }
+@@ -1467,7 +1486,7 @@ namespace {
+     if (!info || info->sType != REMIXAPI_STRUCT_TYPE_WATER_SIM_INFO) {
+       return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+     }
+-    dxvk::D3D9DeviceEx* remixDevice = tryAsDxvk();
++    dxvk::RemixApiDevice* remixDevice = tryAsDxvk();
+     if (!remixDevice) {
+       return REMIXAPI_ERROR_CODE_REMIX_DEVICE_WAS_NOT_REGISTERED;
+     }
+@@ -1492,7 +1511,7 @@ namespace {
+         !std::isfinite(info->radius) || !std::isfinite(info->strength)) {
+       return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+     }
+-    dxvk::D3D9DeviceEx* remixDevice = tryAsDxvk();
++    dxvk::RemixApiDevice* remixDevice = tryAsDxvk();
+     if (!remixDevice) {
+       return REMIXAPI_ERROR_CODE_REMIX_DEVICE_WAS_NOT_REGISTERED;
+     }
+@@ -1509,7 +1528,7 @@ namespace {
+ 
+   remixapi_ErrorCode REMIXAPI_CALL remixapi_DrawInstance(
+     const remixapi_InstanceInfo* info) {
+-    dxvk::D3D9DeviceEx* remixDevice = tryAsDxvk();
++    dxvk::RemixApiDevice* remixDevice = tryAsDxvk();
+     if (!remixDevice) {
+       return REMIXAPI_ERROR_CODE_REMIX_DEVICE_WAS_NOT_REGISTERED;
+     }
+@@ -1563,7 +1582,7 @@ namespace {
+   remixapi_ErrorCode REMIXAPI_CALL remixapi_UpdateMaterial(
+     remixapi_MaterialHandle handle,
+     const remixapi_MaterialInfo* info) {
+-    dxvk::D3D9DeviceEx* remixDevice = tryAsDxvk();
++    dxvk::RemixApiDevice* remixDevice = tryAsDxvk();
+     if (!remixDevice) {
+       return REMIXAPI_ERROR_CODE_REMIX_DEVICE_WAS_NOT_REGISTERED;
+     }
+@@ -1598,7 +1617,7 @@ namespace {
+   remixapi_ErrorCode REMIXAPI_CALL remixapi_SceneInstanceAdd(
+     const remixapi_InstanceInfo* info,
+     remixapi_SceneInstanceHandle* out_handle) {
+-    dxvk::D3D9DeviceEx* remixDevice = tryAsDxvk();
++    dxvk::RemixApiDevice* remixDevice = tryAsDxvk();
+     if (!remixDevice) {
+       return REMIXAPI_ERROR_CODE_REMIX_DEVICE_WAS_NOT_REGISTERED;
+     }
+@@ -1628,7 +1647,7 @@ namespace {
+   remixapi_ErrorCode REMIXAPI_CALL remixapi_SceneInstanceUpdate(
+     remixapi_SceneInstanceHandle handle,
+     const remixapi_InstanceInfo* info) {
+-    dxvk::D3D9DeviceEx* remixDevice = tryAsDxvk();
++    dxvk::RemixApiDevice* remixDevice = tryAsDxvk();
+     if (!remixDevice) {
+       return REMIXAPI_ERROR_CODE_REMIX_DEVICE_WAS_NOT_REGISTERED;
+     }
+@@ -1653,7 +1672,7 @@ namespace {
+ 
+   remixapi_ErrorCode REMIXAPI_CALL remixapi_SceneInstanceRemove(
+     remixapi_SceneInstanceHandle handle) {
+-    dxvk::D3D9DeviceEx* remixDevice = tryAsDxvk();
++    dxvk::RemixApiDevice* remixDevice = tryAsDxvk();
+     if (!remixDevice) {
+       return REMIXAPI_ERROR_CODE_REMIX_DEVICE_WAS_NOT_REGISTERED;
+     }
+@@ -1680,7 +1699,7 @@ namespace {
+   remixapi_ErrorCode REMIXAPI_CALL remixapi_CreateLight(
+     const remixapi_LightInfo* info,
+     remixapi_LightHandle* out_handle) {
+-    dxvk::D3D9DeviceEx* remixDevice = tryAsDxvk();
++    dxvk::RemixApiDevice* remixDevice = tryAsDxvk();
+     if (!remixDevice) {
+       return REMIXAPI_ERROR_CODE_REMIX_DEVICE_WAS_NOT_REGISTERED;
+     }
+@@ -1748,7 +1767,7 @@ namespace {
+ 
+   remixapi_ErrorCode REMIXAPI_CALL remixapi_DestroyLight(
+     remixapi_LightHandle handle) {
+-    dxvk::D3D9DeviceEx* remixDevice = tryAsDxvk();
++    dxvk::RemixApiDevice* remixDevice = tryAsDxvk();
+     if (!remixDevice) {
+       return REMIXAPI_ERROR_CODE_REMIX_DEVICE_WAS_NOT_REGISTERED;
+     }
+@@ -1763,7 +1782,7 @@ namespace {
+ 
+   remixapi_ErrorCode REMIXAPI_CALL remixapi_DrawLightInstance(
+     remixapi_LightHandle lightHandle) {
+-    dxvk::D3D9DeviceEx* remixDevice = tryAsDxvk();
++    dxvk::RemixApiDevice* remixDevice = tryAsDxvk();
+     if (!remixDevice) {
+       return REMIXAPI_ERROR_CODE_REMIX_DEVICE_WAS_NOT_REGISTERED;
+     }
+@@ -1796,7 +1815,7 @@ namespace {
+ 
+     std::lock_guard lock { s_mutex };
+     // The device is read under s_mutex, so a concurrent registration cannot pair a handle with the previous device.
+-    dxvk::D3D9DeviceEx* remixDevice = tryAsDxvk();
++    dxvk::RemixApiDevice* remixDevice = tryAsDxvk();
+     if (!remixDevice) {
+       return REMIXAPI_ERROR_CODE_REMIX_DEVICE_WAS_NOT_REGISTERED;
+     }
+@@ -1824,7 +1843,7 @@ namespace {
+ 
+     const uint64_t id = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(handle));
+     std::lock_guard lock { s_mutex };
+-    dxvk::D3D9DeviceEx* remixDevice = tryAsDxvk();
++    dxvk::RemixApiDevice* remixDevice = tryAsDxvk();
+     if (!remixDevice) {
+       return REMIXAPI_ERROR_CODE_REMIX_DEVICE_WAS_NOT_REGISTERED;
+     }
+@@ -1849,7 +1868,7 @@ namespace {
+ 
+     const uint64_t id = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(handle));
+     std::lock_guard lock { s_mutex };
+-    dxvk::D3D9DeviceEx* remixDevice = tryAsDxvk();
++    dxvk::RemixApiDevice* remixDevice = tryAsDxvk();
+     if (!remixDevice) {
+       return REMIXAPI_ERROR_CODE_REMIX_DEVICE_WAS_NOT_REGISTERED;
+     }
+@@ -1936,7 +1955,7 @@ namespace {
+     {
+       std::lock_guard lock{ s_mutex };
+       // The device is read under s_mutex, so a concurrent shutdown cannot release it before EmitCs.
+-      dxvk::D3D9DeviceEx* remixDevice = tryAsDxvk();
++      dxvk::RemixApiDevice* remixDevice = tryAsDxvk();
+       if (!remixDevice) {
+         return REMIXAPI_ERROR_CODE_REMIX_DEVICE_WAS_NOT_REGISTERED;
+       }
+@@ -1987,7 +2006,7 @@ namespace {
+ 
+     std::lock_guard lock{ s_mutex };
+     // The device is read under s_mutex, so a concurrent shutdown cannot release it before EmitCs.
+-    dxvk::D3D9DeviceEx* remixDevice = tryAsDxvk();
++    dxvk::RemixApiDevice* remixDevice = tryAsDxvk();
+     if (!remixDevice) {
+       return REMIXAPI_ERROR_CODE_REMIX_DEVICE_WAS_NOT_REGISTERED;
+     }
+@@ -2013,7 +2032,7 @@ namespace {
+     const uint64_t id = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(handle));
+     std::lock_guard lock{ s_mutex };
+     // The device is read under s_mutex, so a concurrent shutdown cannot release it before EmitCs.
+-    dxvk::D3D9DeviceEx* remixDevice = tryAsDxvk();
++    dxvk::RemixApiDevice* remixDevice = tryAsDxvk();
+     if (!remixDevice) {
+       return REMIXAPI_ERROR_CODE_REMIX_DEVICE_WAS_NOT_REGISTERED;
+     }
+@@ -2041,7 +2060,7 @@ namespace {
+       return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+     }
+ 
+-    dxvk::D3D9DeviceEx* remixDevice = tryAsDxvk();
++    dxvk::RemixApiDevice* remixDevice = tryAsDxvk();
+     if (!remixDevice) {
+       return REMIXAPI_ERROR_CODE_REMIX_DEVICE_WAS_NOT_REGISTERED;
+     }
+@@ -2071,7 +2090,7 @@ namespace {
+       return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+     }
+ 
+-    dxvk::D3D9DeviceEx* remixDevice = tryAsDxvk();
++    dxvk::RemixApiDevice* remixDevice = tryAsDxvk();
+     if (!remixDevice) {
+       return REMIXAPI_ERROR_CODE_REMIX_DEVICE_WAS_NOT_REGISTERED;
+     }
+@@ -2096,6 +2115,7 @@ namespace {
+ 
+   bool g_combineGuiInFinalColor = true;
+ 
++#ifdef _WIN32
+   remixapi_ErrorCode REMIXAPI_CALL remixapi_dxvk_CreateD3D9(
+     const remixapi_StartupInfo& info,
+     IDirect3D9Ex** out_pD3D9) {
+@@ -2183,7 +2203,7 @@ namespace {
+     uint64_t* out_vkImage,
+     uint64_t* out_vkSemaphoreRenderingDone,
+     uint64_t* out_vkSemaphoreResumeSemaphore) {
+-    dxvk::D3D9DeviceEx* remixDevice = tryAsDxvk();
++    dxvk::RemixApiDevice* remixDevice = tryAsDxvk();
+     if (!remixDevice) {
+       return REMIXAPI_ERROR_CODE_REMIX_DEVICE_WAS_NOT_REGISTERED;
+     }
+@@ -2202,7 +2222,7 @@ namespace {
+   remixapi_ErrorCode REMIXAPI_CALL remixapi_dxvk_GetVkImage(
+     IDirect3DSurface9* source,
+     uint64_t* out_vkImage) {
+-    dxvk::D3D9DeviceEx* remixDevice = tryAsDxvk();
++    dxvk::RemixApiDevice* remixDevice = tryAsDxvk();
+     if (!remixDevice) {
+       return REMIXAPI_ERROR_CODE_REMIX_DEVICE_WAS_NOT_REGISTERED;
+     }
+@@ -2223,7 +2243,7 @@ namespace {
+     IDirect3DSurface9* destination,
+     remixapi_dxvk_CopyRenderingOutputType type,
+     bool copyOnPresent) {
+-    dxvk::D3D9DeviceEx* remixDevice = tryAsDxvk();
++    dxvk::RemixApiDevice* remixDevice = tryAsDxvk();
+     if (!remixDevice) {
+       return REMIXAPI_ERROR_CODE_REMIX_DEVICE_WAS_NOT_REGISTERED;
+     }
+@@ -2359,7 +2379,7 @@ namespace {
+       return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+     }
+ 
+-    dxvk::D3D9DeviceEx* remixDevice = tryAsDxvk();
++    dxvk::RemixApiDevice* remixDevice = tryAsDxvk();
+     if (!remixDevice) {
+       return REMIXAPI_ERROR_CODE_REMIX_DEVICE_WAS_NOT_REGISTERED;
+     }
+@@ -2468,7 +2488,7 @@ namespace {
+   remixapi_ErrorCode REMIXAPI_CALL remixapi_Shutdown(void) {
+     // The device is destroyed outside the lock, because its destruction can run object picking callbacks,
+     // which may call back into this API.
+-    dxvk::D3D9DeviceEx* remixDevice;
++    dxvk::RemixApiDevice* remixDevice;
+     {
+       std::lock_guard lock { s_mutex };
+       remixDevice = s_dxvkDevice;
+@@ -2507,7 +2527,7 @@ namespace {
+   }
+ 
+   remixapi_ErrorCode REMIXAPI_CALL remixapi_Present(const remixapi_PresentInfo* info) {
+-    dxvk::D3D9DeviceEx* remixDevice = tryAsDxvk();
++    dxvk::RemixApiDevice* remixDevice = tryAsDxvk();
+     if (!remixDevice) {
+       return REMIXAPI_ERROR_CODE_REMIX_DEVICE_WAS_NOT_REGISTERED;
+     }
+@@ -2551,6 +2571,30 @@ namespace {
+     return REMIXAPI_ERROR_CODE_SUCCESS;
+   }
+ 
++#else
++  // Linux: brak D3D9 i swapchainu. Host natywny rejestruje DxvkDevice + RtxContext
++  // przez remixapi_dxvk_RegisterNativeDevice, a klatki (endFrame/injectRTX)
++  // steruje sam renderer offscreen.
++  remixapi_ErrorCode REMIXAPI_CALL remixapi_Startup(const remixapi_StartupInfo*) {
++    dxvk::Logger::err("remixapi: Startup wymaga D3D9 (Windows); na Linuksie uzyj remixapi_dxvk_RegisterNativeDevice");
++    return REMIXAPI_ERROR_CODE_GENERAL_FAILURE;
++  }
++
++  remixapi_ErrorCode REMIXAPI_CALL remixapi_Shutdown(void) {
++    remixapi_dxvk_RegisterNativeDevice(nullptr, nullptr);
++    return REMIXAPI_ERROR_CODE_SUCCESS;
++  }
++
++  remixapi_ErrorCode REMIXAPI_CALL remixapi_Present(const remixapi_PresentInfo*) {
++    // Na Linuksie klatke konczy host (RtxContext::endFrame + submit),
++    // wiec Present nie robi nic poza walidacja rejestracji.
++    if (!tryAsDxvk()) {
++      return REMIXAPI_ERROR_CODE_REMIX_DEVICE_WAS_NOT_REGISTERED;
++    }
++    return REMIXAPI_ERROR_CODE_SUCCESS;
++  }
++#endif
++
+   bool isVersionCompatible(uint64_t userVersion) {
+     constexpr uint64_t compiledVersion = REMIXAPI_VERSION_MAKE(REMIXAPI_VERSION_MAJOR, REMIXAPI_VERSION_MINOR, REMIXAPI_VERSION_PATCH);
+ 
+@@ -2560,11 +2604,13 @@ namespace {
+ 
+ extern "C"
+ {
++#ifdef _WIN32
+   // HdRemix queues its bound AOV copies before Present so the completion signal includes them.
+   REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixinternal_QueueAovCopy(
+     IDirect3DSurface9* destination, remixapi_dxvk_CopyRenderingOutputType type) {
+     return copyRenderingOutput(destination, type, true);
+   }
++#endif
+ 
+   REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixinternal_SetAovRequests(uint32_t raw, uint32_t coverage) {
+     static_assert(kRawAovWorldPosition == (1u << REMIXAPI_DXVK_COPY_RENDERING_OUTPUT_TYPE_WORLD_POSITION_RAW));
+@@ -2616,12 +2662,14 @@ extern "C"
+       interf.DestroyLight = remixapi_DestroyLight;
+       interf.DrawLightInstance = remixapi_DrawLightInstance;
+       interf.SetConfigVariable = remixapi_SetConfigVariable;
++#ifdef _WIN32
+       interf.dxvk_CreateD3D9 = remixapi_dxvk_CreateD3D9_legacy;
+       interf.dxvk_RegisterD3D9Device = remixapi_dxvk_RegisterD3D9Device;
+       interf.dxvk_GetExternalSwapchain = remixapi_dxvk_GetExternalSwapchain;
+       interf.dxvk_GetVkImage = remixapi_dxvk_GetVkImage;
+       interf.dxvk_CopyRenderingOutput = remixapi_dxvk_CopyRenderingOutput;
+       interf.dxvk_SetDefaultOutput = remixapi_dxvk_SetDefaultOutput;
++#endif
+       interf.pick_RequestObjectPicking = remixapi_pick_RequestObjectPicking;
+       interf.pick_HighlightObjects = remixapi_pick_HighlightObjects;
+       interf.SceneInstanceAdd = remixapi_SceneInstanceAdd;
+@@ -2644,3 +2692,26 @@ extern "C"
+   }
+ 
+ }
++
++#ifndef _WIN32
++extern "C" bool remixapi_dxvk_RegisterNativeDevice(void* dxvkDevice, void* rtxContext) {
++  // nullptr/nullptr wyrejestrowuje urzadzenie.
++  if (dxvkDevice == nullptr || rtxContext == nullptr) {
++    std::lock_guard<dxvk::mutex> lock(s_mutex);
++    s_dxvkDevice = nullptr;
++    s_nativeDevice.reset();
++    return true;
++  }
++
++  auto* device = static_cast<dxvk::DxvkDevice*>(dxvkDevice);
++  auto* context = dynamic_cast<dxvk::RtxContext*>(static_cast<dxvk::DxvkContext*>(rtxContext));
++  if (device == nullptr || context == nullptr) {
++    return false;
++  }
++
++  std::lock_guard<dxvk::mutex> lock(s_mutex);
++  s_nativeDevice = std::make_unique<dxvk::RemixApiDevice>(dxvk::Rc<dxvk::DxvkDevice>(device), dxvk::Rc<dxvk::RtxContext>(context));
++  s_dxvkDevice = s_nativeDevice.get();
++  return true;
++}
++#endif
+diff --git a/src/dxvk/rtx_render/rtx_remix_api_device.h b/src/dxvk/rtx_render/rtx_remix_api_device.h
+new file mode 100644
+index 0000000..462e636
+--- /dev/null
++++ b/src/dxvk/rtx_render/rtx_remix_api_device.h
+@@ -0,0 +1,46 @@
++/*
++* Fasada urzadzenia dla API Remix poza D3D9.
++*
++* Wersja Windows API Remix dziala na IDirect3DDevice9Ex (D3D9DeviceEx), ktory
++* m.in. kolejkuje lambdy na watku strumienia komend (EmitCs) i udostepnia
++* DxvkDevice. Na Linuksie nie ma D3D9, wiec API dostaje te sama, minimalna
++* fasade: DxvkDevice + RtxContext.
++*
++* EmitCs wykonuje lambde natychmiast. Host (renderer offscreen) rozpoczyna
++* nagrywanie listy komend przed wywolaniem API, wiec semantyka jest zgodna:
++* wszystkie operacje trafiaja do biezacego nagrania.
++*/
++#pragma once
++
++#include "dxvk_device.h"
++#include "rtx_context.h"
++
++namespace dxvk {
++
++  class RemixApiDevice {
++  public:
++    RemixApiDevice(const Rc<DxvkDevice>& device, const Rc<RtxContext>& context)
++      : m_device(device), m_context(context) { }
++
++    Rc<DxvkDevice> GetDXVKDevice() const { return m_device; }
++    Rc<RtxContext> GetRtxContext() const { return m_context; }
++
++    template<bool AllowFlush = true, typename Cmd>
++    void EmitCs(Cmd&& command) {
++      (void) AllowFlush;
++      if (m_context != nullptr) {
++        command(m_context.ptr());
++      }
++    }
++
++    void SynchronizeCsThread() { }
++
++    // Brak powierzchni prezentacji: API nie tworzy swapchainu na Linuksie.
++    vk::Presenter* GetExternalPresenter() const { return nullptr; }
++
++  private:
++    Rc<DxvkDevice> m_device;
++    Rc<RtxContext> m_context;
++  };
++
++}

@@ -1,0 +1,1465 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RTX Remix Linux port <port@localhost>
+Date: Mon, 14 Dec 2026 09:39:19 +0100
+Subject: [PATCH 04/30] Linux port: linkable runtime, VkDevice and Linux
+ subsystem backends
+
+- Add DXSO/SPIR-V/UI/font embedding to the native build; 215 modules compile.
+- Add Linux backends: sentry, GpuProfile (Vulkan), Reflex (disabled), visible-set
+  exporter (unavailable), message channel (bridge unavailable).
+- Guard Windows-only cursor/overlay code; fix NVAPI SAL handling and secure CRT
+  shims for GCC.
+- tools/native: runtime .so build with -Wl,--no-undefined, dlopen test, device
+  probe, D3D9 ABI generators.
+---
+ include/platform/dxvk_nvapi.h                 | 799 ++++++++++++++++++
+ src/d3d9/d3d9_rtx.cpp                         |   2 +-
+ src/dxso/dxso_compiler.cpp                    |   4 +-
+ src/dxvk/imgui/dxvk_imgui.cpp                 |   9 +-
+ src/dxvk/imgui/dxvk_imgui_extensions.cpp      |   2 +-
+ src/dxvk/imgui/dxvk_imgui_splash.cpp          |   2 +-
+ src/dxvk/imgui/implot_items.cpp               |   1 +
+ src/dxvk/rtx_render/rtx_gpu_profile.cpp       |   2 +-
+ src/dxvk/rtx_render/rtx_gpu_profile_linux.cpp |  75 ++
+ src/dxvk/rtx_render/rtx_overlay_window.h      |   2 +
+ src/dxvk/rtx_render/rtx_reflex_linux.cpp      |  41 +
+ src/dxvk/rtx_render/rtx_system_info_linux.cpp |  61 ++
+ .../rtx_visible_set_exporter_linux.cpp        |  24 +
+ src/util/com/com_linux.h                      |  16 +
+ src/util/log/log.cpp                          |   5 -
+ src/util/platform/util_monitor_linux.cpp      |  40 +
+ src/util/platform/win32_compat.h              |  48 ++
+ src/util/util_messagechannel_linux.cpp        |  29 +
+ src/util/util_sentry_linux.cpp                |  42 +
+ 19 files changed, 1192 insertions(+), 12 deletions(-)
+ create mode 100644 include/platform/dxvk_nvapi.h
+ create mode 100644 src/dxvk/rtx_render/rtx_gpu_profile_linux.cpp
+ create mode 100644 src/dxvk/rtx_render/rtx_reflex_linux.cpp
+ create mode 100644 src/dxvk/rtx_render/rtx_system_info_linux.cpp
+ create mode 100644 src/dxvk/rtx_render/rtx_visible_set_exporter_linux.cpp
+ create mode 100644 src/util/platform/util_monitor_linux.cpp
+ create mode 100644 src/util/util_messagechannel_linux.cpp
+ create mode 100644 src/util/util_sentry_linux.cpp
+
+diff --git a/include/platform/dxvk_nvapi.h b/include/platform/dxvk_nvapi.h
+new file mode 100644
+index 0000000..ac39848
+--- /dev/null
++++ b/include/platform/dxvk_nvapi.h
+@@ -0,0 +1,799 @@
++/*
++* Wrapper na <nvapi.h> dla GCC.
++* Adnotacje SAL sa definiowane wylacznie na czas parsowania NVAPI i usuwane,
++* aby nie kolidowaly z nazwami wewnetrznymi libstdc++.
++*/
++#pragma once
++#ifndef _WIN32
++
++#include "../../src/util/com/com_linux.h"
++#include "d3dcommon.h"
++
++/* SAL dla NVAPI (generowane; definiowane tylko na czas parsowania NVAPI). */
++#define __bcount(...)
++#define __bcount_opt(...)
++#define __deref_bcount(...)
++#define __deref_bcount_opt(...)
++#define __deref_ecount(...)
++#define __deref_ecount_opt(...)
++#define __deref_inout_bcount(...)
++#define __deref_inout_bcount_full(...)
++#define __deref_inout_bcount_full_opt(...)
++#define __deref_inout_bcount_nz(...)
++#define __deref_inout_bcount_nz_opt(...)
++#define __deref_inout_bcount_opt(...)
++#define __deref_inout_bcount_part(...)
++#define __deref_inout_bcount_part_opt(...)
++#define __deref_inout_bcount_z(...)
++#define __deref_inout_bcount_z_opt(...)
++#define __deref_inout_ecount(...)
++#define __deref_inout_ecount_full(...)
++#define __deref_inout_ecount_full_opt(...)
++#define __deref_inout_ecount_nz(...)
++#define __deref_inout_ecount_nz_opt(...)
++#define __deref_inout_ecount_opt(...)
++#define __deref_inout_ecount_part(...)
++#define __deref_inout_ecount_part_opt(...)
++#define __deref_inout_ecount_z(...)
++#define __deref_inout_ecount_z_opt(...)
++#define __deref_opt_bcount(...)
++#define __deref_opt_bcount_opt(...)
++#define __deref_opt_ecount(...)
++#define __deref_opt_ecount_opt(...)
++#define __deref_opt_inout_bcount(...)
++#define __deref_opt_inout_bcount_full(...)
++#define __deref_opt_inout_bcount_full_opt(...)
++#define __deref_opt_inout_bcount_nz(...)
++#define __deref_opt_inout_bcount_nz_opt(...)
++#define __deref_opt_inout_bcount_opt(...)
++#define __deref_opt_inout_bcount_part(...)
++#define __deref_opt_inout_bcount_part_opt(...)
++#define __deref_opt_inout_bcount_z(...)
++#define __deref_opt_inout_bcount_z_opt(...)
++#define __deref_opt_inout_ecount(...)
++#define __deref_opt_inout_ecount_full(...)
++#define __deref_opt_inout_ecount_full_opt(...)
++#define __deref_opt_inout_ecount_nz(...)
++#define __deref_opt_inout_ecount_nz_opt(...)
++#define __deref_opt_inout_ecount_opt(...)
++#define __deref_opt_inout_ecount_part(...)
++#define __deref_opt_inout_ecount_part_opt(...)
++#define __deref_opt_inout_ecount_z(...)
++#define __deref_opt_inout_ecount_z_opt(...)
++#define __deref_opt_out_bcount(...)
++#define __deref_opt_out_bcount_full(...)
++#define __deref_opt_out_bcount_full_opt(...)
++#define __deref_opt_out_bcount_nz_opt(...)
++#define __deref_opt_out_bcount_opt(...)
++#define __deref_opt_out_bcount_part(...)
++#define __deref_opt_out_bcount_part_opt(...)
++#define __deref_opt_out_bcount_z_opt(...)
++#define __deref_opt_out_ecount(...)
++#define __deref_opt_out_ecount_full(...)
++#define __deref_opt_out_ecount_full_opt(...)
++#define __deref_opt_out_ecount_nz_opt(...)
++#define __deref_opt_out_ecount_opt(...)
++#define __deref_opt_out_ecount_part(...)
++#define __deref_opt_out_ecount_part_opt(...)
++#define __deref_opt_out_ecount_z_opt(...)
++#define __deref_out_bcount(...)
++#define __deref_out_bcount_full(...)
++#define __deref_out_bcount_full_opt(...)
++#define __deref_out_bcount_nz(...)
++#define __deref_out_bcount_nz_opt(...)
++#define __deref_out_bcount_opt(...)
++#define __deref_out_bcount_part(...)
++#define __deref_out_bcount_part_opt(...)
++#define __deref_out_bcount_z(...)
++#define __deref_out_bcount_z_opt(...)
++#define __deref_out_ecount(...)
++#define __deref_out_ecount_full(...)
++#define __deref_out_ecount_full_opt(...)
++#define __deref_out_ecount_nz(...)
++#define __deref_out_ecount_nz_opt(...)
++#define __deref_out_ecount_opt(...)
++#define __deref_out_ecount_part(...)
++#define __deref_out_ecount_part_opt(...)
++#define __deref_out_ecount_z(...)
++#define __deref_out_ecount_z_opt(...)
++#define __ecount(...)
++#define __ecount_opt(...)
++#define __in_bcount(...)
++#define __in_bcount_nz(...)
++#define __in_bcount_nz_opt(...)
++#define __in_bcount_opt(...)
++#define __in_bcount_z(...)
++#define __in_bcount_z_opt(...)
++#define __in_ecount(...)
++#define __in_ecount_nz(...)
++#define __in_ecount_nz_opt(...)
++#define __in_ecount_opt(...)
++#define __in_ecount_z(...)
++#define __in_ecount_z_opt(...)
++#define __inout_bcount(...)
++#define __inout_bcount_full(...)
++#define __inout_bcount_full_opt(...)
++#define __inout_bcount_nz(...)
++#define __inout_bcount_nz_opt(...)
++#define __inout_bcount_opt(...)
++#define __inout_bcount_part(...)
++#define __inout_bcount_part_opt(...)
++#define __inout_bcount_z(...)
++#define __inout_bcount_z_opt(...)
++#define __inout_ecount(...)
++#define __inout_ecount_full(...)
++#define __inout_ecount_full_opt(...)
++#define __inout_ecount_nz(...)
++#define __inout_ecount_nz_opt(...)
++#define __inout_ecount_opt(...)
++#define __inout_ecount_part(...)
++#define __inout_ecount_part_opt(...)
++#define __inout_ecount_z(...)
++#define __inout_ecount_z_opt(...)
++#define __nvapi_deprecated_datatype(...)
++#define __nvapi_deprecated_function(...)
++#define __out_bcount(...)
++#define __out_bcount_full(...)
++#define __out_bcount_full_opt(...)
++#define __out_bcount_full_z(...)
++#define __out_bcount_full_z_opt(...)
++#define __out_bcount_nz(...)
++#define __out_bcount_nz_opt(...)
++#define __out_bcount_opt(...)
++#define __out_bcount_part(...)
++#define __out_bcount_part_opt(...)
++#define __out_bcount_part_z(...)
++#define __out_bcount_part_z_opt(...)
++#define __out_bcount_z(...)
++#define __out_bcount_z_opt(...)
++#define __out_ecount(...)
++#define __out_ecount_full(...)
++#define __out_ecount_full_opt(...)
++#define __out_ecount_full_z(...)
++#define __out_ecount_full_z_opt(...)
++#define __out_ecount_nz(...)
++#define __out_ecount_nz_opt(...)
++#define __out_ecount_opt(...)
++#define __out_ecount_part(...)
++#define __out_ecount_part_opt(...)
++#define __out_ecount_part_z(...)
++#define __out_ecount_part_z_opt(...)
++#define __out_ecount_z(...)
++#define __out_ecount_z_opt(...)
++#define __success(...)
++#define __d3d10_1_h__
++#define __d3d10_h__
++#define __d3d11_1_h__
++#define __d3d11_2_h__
++#define __d3d11_h__
++#define __d3d12_h__
++#define __deref_inout
++#define __deref_inout_nz
++#define __deref_inout_nz_opt
++#define __deref_inout_opt
++#define __deref_inout_z
++#define __deref_inout_z_opt
++#define __deref_opt_inout
++#define __deref_opt_inout_nz
++#define __deref_opt_inout_nz_opt
++#define __deref_opt_inout_opt
++#define __deref_opt_inout_z
++#define __deref_opt_inout_z_opt
++#define __deref_opt_out
++#define __deref_opt_out_nz_opt
++#define __deref_opt_out_opt
++#define __deref_opt_out_z
++#define __deref_opt_out_z_opt
++#define __deref_out
++#define __deref_out_nz
++#define __deref_out_nz_opt
++#define __deref_out_opt
++#define __deref_out_z
++#define __deref_out_z_opt
++#define __ghs__
++#define __in
++#define __in_nz
++#define __in_nz_opt
++#define __in_opt
++#define __in_z
++#define __in_z_opt
++#define __inout
++#define __inout_nz
++#define __inout_nz_opt
++#define __inout_opt
++#define __inout_z
++#define __inout_z_opt
++#define __int64
++#define __nvapi_success
++#define __nvapi_undef__bcount
++#define __nvapi_undef__bcount_opt
++#define __nvapi_undef__deref_bcount
++#define __nvapi_undef__deref_bcount_opt
++#define __nvapi_undef__deref_ecount
++#define __nvapi_undef__deref_ecount_opt
++#define __nvapi_undef__deref_inout
++#define __nvapi_undef__deref_inout_bcount
++#define __nvapi_undef__deref_inout_bcount_full
++#define __nvapi_undef__deref_inout_bcount_full_opt
++#define __nvapi_undef__deref_inout_bcount_nz
++#define __nvapi_undef__deref_inout_bcount_nz_opt
++#define __nvapi_undef__deref_inout_bcount_opt
++#define __nvapi_undef__deref_inout_bcount_part
++#define __nvapi_undef__deref_inout_bcount_part_opt
++#define __nvapi_undef__deref_inout_bcount_z
++#define __nvapi_undef__deref_inout_bcount_z_opt
++#define __nvapi_undef__deref_inout_ecount
++#define __nvapi_undef__deref_inout_ecount_full
++#define __nvapi_undef__deref_inout_ecount_full_opt
++#define __nvapi_undef__deref_inout_ecount_nz
++#define __nvapi_undef__deref_inout_ecount_nz_opt
++#define __nvapi_undef__deref_inout_ecount_opt
++#define __nvapi_undef__deref_inout_ecount_part
++#define __nvapi_undef__deref_inout_ecount_part_opt
++#define __nvapi_undef__deref_inout_ecount_z
++#define __nvapi_undef__deref_inout_ecount_z_opt
++#define __nvapi_undef__deref_inout_nz
++#define __nvapi_undef__deref_inout_nz_opt
++#define __nvapi_undef__deref_inout_opt
++#define __nvapi_undef__deref_inout_z
++#define __nvapi_undef__deref_inout_z_opt
++#define __nvapi_undef__deref_opt_bcount
++#define __nvapi_undef__deref_opt_bcount_opt
++#define __nvapi_undef__deref_opt_ecount
++#define __nvapi_undef__deref_opt_ecount_opt
++#define __nvapi_undef__deref_opt_inout
++#define __nvapi_undef__deref_opt_inout_bcount
++#define __nvapi_undef__deref_opt_inout_bcount_full
++#define __nvapi_undef__deref_opt_inout_bcount_full_opt
++#define __nvapi_undef__deref_opt_inout_bcount_nz
++#define __nvapi_undef__deref_opt_inout_bcount_nz_opt
++#define __nvapi_undef__deref_opt_inout_bcount_opt
++#define __nvapi_undef__deref_opt_inout_bcount_part
++#define __nvapi_undef__deref_opt_inout_bcount_part_opt
++#define __nvapi_undef__deref_opt_inout_bcount_z
++#define __nvapi_undef__deref_opt_inout_bcount_z_opt
++#define __nvapi_undef__deref_opt_inout_ecount
++#define __nvapi_undef__deref_opt_inout_ecount_full
++#define __nvapi_undef__deref_opt_inout_ecount_full_opt
++#define __nvapi_undef__deref_opt_inout_ecount_nz
++#define __nvapi_undef__deref_opt_inout_ecount_nz_opt
++#define __nvapi_undef__deref_opt_inout_ecount_opt
++#define __nvapi_undef__deref_opt_inout_ecount_part
++#define __nvapi_undef__deref_opt_inout_ecount_part_opt
++#define __nvapi_undef__deref_opt_inout_ecount_z
++#define __nvapi_undef__deref_opt_inout_ecount_z_opt
++#define __nvapi_undef__deref_opt_inout_nz
++#define __nvapi_undef__deref_opt_inout_nz_opt
++#define __nvapi_undef__deref_opt_inout_opt
++#define __nvapi_undef__deref_opt_inout_z
++#define __nvapi_undef__deref_opt_inout_z_opt
++#define __nvapi_undef__deref_opt_out
++#define __nvapi_undef__deref_opt_out_bcount
++#define __nvapi_undef__deref_opt_out_bcount_full
++#define __nvapi_undef__deref_opt_out_bcount_full_opt
++#define __nvapi_undef__deref_opt_out_bcount_nz_opt
++#define __nvapi_undef__deref_opt_out_bcount_opt
++#define __nvapi_undef__deref_opt_out_bcount_part
++#define __nvapi_undef__deref_opt_out_bcount_part_opt
++#define __nvapi_undef__deref_opt_out_bcount_z_opt
++#define __nvapi_undef__deref_opt_out_ecount
++#define __nvapi_undef__deref_opt_out_ecount_full
++#define __nvapi_undef__deref_opt_out_ecount_full_opt
++#define __nvapi_undef__deref_opt_out_ecount_nz_opt
++#define __nvapi_undef__deref_opt_out_ecount_opt
++#define __nvapi_undef__deref_opt_out_ecount_part
++#define __nvapi_undef__deref_opt_out_ecount_part_opt
++#define __nvapi_undef__deref_opt_out_ecount_z_opt
++#define __nvapi_undef__deref_opt_out_nz_opt
++#define __nvapi_undef__deref_opt_out_opt
++#define __nvapi_undef__deref_opt_out_z
++#define __nvapi_undef__deref_opt_out_z_opt
++#define __nvapi_undef__deref_out
++#define __nvapi_undef__deref_out_bcount
++#define __nvapi_undef__deref_out_bcount_full
++#define __nvapi_undef__deref_out_bcount_full_opt
++#define __nvapi_undef__deref_out_bcount_nz
++#define __nvapi_undef__deref_out_bcount_nz_opt
++#define __nvapi_undef__deref_out_bcount_opt
++#define __nvapi_undef__deref_out_bcount_part
++#define __nvapi_undef__deref_out_bcount_part_opt
++#define __nvapi_undef__deref_out_bcount_z
++#define __nvapi_undef__deref_out_bcount_z_opt
++#define __nvapi_undef__deref_out_ecount
++#define __nvapi_undef__deref_out_ecount_full
++#define __nvapi_undef__deref_out_ecount_full_opt
++#define __nvapi_undef__deref_out_ecount_nz
++#define __nvapi_undef__deref_out_ecount_nz_opt
++#define __nvapi_undef__deref_out_ecount_opt
++#define __nvapi_undef__deref_out_ecount_part
++#define __nvapi_undef__deref_out_ecount_part_opt
++#define __nvapi_undef__deref_out_ecount_z
++#define __nvapi_undef__deref_out_ecount_z_opt
++#define __nvapi_undef__deref_out_nz
++#define __nvapi_undef__deref_out_nz_opt
++#define __nvapi_undef__deref_out_opt
++#define __nvapi_undef__deref_out_z
++#define __nvapi_undef__deref_out_z_opt
++#define __nvapi_undef__ecount
++#define __nvapi_undef__ecount_opt
++#define __nvapi_undef__in
++#define __nvapi_undef__in_bcount
++#define __nvapi_undef__in_bcount_nz
++#define __nvapi_undef__in_bcount_nz_opt
++#define __nvapi_undef__in_bcount_opt
++#define __nvapi_undef__in_bcount_z
++#define __nvapi_undef__in_bcount_z_opt
++#define __nvapi_undef__in_ecount
++#define __nvapi_undef__in_ecount_nz
++#define __nvapi_undef__in_ecount_nz_opt
++#define __nvapi_undef__in_ecount_opt
++#define __nvapi_undef__in_ecount_z
++#define __nvapi_undef__in_ecount_z_opt
++#define __nvapi_undef__in_nz
++#define __nvapi_undef__in_nz_opt
++#define __nvapi_undef__in_opt
++#define __nvapi_undef__in_z
++#define __nvapi_undef__in_z_opt
++#define __nvapi_undef__inout
++#define __nvapi_undef__inout_bcount
++#define __nvapi_undef__inout_bcount_full
++#define __nvapi_undef__inout_bcount_full_opt
++#define __nvapi_undef__inout_bcount_nz
++#define __nvapi_undef__inout_bcount_nz_opt
++#define __nvapi_undef__inout_bcount_opt
++#define __nvapi_undef__inout_bcount_part
++#define __nvapi_undef__inout_bcount_part_opt
++#define __nvapi_undef__inout_bcount_z
++#define __nvapi_undef__inout_bcount_z_opt
++#define __nvapi_undef__inout_ecount
++#define __nvapi_undef__inout_ecount_full
++#define __nvapi_undef__inout_ecount_full_opt
++#define __nvapi_undef__inout_ecount_nz
++#define __nvapi_undef__inout_ecount_nz_opt
++#define __nvapi_undef__inout_ecount_opt
++#define __nvapi_undef__inout_ecount_part
++#define __nvapi_undef__inout_ecount_part_opt
++#define __nvapi_undef__inout_ecount_z
++#define __nvapi_undef__inout_ecount_z_opt
++#define __nvapi_undef__inout_nz
++#define __nvapi_undef__inout_nz_opt
++#define __nvapi_undef__inout_opt
++#define __nvapi_undef__inout_z
++#define __nvapi_undef__inout_z_opt
++#define __nvapi_undef__out
++#define __nvapi_undef__out_bcount
++#define __nvapi_undef__out_bcount_full
++#define __nvapi_undef__out_bcount_full_opt
++#define __nvapi_undef__out_bcount_full_z
++#define __nvapi_undef__out_bcount_full_z_opt
++#define __nvapi_undef__out_bcount_nz
++#define __nvapi_undef__out_bcount_nz_opt
++#define __nvapi_undef__out_bcount_opt
++#define __nvapi_undef__out_bcount_part
++#define __nvapi_undef__out_bcount_part_opt
++#define __nvapi_undef__out_bcount_part_z
++#define __nvapi_undef__out_bcount_part_z_opt
++#define __nvapi_undef__out_bcount_z
++#define __nvapi_undef__out_bcount_z_opt
++#define __nvapi_undef__out_ecount
++#define __nvapi_undef__out_ecount_full
++#define __nvapi_undef__out_ecount_full_opt
++#define __nvapi_undef__out_ecount_full_z
++#define __nvapi_undef__out_ecount_full_z_opt
++#define __nvapi_undef__out_ecount_nz
++#define __nvapi_undef__out_ecount_nz_opt
++#define __nvapi_undef__out_ecount_opt
++#define __nvapi_undef__out_ecount_part
++#define __nvapi_undef__out_ecount_part_opt
++#define __nvapi_undef__out_ecount_part_z
++#define __nvapi_undef__out_ecount_part_z_opt
++#define __nvapi_undef__out_ecount_z
++#define __nvapi_undef__out_ecount_z_opt
++#define __nvapi_undef__out_nz
++#define __nvapi_undef__out_nz_opt
++#define __nvapi_undef__out_opt
++#define __nvapi_undef__out_z
++#define __nvapi_undef__out_z_opt
++#define __out
++#define __out_nz
++#define __out_nz_opt
++#define __out_opt
++#define __out_z
++#define __out_z_opt
++#define __unix
++
++#include <nvapi.h>
++
++#undef __bcount
++#undef __bcount_opt
++#undef __d3d10_1_h__
++#undef __d3d10_h__
++#undef __d3d11_1_h__
++#undef __d3d11_2_h__
++#undef __d3d11_h__
++#undef __d3d12_h__
++#undef __deref_bcount
++#undef __deref_bcount_opt
++#undef __deref_ecount
++#undef __deref_ecount_opt
++#undef __deref_inout
++#undef __deref_inout_bcount
++#undef __deref_inout_bcount_full
++#undef __deref_inout_bcount_full_opt
++#undef __deref_inout_bcount_nz
++#undef __deref_inout_bcount_nz_opt
++#undef __deref_inout_bcount_opt
++#undef __deref_inout_bcount_part
++#undef __deref_inout_bcount_part_opt
++#undef __deref_inout_bcount_z
++#undef __deref_inout_bcount_z_opt
++#undef __deref_inout_ecount
++#undef __deref_inout_ecount_full
++#undef __deref_inout_ecount_full_opt
++#undef __deref_inout_ecount_nz
++#undef __deref_inout_ecount_nz_opt
++#undef __deref_inout_ecount_opt
++#undef __deref_inout_ecount_part
++#undef __deref_inout_ecount_part_opt
++#undef __deref_inout_ecount_z
++#undef __deref_inout_ecount_z_opt
++#undef __deref_inout_nz
++#undef __deref_inout_nz_opt
++#undef __deref_inout_opt
++#undef __deref_inout_z
++#undef __deref_inout_z_opt
++#undef __deref_opt_bcount
++#undef __deref_opt_bcount_opt
++#undef __deref_opt_ecount
++#undef __deref_opt_ecount_opt
++#undef __deref_opt_inout
++#undef __deref_opt_inout_bcount
++#undef __deref_opt_inout_bcount_full
++#undef __deref_opt_inout_bcount_full_opt
++#undef __deref_opt_inout_bcount_nz
++#undef __deref_opt_inout_bcount_nz_opt
++#undef __deref_opt_inout_bcount_opt
++#undef __deref_opt_inout_bcount_part
++#undef __deref_opt_inout_bcount_part_opt
++#undef __deref_opt_inout_bcount_z
++#undef __deref_opt_inout_bcount_z_opt
++#undef __deref_opt_inout_ecount
++#undef __deref_opt_inout_ecount_full
++#undef __deref_opt_inout_ecount_full_opt
++#undef __deref_opt_inout_ecount_nz
++#undef __deref_opt_inout_ecount_nz_opt
++#undef __deref_opt_inout_ecount_opt
++#undef __deref_opt_inout_ecount_part
++#undef __deref_opt_inout_ecount_part_opt
++#undef __deref_opt_inout_ecount_z
++#undef __deref_opt_inout_ecount_z_opt
++#undef __deref_opt_inout_nz
++#undef __deref_opt_inout_nz_opt
++#undef __deref_opt_inout_opt
++#undef __deref_opt_inout_z
++#undef __deref_opt_inout_z_opt
++#undef __deref_opt_out
++#undef __deref_opt_out_bcount
++#undef __deref_opt_out_bcount_full
++#undef __deref_opt_out_bcount_full_opt
++#undef __deref_opt_out_bcount_nz_opt
++#undef __deref_opt_out_bcount_opt
++#undef __deref_opt_out_bcount_part
++#undef __deref_opt_out_bcount_part_opt
++#undef __deref_opt_out_bcount_z_opt
++#undef __deref_opt_out_ecount
++#undef __deref_opt_out_ecount_full
++#undef __deref_opt_out_ecount_full_opt
++#undef __deref_opt_out_ecount_nz_opt
++#undef __deref_opt_out_ecount_opt
++#undef __deref_opt_out_ecount_part
++#undef __deref_opt_out_ecount_part_opt
++#undef __deref_opt_out_ecount_z_opt
++#undef __deref_opt_out_nz_opt
++#undef __deref_opt_out_opt
++#undef __deref_opt_out_z
++#undef __deref_opt_out_z_opt
++#undef __deref_out
++#undef __deref_out_bcount
++#undef __deref_out_bcount_full
++#undef __deref_out_bcount_full_opt
++#undef __deref_out_bcount_nz
++#undef __deref_out_bcount_nz_opt
++#undef __deref_out_bcount_opt
++#undef __deref_out_bcount_part
++#undef __deref_out_bcount_part_opt
++#undef __deref_out_bcount_z
++#undef __deref_out_bcount_z_opt
++#undef __deref_out_ecount
++#undef __deref_out_ecount_full
++#undef __deref_out_ecount_full_opt
++#undef __deref_out_ecount_nz
++#undef __deref_out_ecount_nz_opt
++#undef __deref_out_ecount_opt
++#undef __deref_out_ecount_part
++#undef __deref_out_ecount_part_opt
++#undef __deref_out_ecount_z
++#undef __deref_out_ecount_z_opt
++#undef __deref_out_nz
++#undef __deref_out_nz_opt
++#undef __deref_out_opt
++#undef __deref_out_z
++#undef __deref_out_z_opt
++#undef __ecount
++#undef __ecount_opt
++#undef __ghs__
++#undef __in
++#undef __in_bcount
++#undef __in_bcount_nz
++#undef __in_bcount_nz_opt
++#undef __in_bcount_opt
++#undef __in_bcount_z
++#undef __in_bcount_z_opt
++#undef __in_ecount
++#undef __in_ecount_nz
++#undef __in_ecount_nz_opt
++#undef __in_ecount_opt
++#undef __in_ecount_z
++#undef __in_ecount_z_opt
++#undef __in_nz
++#undef __in_nz_opt
++#undef __in_opt
++#undef __in_z
++#undef __in_z_opt
++#undef __inout
++#undef __inout_bcount
++#undef __inout_bcount_full
++#undef __inout_bcount_full_opt
++#undef __inout_bcount_nz
++#undef __inout_bcount_nz_opt
++#undef __inout_bcount_opt
++#undef __inout_bcount_part
++#undef __inout_bcount_part_opt
++#undef __inout_bcount_z
++#undef __inout_bcount_z_opt
++#undef __inout_ecount
++#undef __inout_ecount_full
++#undef __inout_ecount_full_opt
++#undef __inout_ecount_nz
++#undef __inout_ecount_nz_opt
++#undef __inout_ecount_opt
++#undef __inout_ecount_part
++#undef __inout_ecount_part_opt
++#undef __inout_ecount_z
++#undef __inout_ecount_z_opt
++#undef __inout_nz
++#undef __inout_nz_opt
++#undef __inout_opt
++#undef __inout_z
++#undef __inout_z_opt
++#undef __int64
++#undef __nvapi_deprecated_datatype
++#undef __nvapi_deprecated_function
++#undef __nvapi_success
++#undef __nvapi_undef__bcount
++#undef __nvapi_undef__bcount_opt
++#undef __nvapi_undef__deref_bcount
++#undef __nvapi_undef__deref_bcount_opt
++#undef __nvapi_undef__deref_ecount
++#undef __nvapi_undef__deref_ecount_opt
++#undef __nvapi_undef__deref_inout
++#undef __nvapi_undef__deref_inout_bcount
++#undef __nvapi_undef__deref_inout_bcount_full
++#undef __nvapi_undef__deref_inout_bcount_full_opt
++#undef __nvapi_undef__deref_inout_bcount_nz
++#undef __nvapi_undef__deref_inout_bcount_nz_opt
++#undef __nvapi_undef__deref_inout_bcount_opt
++#undef __nvapi_undef__deref_inout_bcount_part
++#undef __nvapi_undef__deref_inout_bcount_part_opt
++#undef __nvapi_undef__deref_inout_bcount_z
++#undef __nvapi_undef__deref_inout_bcount_z_opt
++#undef __nvapi_undef__deref_inout_ecount
++#undef __nvapi_undef__deref_inout_ecount_full
++#undef __nvapi_undef__deref_inout_ecount_full_opt
++#undef __nvapi_undef__deref_inout_ecount_nz
++#undef __nvapi_undef__deref_inout_ecount_nz_opt
++#undef __nvapi_undef__deref_inout_ecount_opt
++#undef __nvapi_undef__deref_inout_ecount_part
++#undef __nvapi_undef__deref_inout_ecount_part_opt
++#undef __nvapi_undef__deref_inout_ecount_z
++#undef __nvapi_undef__deref_inout_ecount_z_opt
++#undef __nvapi_undef__deref_inout_nz
++#undef __nvapi_undef__deref_inout_nz_opt
++#undef __nvapi_undef__deref_inout_opt
++#undef __nvapi_undef__deref_inout_z
++#undef __nvapi_undef__deref_inout_z_opt
++#undef __nvapi_undef__deref_opt_bcount
++#undef __nvapi_undef__deref_opt_bcount_opt
++#undef __nvapi_undef__deref_opt_ecount
++#undef __nvapi_undef__deref_opt_ecount_opt
++#undef __nvapi_undef__deref_opt_inout
++#undef __nvapi_undef__deref_opt_inout_bcount
++#undef __nvapi_undef__deref_opt_inout_bcount_full
++#undef __nvapi_undef__deref_opt_inout_bcount_full_opt
++#undef __nvapi_undef__deref_opt_inout_bcount_nz
++#undef __nvapi_undef__deref_opt_inout_bcount_nz_opt
++#undef __nvapi_undef__deref_opt_inout_bcount_opt
++#undef __nvapi_undef__deref_opt_inout_bcount_part
++#undef __nvapi_undef__deref_opt_inout_bcount_part_opt
++#undef __nvapi_undef__deref_opt_inout_bcount_z
++#undef __nvapi_undef__deref_opt_inout_bcount_z_opt
++#undef __nvapi_undef__deref_opt_inout_ecount
++#undef __nvapi_undef__deref_opt_inout_ecount_full
++#undef __nvapi_undef__deref_opt_inout_ecount_full_opt
++#undef __nvapi_undef__deref_opt_inout_ecount_nz
++#undef __nvapi_undef__deref_opt_inout_ecount_nz_opt
++#undef __nvapi_undef__deref_opt_inout_ecount_opt
++#undef __nvapi_undef__deref_opt_inout_ecount_part
++#undef __nvapi_undef__deref_opt_inout_ecount_part_opt
++#undef __nvapi_undef__deref_opt_inout_ecount_z
++#undef __nvapi_undef__deref_opt_inout_ecount_z_opt
++#undef __nvapi_undef__deref_opt_inout_nz
++#undef __nvapi_undef__deref_opt_inout_nz_opt
++#undef __nvapi_undef__deref_opt_inout_opt
++#undef __nvapi_undef__deref_opt_inout_z
++#undef __nvapi_undef__deref_opt_inout_z_opt
++#undef __nvapi_undef__deref_opt_out
++#undef __nvapi_undef__deref_opt_out_bcount
++#undef __nvapi_undef__deref_opt_out_bcount_full
++#undef __nvapi_undef__deref_opt_out_bcount_full_opt
++#undef __nvapi_undef__deref_opt_out_bcount_nz_opt
++#undef __nvapi_undef__deref_opt_out_bcount_opt
++#undef __nvapi_undef__deref_opt_out_bcount_part
++#undef __nvapi_undef__deref_opt_out_bcount_part_opt
++#undef __nvapi_undef__deref_opt_out_bcount_z_opt
++#undef __nvapi_undef__deref_opt_out_ecount
++#undef __nvapi_undef__deref_opt_out_ecount_full
++#undef __nvapi_undef__deref_opt_out_ecount_full_opt
++#undef __nvapi_undef__deref_opt_out_ecount_nz_opt
++#undef __nvapi_undef__deref_opt_out_ecount_opt
++#undef __nvapi_undef__deref_opt_out_ecount_part
++#undef __nvapi_undef__deref_opt_out_ecount_part_opt
++#undef __nvapi_undef__deref_opt_out_ecount_z_opt
++#undef __nvapi_undef__deref_opt_out_nz_opt
++#undef __nvapi_undef__deref_opt_out_opt
++#undef __nvapi_undef__deref_opt_out_z
++#undef __nvapi_undef__deref_opt_out_z_opt
++#undef __nvapi_undef__deref_out
++#undef __nvapi_undef__deref_out_bcount
++#undef __nvapi_undef__deref_out_bcount_full
++#undef __nvapi_undef__deref_out_bcount_full_opt
++#undef __nvapi_undef__deref_out_bcount_nz
++#undef __nvapi_undef__deref_out_bcount_nz_opt
++#undef __nvapi_undef__deref_out_bcount_opt
++#undef __nvapi_undef__deref_out_bcount_part
++#undef __nvapi_undef__deref_out_bcount_part_opt
++#undef __nvapi_undef__deref_out_bcount_z
++#undef __nvapi_undef__deref_out_bcount_z_opt
++#undef __nvapi_undef__deref_out_ecount
++#undef __nvapi_undef__deref_out_ecount_full
++#undef __nvapi_undef__deref_out_ecount_full_opt
++#undef __nvapi_undef__deref_out_ecount_nz
++#undef __nvapi_undef__deref_out_ecount_nz_opt
++#undef __nvapi_undef__deref_out_ecount_opt
++#undef __nvapi_undef__deref_out_ecount_part
++#undef __nvapi_undef__deref_out_ecount_part_opt
++#undef __nvapi_undef__deref_out_ecount_z
++#undef __nvapi_undef__deref_out_ecount_z_opt
++#undef __nvapi_undef__deref_out_nz
++#undef __nvapi_undef__deref_out_nz_opt
++#undef __nvapi_undef__deref_out_opt
++#undef __nvapi_undef__deref_out_z
++#undef __nvapi_undef__deref_out_z_opt
++#undef __nvapi_undef__ecount
++#undef __nvapi_undef__ecount_opt
++#undef __nvapi_undef__in
++#undef __nvapi_undef__in_bcount
++#undef __nvapi_undef__in_bcount_nz
++#undef __nvapi_undef__in_bcount_nz_opt
++#undef __nvapi_undef__in_bcount_opt
++#undef __nvapi_undef__in_bcount_z
++#undef __nvapi_undef__in_bcount_z_opt
++#undef __nvapi_undef__in_ecount
++#undef __nvapi_undef__in_ecount_nz
++#undef __nvapi_undef__in_ecount_nz_opt
++#undef __nvapi_undef__in_ecount_opt
++#undef __nvapi_undef__in_ecount_z
++#undef __nvapi_undef__in_ecount_z_opt
++#undef __nvapi_undef__in_nz
++#undef __nvapi_undef__in_nz_opt
++#undef __nvapi_undef__in_opt
++#undef __nvapi_undef__in_z
++#undef __nvapi_undef__in_z_opt
++#undef __nvapi_undef__inout
++#undef __nvapi_undef__inout_bcount
++#undef __nvapi_undef__inout_bcount_full
++#undef __nvapi_undef__inout_bcount_full_opt
++#undef __nvapi_undef__inout_bcount_nz
++#undef __nvapi_undef__inout_bcount_nz_opt
++#undef __nvapi_undef__inout_bcount_opt
++#undef __nvapi_undef__inout_bcount_part
++#undef __nvapi_undef__inout_bcount_part_opt
++#undef __nvapi_undef__inout_bcount_z
++#undef __nvapi_undef__inout_bcount_z_opt
++#undef __nvapi_undef__inout_ecount
++#undef __nvapi_undef__inout_ecount_full
++#undef __nvapi_undef__inout_ecount_full_opt
++#undef __nvapi_undef__inout_ecount_nz
++#undef __nvapi_undef__inout_ecount_nz_opt
++#undef __nvapi_undef__inout_ecount_opt
++#undef __nvapi_undef__inout_ecount_part
++#undef __nvapi_undef__inout_ecount_part_opt
++#undef __nvapi_undef__inout_ecount_z
++#undef __nvapi_undef__inout_ecount_z_opt
++#undef __nvapi_undef__inout_nz
++#undef __nvapi_undef__inout_nz_opt
++#undef __nvapi_undef__inout_opt
++#undef __nvapi_undef__inout_z
++#undef __nvapi_undef__inout_z_opt
++#undef __nvapi_undef__out
++#undef __nvapi_undef__out_bcount
++#undef __nvapi_undef__out_bcount_full
++#undef __nvapi_undef__out_bcount_full_opt
++#undef __nvapi_undef__out_bcount_full_z
++#undef __nvapi_undef__out_bcount_full_z_opt
++#undef __nvapi_undef__out_bcount_nz
++#undef __nvapi_undef__out_bcount_nz_opt
++#undef __nvapi_undef__out_bcount_opt
++#undef __nvapi_undef__out_bcount_part
++#undef __nvapi_undef__out_bcount_part_opt
++#undef __nvapi_undef__out_bcount_part_z
++#undef __nvapi_undef__out_bcount_part_z_opt
++#undef __nvapi_undef__out_bcount_z
++#undef __nvapi_undef__out_bcount_z_opt
++#undef __nvapi_undef__out_ecount
++#undef __nvapi_undef__out_ecount_full
++#undef __nvapi_undef__out_ecount_full_opt
++#undef __nvapi_undef__out_ecount_full_z
++#undef __nvapi_undef__out_ecount_full_z_opt
++#undef __nvapi_undef__out_ecount_nz
++#undef __nvapi_undef__out_ecount_nz_opt
++#undef __nvapi_undef__out_ecount_opt
++#undef __nvapi_undef__out_ecount_part
++#undef __nvapi_undef__out_ecount_part_opt
++#undef __nvapi_undef__out_ecount_part_z
++#undef __nvapi_undef__out_ecount_part_z_opt
++#undef __nvapi_undef__out_ecount_z
++#undef __nvapi_undef__out_ecount_z_opt
++#undef __nvapi_undef__out_nz
++#undef __nvapi_undef__out_nz_opt
++#undef __nvapi_undef__out_opt
++#undef __nvapi_undef__out_z
++#undef __nvapi_undef__out_z_opt
++#undef __out
++#undef __out_bcount
++#undef __out_bcount_full
++#undef __out_bcount_full_opt
++#undef __out_bcount_full_z
++#undef __out_bcount_full_z_opt
++#undef __out_bcount_nz
++#undef __out_bcount_nz_opt
++#undef __out_bcount_opt
++#undef __out_bcount_part
++#undef __out_bcount_part_opt
++#undef __out_bcount_part_z
++#undef __out_bcount_part_z_opt
++#undef __out_bcount_z
++#undef __out_bcount_z_opt
++#undef __out_ecount
++#undef __out_ecount_full
++#undef __out_ecount_full_opt
++#undef __out_ecount_full_z
++#undef __out_ecount_full_z_opt
++#undef __out_ecount_nz
++#undef __out_ecount_nz_opt
++#undef __out_ecount_opt
++#undef __out_ecount_part
++#undef __out_ecount_part_opt
++#undef __out_ecount_part_z
++#undef __out_ecount_part_z_opt
++#undef __out_ecount_z
++#undef __out_ecount_z_opt
++#undef __out_nz
++#undef __out_nz_opt
++#undef __out_opt
++#undef __out_z
++#undef __out_z_opt
++#undef __success
++#undef __unix
++
++#endif // !_WIN32
+diff --git a/src/d3d9/d3d9_rtx.cpp b/src/d3d9/d3d9_rtx.cpp
+index c9a30a1..a9fe000 100644
+--- a/src/d3d9/d3d9_rtx.cpp
++++ b/src/d3d9/d3d9_rtx.cpp
+@@ -171,7 +171,7 @@ namespace dxvk {
+   void D3D9Rtx::prepareVertexCapture(const int vertexIndexOffset) {
+     ScopedCpuProfileZone();
+ 
+-    static_assert(sizeof CapturedVertex == 48, "The injected shader code is expecting this exact structure size to work correctly, see emitVertexCaptureWrite in dxso_compiler.cpp");
++    static_assert(sizeof(CapturedVertex) == 48, "The injected shader code is expecting this exact structure size to work correctly, see emitVertexCaptureWrite in dxso_compiler.cpp");
+ 
+     auto BoundShaderHas = [&](const D3D9CommonShader* shader, DxsoUsage usage, bool inOut)-> bool {
+       if (shader == nullptr)
+diff --git a/src/dxso/dxso_compiler.cpp b/src/dxso/dxso_compiler.cpp
+index f381826..2c10777 100644
+--- a/src/dxso/dxso_compiler.cpp
++++ b/src/dxso/dxso_compiler.cpp
+@@ -572,7 +572,7 @@ namespace dxvk {
+ 
+       // Runtime array of CapturedVertex with 48B stride
+       const uint32_t capArrayType = m_module.defRuntimeArrayTypeUnique(capturedVertexType);
+-      m_module.decorateArrayStride(capArrayType, sizeof CapturedVertex);
++      m_module.decorateArrayStride(capArrayType, sizeof(CapturedVertex));
+ 
+       // SSBO block: layout(std430) CapturedVertex data[];
+       const uint32_t capBlockType = m_module.defStructTypeUnique(1, &capArrayType);
+@@ -602,7 +602,7 @@ namespace dxvk {
+       uav.sampledTypeId = floatType;
+       // NOTE: we won't use imageTypeId for member stores anymore, but keep it valid
+       uav.imageTypeId = m_module.defPointerType(capturedVertexType, spv::StorageClassUniform);
+-      uav.structStride = sizeof CapturedVertex;
++      uav.structStride = sizeof(CapturedVertex);
+       uav.structAlign = 16;
+       m_vs.vertexOutBuf = uav;
+ 
+diff --git a/src/dxvk/imgui/dxvk_imgui.cpp b/src/dxvk/imgui/dxvk_imgui.cpp
+index bb433cc..e373988 100644
+--- a/src/dxvk/imgui/dxvk_imgui.cpp
++++ b/src/dxvk/imgui/dxvk_imgui.cpp
+@@ -30,7 +30,6 @@
+ #include <iomanip>
+ #include <optional>
+ #include <vector>
+-#include <nvapi.h>
+ #include <NVIDIASansMd.ttf.h>
+ #include <NVIDIASansBd.ttf.h>
+ #include <RobotoMonoRg.ttf.h>
+@@ -870,10 +869,14 @@ namespace dxvk {
+       if (RtxOptions::showUICursor()) {
+         ImGui::GetIO().MouseDrawCursor = true;
+         // Force display counter into invisible state
++#ifdef _WIN32
+         while (ShowCursor(FALSE) >= 0) { }
++#endif
+       } else {
+         // Force display counter into visible state
++#ifdef _WIN32
+         while (ShowCursor(TRUE) < 0) {  }
++#endif
+       }
+     }
+ 
+@@ -4118,10 +4121,14 @@ namespace dxvk {
+     //  inflation.
+     freeUnusedMemory();
+ 
++#ifdef _WIN32
+     ::ShowCursor(m_prevCursorVisible);
++#endif
++#ifdef _WIN32
+     if (RtxOptions::restoreCursorPosition()) {
+       ::SetPhysicalCursorPos(m_cachedGameCursorX, m_cachedGameCursorY);
+     }
++#endif
+   }
+ 
+   void ImGUI::onOpenMenus() {
+diff --git a/src/dxvk/imgui/dxvk_imgui_extensions.cpp b/src/dxvk/imgui/dxvk_imgui_extensions.cpp
+index 8ce494d..659d1dc 100644
+--- a/src/dxvk/imgui/dxvk_imgui_extensions.cpp
++++ b/src/dxvk/imgui/dxvk_imgui_extensions.cpp
+@@ -2,7 +2,7 @@
+ 
+ namespace ImGui {
+ 
+-  void ImGui::SetTooltipToLastWidgetOnHover(const char* fmt, ...) {
++  void SetTooltipToLastWidgetOnHover(const char* fmt, ...) {
+     if (ImGui::IsItemHovered()) {
+       va_list args;
+       va_start(args, fmt);
+diff --git a/src/dxvk/imgui/dxvk_imgui_splash.cpp b/src/dxvk/imgui/dxvk_imgui_splash.cpp
+index 8491918..f523298 100644
+--- a/src/dxvk/imgui/dxvk_imgui_splash.cpp
++++ b/src/dxvk/imgui/dxvk_imgui_splash.cpp
+@@ -63,7 +63,7 @@ namespace dxvk {
+       // Show the user the time remaining
+       // Note: Clamped to ensure the count does not go negative for a frame (as ImGui does not respond
+       // to a close request from within an open popup on the same frame).
+-      const auto clampedSecondsRemaining = std::max(SplashSettings::splashMessageDisplayTimeSeconds() - elapsedSeconds, 0ll);
++      const auto clampedSecondsRemaining = std::max<int64_t>(static_cast<int64_t>(SplashSettings::splashMessageDisplayTimeSeconds()) - static_cast<int64_t>(elapsedSeconds), 0);
+ 
+       ImGui::SetNextWindowPos(ImVec2(0, 0), ImGuiCond_Always, ImVec2(0.0f, 0.0f));
+ 
+diff --git a/src/dxvk/imgui/implot_items.cpp b/src/dxvk/imgui/implot_items.cpp
+index f38186c..831ad8d 100644
+--- a/src/dxvk/imgui/implot_items.cpp
++++ b/src/dxvk/imgui/implot_items.cpp
+@@ -23,6 +23,7 @@
+ // ImPlot v0.14
+ 
+ #define IMGUI_DEFINE_MATH_OPERATORS
++#include <cstdint>
+ #include "implot.h"
+ #include "implot_internal.h"
+ 
+diff --git a/src/dxvk/rtx_render/rtx_gpu_profile.cpp b/src/dxvk/rtx_render/rtx_gpu_profile.cpp
+index 9477790..e107ef5 100644
+--- a/src/dxvk/rtx_render/rtx_gpu_profile.cpp
++++ b/src/dxvk/rtx_render/rtx_gpu_profile.cpp
+@@ -25,7 +25,7 @@
+ #include <cstring>
+ #include <string>
+ 
+-#include <nvapi.h>
++#include "platform/dxvk_nvapi.h"
+ 
+ #include "rtx_gpu_profile.h"
+ #include "rtx_dlss.h"
+diff --git a/src/dxvk/rtx_render/rtx_gpu_profile_linux.cpp b/src/dxvk/rtx_render/rtx_gpu_profile_linux.cpp
+new file mode 100644
+index 0000000..8893ee2
+--- /dev/null
++++ b/src/dxvk/rtx_render/rtx_gpu_profile_linux.cpp
+@@ -0,0 +1,75 @@
++/*
++* Natywna implementacja profilu GPU dla Linuksa (bez NVAPI).
++* Wykorzystuje dane Vulkan (typ urzadzenia, pamiec) do wyboru presetu.
++*/
++#include "rtx_gpu_profile.h"
++
++#include "../util/log/log.h"
++#include "../util/util_string.h"
++
++namespace dxvk {
++
++namespace {
++GpuHardwareInfo g_hardwareInfo;
++}
++
++bool isRtxSpark(const GpuHardwareInfo& info) {
++  // RTX Spark to zintegrowany GPU NVIDIA rozpoznawany przez NVAPI, ktorego
++  // nie ma na Linuksie.
++  return false;
++}
++
++const char* describeRtxSparkMismatch(const GpuHardwareInfo&) {
++  return "NVAPI GPU information is unavailable on Linux";
++}
++
++AutoPresetDecision selectAutoPreset(const GpuHardwareInfo& info, std::optional<GraphicsPreset> gpuOverride) {
++  AutoPresetDecision decision;
++  decision.applyNonNvidiaDefaults = true;
++  decision.lowMemoryGpu = info.deviceLocalHeapTotal > 0 && info.deviceLocalHeapTotal < kLowMemoryGpuThreshold;
++
++  if (gpuOverride.has_value()) {
++    decision.preset = *gpuOverride;
++    decision.log.push_back("Preset from override");
++    return decision;
++  }
++
++  decision.preset = decision.lowMemoryGpu ? GraphicsPreset::Low : GraphicsPreset::High;
++  decision.log.push_back(decision.lowMemoryGpu
++    ? "Low memory GPU: low preset"
++    : "Sufficient device-local memory: high preset");
++  return decision;
++}
++
++std::optional<DLSSProfile> selectAutoDlssMode(std::optional<DLSSProfile>, bool) {
++  return std::nullopt;
++}
++
++void GpuProfile::detect(const DxvkDeviceInfo& deviceInfo,
++                        const VkPhysicalDeviceMemoryProperties& memoryProperties,
++                        const DxvkAdapterMemoryInfo& memoryInfo) {
++  g_hardwareInfo = GpuHardwareInfo{};
++  g_hardwareInfo.vendorId = deviceInfo.core.properties.vendorID;
++  g_hardwareInfo.isIntegrated = deviceInfo.core.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
++
++  for (uint32_t i = 0; i < memoryProperties.memoryHeapCount; ++i) {
++    if ((memoryProperties.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0) {
++      g_hardwareInfo.deviceLocalHeapTotal += memoryProperties.memoryHeaps[i].size;
++    }
++  }
++  (void) memoryInfo;
++
++  Logger::info(str::format("[GpuProfile] vendor 0x", std::hex, g_hardwareInfo.vendorId, std::dec,
++                           ", device-local memory ", g_hardwareInfo.deviceLocalHeapTotal,
++                           " B, integrated: ", g_hardwareInfo.isIntegrated));
++}
++
++const GpuHardwareInfo& GpuProfile::getHardwareInfo() {
++  return g_hardwareInfo;
++}
++
++bool GpuProfile::isRtxSpark() {
++  return dxvk::isRtxSpark(g_hardwareInfo);
++}
++
++}
+diff --git a/src/dxvk/rtx_render/rtx_overlay_window.h b/src/dxvk/rtx_render/rtx_overlay_window.h
+index a982225..724d5b2 100644
+--- a/src/dxvk/rtx_render/rtx_overlay_window.h
++++ b/src/dxvk/rtx_render/rtx_overlay_window.h
+@@ -44,11 +44,13 @@ namespace dxvk {
+     void setDebugDraw(bool enable, BYTE alpha = 96) {
+       m_debugDraw = enable;
+       m_debugAlpha = alpha;
++#ifdef _WIN32
+       if (m_hwnd) {
+         // Make it visible if debugging; invisible if not.
+         SetLayeredWindowAttributes(m_hwnd, 0, m_debugAlpha, ULW_ALPHA);
+         InvalidateRect(m_hwnd, nullptr, TRUE);
+       }
++#endif
+     }
+ 
+   private:
+diff --git a/src/dxvk/rtx_render/rtx_reflex_linux.cpp b/src/dxvk/rtx_render/rtx_reflex_linux.cpp
+new file mode 100644
+index 0000000..4ea1c42
+--- /dev/null
++++ b/src/dxvk/rtx_render/rtx_reflex_linux.cpp
+@@ -0,0 +1,41 @@
++/*
++* Natywna implementacja RtxReflex dla Linuksa.
++*
++* NVIDIA Reflex wymaga biblioteki NvLowLatencyVk (Windows). Na Linuksie
++* funkcja jest niedostepna: znaczniki i sleep sa pomijane, a stan zglasza
++* brak inicjalizacji.
++*/
++#include "rtx_reflex.h"
++
++namespace dxvk {
++
++RtxReflex::RtxReflex(DxvkDevice* device)
++  : CommonDeviceObject(device), m_lowLatencySemaphore(VK_NULL_HANDLE), m_instanceId(0) {
++  m_enabled = false;
++  m_initialized = false;
++}
++
++RtxReflex::~RtxReflex() = default;
++
++void RtxReflex::sleep() const { }
++void RtxReflex::setLatencyPingThread() const { }
++void RtxReflex::latencyPing(std::uint64_t) const { }
++void RtxReflex::beginSimulation(std::uint64_t) const { }
++void RtxReflex::endSimulation(std::uint64_t) const { }
++void RtxReflex::beginRendering(std::uint64_t) const { }
++void RtxReflex::endRendering(std::uint64_t) const { }
++void RtxReflex::beginPresentation(std::uint64_t) const { }
++void RtxReflex::endPresentation(std::uint64_t) const { }
++void RtxReflex::beginOutOfBandRendering(std::uint64_t) const { }
++void RtxReflex::endOutOfBandRendering(std::uint64_t) const { }
++void RtxReflex::beginOutOfBandPresent(std::uint64_t) const { }
++void RtxReflex::endOutOfBandPresent(std::uint64_t) const { }
++void RtxReflex::updateMode() { }
++void RtxReflex::setMarker(std::uint64_t, std::uint32_t) const { }
++void RtxReflex::markOutOfBandPresentQueue(VkQueue) { }
++
++LatencyStats RtxReflex::getLatencyStats() const {
++  return LatencyStats{};
++}
++
++}
+diff --git a/src/dxvk/rtx_render/rtx_system_info_linux.cpp b/src/dxvk/rtx_render/rtx_system_info_linux.cpp
+new file mode 100644
+index 0000000..85dcf1c
+--- /dev/null
++++ b/src/dxvk/rtx_render/rtx_system_info_linux.cpp
+@@ -0,0 +1,61 @@
++/*
++* Natywna implementacja raportu systemowego dla Linuksa.
++* Zastepuje wersje Windows (rejestr, GlobalMemoryStatusEx, RtlGetVersion).
++*/
++#include "rtx_system_info.h"
++
++#include "../util/log/log.h"
++#include "../util/util_string.h"
++
++#include <cstdio>
++#include <cstring>
++#include <string>
++
++#include <sys/utsname.h>
++
++namespace dxvk {
++
++namespace {
++
++std::string readFirstLine(const char* path, const char* prefix) {
++  FILE* file = std::fopen(path, "r");
++  if (file == nullptr) {
++    return {};
++  }
++  char line[512] = {};
++  std::string result;
++  while (std::fgets(line, sizeof(line), file) != nullptr) {
++    if (std::strncmp(line, prefix, std::strlen(prefix)) == 0) {
++      result = line + std::strlen(prefix);
++      while (!result.empty() && (result.back() == '\n' || result.back() == '\r' || result.back() == ' ')) {
++        result.pop_back();
++      }
++      break;
++    }
++  }
++  std::fclose(file);
++  return result;
++}
++
++} // namespace
++
++void RtxSystemInfo::logReport() {
++  const std::string cpuModel = readFirstLine("/proc/cpuinfo", "model name");
++  const std::string memTotal = readFirstLine("/proc/meminfo", "MemTotal:");
++  const std::string memAvailable = readFirstLine("/proc/meminfo", "MemAvailable:");
++
++  utsname uts = {};
++  std::string osLine = "Linux";
++  if (uname(&uts) == 0) {
++    osLine = str::format("Linux ", uts.release, " (", uts.machine, ")");
++  }
++
++  Logger::info(str::format("System Information Report:"));
++  Logger::info(str::format("  CPU: ", cpuModel.empty() ? "unknown" : cpuModel));
++  if (!memTotal.empty()) {
++    Logger::info(str::format("  Memory: ", memAvailable, " available / ", memTotal, " total"));
++  }
++  Logger::info(str::format("  OS: ", osLine));
++}
++
++}
+diff --git a/src/dxvk/rtx_render/rtx_visible_set_exporter_linux.cpp b/src/dxvk/rtx_render/rtx_visible_set_exporter_linux.cpp
+new file mode 100644
+index 0000000..60ee6d9
+--- /dev/null
++++ b/src/dxvk/rtx_render/rtx_visible_set_exporter_linux.cpp
+@@ -0,0 +1,24 @@
++/*
++* Natywna implementacja eksportera widocznego zbioru dla Linuksa.
++*
++* Funkcja jest oparta na komunikatach Windows i wspolpracuje z Toolkitiem
++* przez mostek Win32. W natywnym runtime zgloszenie jest niedostepne.
++*/
++#include "rtx_visible_set_exporter.h"
++#include "../util/log/log.h"
++
++namespace dxvk {
++
++VisibleSetExporter::~VisibleSetExporter() = default;
++
++void VisibleSetExporter::onFrameEnd(CameraManager&, const std::vector<RtInstance*>&,
++                                    const std::vector<RtInstance*>&, AssetReplacer&,
++                                    ObjectPicking&, uint32_t) {
++  static bool logged = false;
++  if (!logged) {
++    logged = true;
++    Logger::warn("[VisibleSetExporter] Eksport widocznego zbioru jest niedostepny na Linuksie (wymaga komunikatow Windows).");
++  }
++}
++
++}
+diff --git a/src/util/com/com_linux.h b/src/util/com/com_linux.h
+index 83b0667..5efd435 100644
+--- a/src/util/com/com_linux.h
++++ b/src/util/com/com_linux.h
+@@ -30,6 +30,22 @@ using LPGUID = GUID*;
+ using LPCLSID = CLSID*;
+ using LPIID = IID*;
+ 
++// Deklaracje niepelne interfejsow DXGI/D3D uzywanych w naglowkach NVAPI.
++struct IDXGIAdapter;
++struct IDXGIAdapter1;
++struct IDXGIFactory;
++struct IDXGIFactory1;
++struct IDXGISwapChain;
++struct ID3D11Device;
++struct ID3D11DeviceContext;
++struct ID3D12Device;
++struct ID3D12CommandQueue;
++struct ID3D12CommandAllocator;
++struct ID3D12GraphicsCommandList;
++struct ID3D12Resource;
++struct ID3D12Fence;
++struct ID3D12PipelineState;
++
+ struct IUnknown {
+   virtual HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppvObject) = 0;
+   virtual ULONG STDMETHODCALLTYPE AddRef() = 0;
+diff --git a/src/util/log/log.cpp b/src/util/log/log.cpp
+index 4ce938e..fe4a64b 100644
+--- a/src/util/log/log.cpp
++++ b/src/util/log/log.cpp
+@@ -28,12 +28,7 @@
+ #include <sys/time.h>
+ #include <time.h>
+ 
+-template <size_t N, typename... Args>
+-static inline int sprintf_s(char (&buffer)[N], const char* format, Args... args) {
+-  return std::snprintf(buffer, N, format, args...);
+-}
+ 
+-static inline void OutputDebugString(const char*) { }
+ #endif
+ 
+ #include "../util_env.h"
+diff --git a/src/util/platform/util_monitor_linux.cpp b/src/util/platform/util_monitor_linux.cpp
+new file mode 100644
+index 0000000..2d8ef8c
+--- /dev/null
++++ b/src/util/platform/util_monitor_linux.cpp
+@@ -0,0 +1,40 @@
++/*
++* Natywna implementacja util_monitor dla Linuksa.
++*
++* Natywny runtime nie ma okien Win32 ani trybow wyswietlania; funkcje zwracaja
++* brak monitora (FALSE / rozmiar 0). Prezentacja obrazu bedzie obslugiwana
++* przez warstwe WSI (Wayland/X11) w osobnym module.
++*/
++#include "../util_monitor.h"
++
++namespace dxvk {
++
++BOOL SetMonitorDisplayMode(HMONITOR, DEVMODEW*) {
++  return FALSE;
++}
++
++BOOL GetMonitorDisplayMode(HMONITOR, DWORD, DEVMODEW*) {
++  return FALSE;
++}
++
++BOOL RestoreMonitorDisplayMode() {
++  return FALSE;
++}
++
++void GetWindowClientSize(HWND, UINT* pWidth, UINT* pHeight) {
++  if (pWidth != nullptr) { *pWidth = 0; }
++  if (pHeight != nullptr) { *pHeight = 0; }
++}
++
++void GetMonitorClientSize(HMONITOR, UINT* pWidth, UINT* pHeight) {
++  if (pWidth != nullptr) { *pWidth = 0; }
++  if (pHeight != nullptr) { *pHeight = 0; }
++}
++
++void GetMonitorRect(HMONITOR, RECT* pRect) {
++  if (pRect != nullptr) {
++    *pRect = RECT{0, 0, 0, 0};
++  }
++}
++
++}
+diff --git a/src/util/platform/win32_compat.h b/src/util/platform/win32_compat.h
+index ac79430..2127737 100644
+--- a/src/util/platform/win32_compat.h
++++ b/src/util/platform/win32_compat.h
+@@ -12,6 +12,7 @@
+ 
+ #include <cstdint>
+ #include <cstdio>
++#include <cstring>
+ #include <strings.h>
+ #include <unistd.h>
+ #include <cwchar>
+@@ -67,6 +68,19 @@ struct PROCESS_INFORMATION {
+ struct STARTUPINFOA {
+   unsigned long cb = 0;
+ };
++struct DEVMODEW {
++  wchar_t dmDeviceName[32];
++  WORD dmSpecVersion;
++  WORD dmDriverVersion;
++  WORD dmSize;
++  WORD dmDriverExtra;
++  DWORD dmFields;
++  DWORD dmBitsPerPel;
++  DWORD dmPelsWidth;
++  DWORD dmPelsHeight;
++  DWORD dmDisplayFlags;
++  DWORD dmDisplayFrequency;
++};
+ struct SECURITY_ATTRIBUTES {
+   unsigned long nLength = 0;
+   void* lpSecurityDescriptor = nullptr;
+@@ -74,6 +88,40 @@ struct SECURITY_ATTRIBUTES {
+ };
+ using WINBOOL = int;
+ using VOID = void;
++// Bezpieczne funkcje MSVC (odpowiedniki dla GCC).
++template <size_t N, typename... Args>
++inline int sprintf_s(char (&buffer)[N], const char* format, Args... args) {
++  return std::snprintf(buffer, N, format, args...);
++}
++template <typename... Args>
++inline int sprintf_s(char* buffer, size_t size, const char* format, Args... args) {
++  return std::snprintf(buffer, size, format, args...);
++}
++template <size_t N>
++inline int strcpy_s(char (&dst)[N], const char* src) {
++  if (dst == nullptr || src == nullptr) return 1;
++  std::snprintf(dst, N, "%s", src);
++  return 0;
++}
++inline int strcpy_s(char* dst, size_t size, const char* src) {
++  if (dst == nullptr || src == nullptr || size == 0) return 1;
++  std::snprintf(dst, size, "%s", src);
++  return 0;
++}
++template <size_t N>
++inline int strncpy_s(char (&dst)[N], const char* src, size_t count) {
++  if (dst == nullptr || src == nullptr) return 1;
++  std::snprintf(dst, N, "%.*s", static_cast<int>(count), src);
++  return 0;
++}
++template <size_t N>
++inline int strcat_s(char (&dst)[N], const char* src) {
++  if (dst == nullptr || src == nullptr) return 1;
++  const size_t len = std::strlen(dst);
++  std::snprintf(dst + len, N - len, "%s", src);
++  return 0;
++}
++
+ inline void Sleep(unsigned long milliseconds) {
+   std::this_thread::sleep_for(std::chrono::milliseconds(milliseconds));
+ }
+diff --git a/src/util/util_messagechannel_linux.cpp b/src/util/util_messagechannel_linux.cpp
+new file mode 100644
+index 0000000..92ea632
+--- /dev/null
++++ b/src/util/util_messagechannel_linux.cpp
+@@ -0,0 +1,29 @@
++/*
++* Natywna implementacja kanalu komunikatow (Windows messages) dla Linuksa.
++*
++* Kanal sluzy do komunikacji z mostkiem Remix na Windows; natywny runtime go
++* nie uzywa. Operacje zglaszaja niedostepnosc zamiast udawac sukces.
++*/
++#include "../util/util_messagechannel.h"
++#include "../util/log/log.h"
++#include "../util/util_string.h"
++
++namespace dxvk {
++
++MessageChannelBase::MessageChannelBase(const char* handshakeMsgName)
++  : m_handshakeMsgName(handshakeMsgName) {
++}
++
++MessageChannelServer::~MessageChannelServer() { }
++
++bool MessageChannelServer::send(const char* msgName, uint32_t wParam, uint32_t lParam) {
++  Logger::warn(str::format("MessageChannel niedostepny na Linuksie (", msgName, ")"));
++  return false;
++}
++
++bool MessageChannelServer::send(uint32_t msg, uint32_t wParam, uint32_t lParam) {
++  Logger::warn(str::format("MessageChannel niedostepny na Linuksie (msg ", msg, ")"));
++  return false;
++}
++
++}
+diff --git a/src/util/util_sentry_linux.cpp b/src/util/util_sentry_linux.cpp
+new file mode 100644
+index 0000000..6ebe65a
+--- /dev/null
++++ b/src/util/util_sentry_linux.cpp
+@@ -0,0 +1,42 @@
++/*
++* Natywna implementacja warstwy Sentry dla Linuksa.
++*
++* Sentry to zewnetrzna usluga raportowania awarii; natywny runtime nie wysyla
++* danych. Funkcje zapisuja informacje lokalnie w logu i nie wykonuja transmisji.
++*/
++#include "../util/util_sentry.h"
++#include "../util/log/log.h"
++#include "../util/util_string.h"
++
++namespace dxvk::sentry {
++
++void initialize(const char* version) {
++  Logger::info(str::format("[sentry] raportowanie awarii wylaczone (Linux), wersja: ", version));
++}
++
++bool showCrashReportDialogIfNeeded() { return false; }
++void shutdown() { }
++void syncConsentFromUserSettings() { }
++void addBreadcrumb(const std::string& category, const std::string& message, int level) {
++  Logger::debug(str::format("[sentry] ", category, ": ", message, " (level ", level, ")"));
++}
++void setTag(const std::string& key, const std::string& value) {
++  Logger::debug(str::format("[sentry] tag ", key, " = ", value));
++}
++void removeTag(const std::string& key) {
++  Logger::debug(str::format("[sentry] tag usuniety: ", key));
++}
++void setContext(const std::string& key, const std::string& value) {
++  Logger::debug(str::format("[sentry] kontekst ", key, ": ", value));
++}
++void setVulkanLayersAndExtensionsContext(const std::vector<std::string>& layerNames,
++                                         const std::vector<std::string>& extensionNames) {
++  Logger::debug(str::format("[sentry] warstwy Vulkan: ", layerNames.size(),
++                            ", rozszerzenia: ", extensionNames.size()));
++}
++void runUploadHelper(const char*, const char*) { }
++void onFirstFrame() { }
++void queueGpuCrashReport(const char*, const AftermathCrashInfo&) { }
++void processPendingGpuCrashReports(bool) { }
++
++}

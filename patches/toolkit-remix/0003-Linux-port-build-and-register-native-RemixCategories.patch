@@ -1,0 +1,137 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RTX Remix Linux port <port@localhost>
+Date: Sat, 12 Dec 2026 19:42:11 +0100
+Subject: [PATCH 03/11] Linux port: build and register native RemixCategories
+ USD schema plugin
+
+- Add tools/native/build_usd_plugins.sh to compile RemixCategories and RemixParticleSystem from dxvk-remix sources.
+- Install the native libraries into the hdremix package and register RemixCategories with USD at startup.
+---
+ .../lightspeed/trex/schemas/plugin.py         | 32 +++++++++++++++----
+ .../trex/schemas/tests/unit/test_plugin.py    | 14 ++++----
+ 2 files changed, 32 insertions(+), 14 deletions(-)
+
+diff --git a/source/extensions/lightspeed.trex.schemas/lightspeed/trex/schemas/plugin.py b/source/extensions/lightspeed.trex.schemas/lightspeed/trex/schemas/plugin.py
+index a147325..81daba0 100644
+--- a/source/extensions/lightspeed.trex.schemas/lightspeed/trex/schemas/plugin.py
++++ b/source/extensions/lightspeed.trex.schemas/lightspeed/trex/schemas/plugin.py
+@@ -38,19 +38,22 @@ def _get_plugins_root() -> str:
+     return os.path.join(os.path.dirname(__file__), "../../../usd/plugins")
+ 
+ 
+-def _get_remix_particle_system_plugin_path(plugins_root: str) -> str:
+-    """Return the available RemixParticleSystem USD plugin-info directory."""
+-    remix_particle_system_path = os.path.join(plugins_root, "RemixParticleSystem")
+-    # Kit 110 packages have shipped the particle plugInfo in both locations across platforms.
++def _get_remix_plugin_path(plugins_root: str, plugin_name: str) -> str:
++    """Return the USD plugin-info directory of a Remix schema plugin.
++
++    Kit packages ship the plugInfo inside ``resources`` and older layouts keep it directly in the plugin folder,
++    so both locations are checked.
++    """
++    plugin_path = os.path.join(plugins_root, plugin_name)
+     candidates = (
+-        os.path.join(remix_particle_system_path, "resources"),
++        os.path.join(plugin_path, "resources"),
+         plugins_root,
+     )
+     for candidate in candidates:
+         if os.path.exists(os.path.join(candidate, "plugInfo.json")):
+             return candidate
+ 
+-    raise FileNotFoundError(f"RemixParticleSystem plugInfo.json not found in {candidates[0]} or {candidates[1]}")
++    raise FileNotFoundError(f"{plugin_name} plugInfo.json not found in {candidates[0]} or {candidates[1]}")
+ 
+ 
+ class LightspeedSchemaPluginRegistry:
+@@ -69,13 +72,28 @@ class LightspeedSchemaPluginRegistry:
+     def _register_plugins(self):
+         plugins_root = _get_plugins_root()
+         remix_particle_system_schema_path = os.path.join(plugins_root, "RemixParticleSystem/generatedSchema.usda")
+-        remix_particle_system_plugin_path = _get_remix_particle_system_plugin_path(plugins_root)
++        remix_particle_system_plugin_path = _get_remix_plugin_path(plugins_root, "RemixParticleSystem")
+ 
+         self.register_schema(PARTICLE_SCHEMA_NAME, remix_particle_system_schema_path, "/ParticleSystemAPI")
+ 
+         # Register the plugInfo.json directory with USD
+         plugins = Plug.Registry().RegisterPlugins(remix_particle_system_plugin_path)
++        self._register_remix_categories(plugins_root)
+         carb.log_info(
+             "[lightspeed.trex.schemas] Registered USD schema plugins from "
+             f"{remix_particle_system_plugin_path}: {', '.join(plugin.name for plugin in plugins) or '<none>'}"
+         )
++
++    @staticmethod
++    def _register_remix_categories(plugins_root: str) -> None:
++        """Register the Remix instance category schema plugin when the package provides it."""
++        try:
++            categories_plugin_path = _get_remix_plugin_path(plugins_root, "RemixCategories")
++        except FileNotFoundError as exc:
++            carb.log_warn(f"[lightspeed.trex.schemas] RemixCategories plugin unavailable: {exc}")
++            return
++        categories = Plug.Registry().RegisterPlugins(categories_plugin_path)
++        carb.log_info(
++            "[lightspeed.trex.schemas] Registered RemixCategories plugin: "
++            f"{', '.join(plugin.name for plugin in categories) or '<already registered>'}"
++        )
+diff --git a/source/extensions/lightspeed.trex.schemas/lightspeed/trex/schemas/tests/unit/test_plugin.py b/source/extensions/lightspeed.trex.schemas/lightspeed/trex/schemas/tests/unit/test_plugin.py
+index 9d76b9f..d57ebbf 100644
+--- a/source/extensions/lightspeed.trex.schemas/lightspeed/trex/schemas/tests/unit/test_plugin.py
++++ b/source/extensions/lightspeed.trex.schemas/lightspeed/trex/schemas/tests/unit/test_plugin.py
+@@ -20,7 +20,7 @@ from pathlib import Path
+ from unittest.mock import patch
+ 
+ from lightspeed.trex.schemas import plugin as schema_plugin
+-from lightspeed.trex.schemas.plugin import _get_plugins_root, _get_remix_particle_system_plugin_path
++from lightspeed.trex.schemas.plugin import _get_plugins_root, _get_remix_plugin_path
+ from omni.kit.test import AsyncTestCase
+ 
+ 
+@@ -41,7 +41,7 @@ class _FakeApp:
+ 
+ 
+ class TestPlugin(AsyncTestCase):
+-    def test_get_remix_particle_system_plugin_path_nested_resources_exists_returns_resources_path(self):
++    def test_get_remix_plugin_path_nested_resources_exists_returns_resources_path(self):
+         with tempfile.TemporaryDirectory() as temp_dir:
+             # Arrange
+             plugins_root = Path(temp_dir)
+@@ -51,12 +51,12 @@ class TestPlugin(AsyncTestCase):
+             (plugins_root / "plugInfo.json").touch()
+ 
+             # Act
+-            plugin_path = _get_remix_particle_system_plugin_path(str(plugins_root))
++            plugin_path = _get_remix_plugin_path(str(plugins_root), "RemixParticleSystem")
+ 
+             # Assert
+             self.assertEqual(str(resources_path), plugin_path)
+ 
+-    def test_get_remix_particle_system_plugin_path_root_plugin_exists_returns_root_path(self):
++    def test_get_remix_plugin_path_root_plugin_exists_returns_root_path(self):
+         with tempfile.TemporaryDirectory() as temp_dir:
+             # Arrange
+             plugins_root = Path(temp_dir)
+@@ -64,12 +64,12 @@ class TestPlugin(AsyncTestCase):
+             (plugins_root / "plugInfo.json").touch()
+ 
+             # Act
+-            plugin_path = _get_remix_particle_system_plugin_path(str(plugins_root))
++            plugin_path = _get_remix_plugin_path(str(plugins_root), "RemixParticleSystem")
+ 
+             # Assert
+             self.assertEqual(str(plugins_root), plugin_path)
+ 
+-    def test_get_remix_particle_system_plugin_path_plugin_info_missing_raises(self):
++    def test_get_remix_plugin_path_plugin_info_missing_raises(self):
+         with tempfile.TemporaryDirectory() as temp_dir:
+             # Arrange
+             plugins_root = Path(temp_dir)
+@@ -77,7 +77,7 @@ class TestPlugin(AsyncTestCase):
+ 
+             # Act
+             with self.assertRaisesRegex(FileNotFoundError, "RemixParticleSystem plugInfo.json not found"):
+-                _get_remix_particle_system_plugin_path(str(plugins_root))
++                _get_remix_plugin_path(str(plugins_root), "RemixParticleSystem")
+ 
+     def test_get_plugins_root_uses_built_extension_directory(self):
+         # Arrange

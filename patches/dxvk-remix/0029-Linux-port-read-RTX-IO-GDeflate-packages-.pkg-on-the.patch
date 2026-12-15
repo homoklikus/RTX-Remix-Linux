@@ -1,0 +1,483 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Wed, 16 Dec 2026 00:14:20 +0100
+Subject: [PATCH 29/30] Linux port: read RTX IO GDeflate packages (.pkg) on the
+ CPU
+
+rtxio.dll is Windows-only, so mods shipped as compressed .pkg packages could
+not be loaded. rtx_io_gdeflate_linux implements the RTX IO 'GDeflate 1.0'
+blob layout (4 MiB chunks of up to 256 64 KiB GDEFLATE tiles; layout derived
+from packages written by RtxIoResourcePackager.exe) on top of NVIDIA's
+libdeflate GDEFLATE page codec. It compresses byte-identically to the
+Windows packager and validates every chunk and tile bound when reading.
+
+AssetDataManager (WITH_GDEFLATE_CPU):
+- decompresses GDeflate blobs with that codec and checks the blob CRC-32,
+  so a damaged package fails to load instead of uploading wrong data;
+- keeps the case of search and package paths on Linux (they were
+  lower-cased, which broke every mixed-case path) and matches absolute
+  paths by prefix with '/' separators.
+---
+ .../rtx_render/rtx_asset_data_manager.cpp     |  69 ++++-
+ src/dxvk/rtx_render/rtx_io_gdeflate_linux.cpp | 238 ++++++++++++++++++
+ src/dxvk/rtx_render/rtx_io_gdeflate_linux.h   |  55 ++++
+ 3 files changed, 356 insertions(+), 6 deletions(-)
+ create mode 100644 src/dxvk/rtx_render/rtx_io_gdeflate_linux.cpp
+ create mode 100644 src/dxvk/rtx_render/rtx_io_gdeflate_linux.h
+
+diff --git a/src/dxvk/rtx_render/rtx_asset_data_manager.cpp b/src/dxvk/rtx_render/rtx_asset_data_manager.cpp
+index 3fd16fd..bac146f 100644
+--- a/src/dxvk/rtx_render/rtx_asset_data_manager.cpp
++++ b/src/dxvk/rtx_render/rtx_asset_data_manager.cpp
+@@ -30,6 +30,15 @@
+ #include <gli/gli.hpp>
+ #ifdef WITH_RTXIO
+ #include <rtxio/rtxioCompression.h>
++#elif defined(WITH_GDEFLATE_CPU)
++// Linux: RTX IO (rtxio.dll) is not available. Package blobs compressed with
++// RTXIO_COMPRESSION_GDEFLATE_1_0 are decoded on the CPU by an independent
++// implementation of the RTX IO GDeflate 1.0 stream (rtx_io_gdeflate_linux.h).
++#include "rtx_io_gdeflate_linux.h"
++namespace {
++  constexpr uint32_t kBlobCompressionNone = 0;      // RTXIO_COMPRESSION_NONE
++  constexpr uint32_t kBlobCompressionGDeflate = 1;  // RTXIO_COMPRESSION_GDEFLATE_1_0
++}
+ #endif
+ #ifdef _WIN32
+ #include <shlwapi.h>
+@@ -348,9 +357,9 @@ namespace dxvk {
+         m_lpBaseAddress = (const uint8_t*)lpBaseAddress;
+       }
+ #else
+-      // POSIX: mapowanie pliku przez mmap. Nie uzywamy std::call_once, bo
+-      // releaseSource() zwalnia mapowanie po uploadzie mipow i kolejne
+-      // wywolanie data() musi je odtworzyc.
++      // POSIX: the file is mapped with mmap. std::call_once is not used because
++      // releaseSource() drops the mapping after the mips are uploaded and a later
++      // data() call has to map it again.
+       std::lock_guard<std::mutex> mapLock(m_mapMutex);
+       if (!m_mapOk) {
+         const int fd = ::open(m_filename.c_str(), O_RDONLY | O_CLOEXEC);
+@@ -557,6 +566,11 @@ namespace dxvk {
+           blobDesc->compression != RTXIO_COMPRESSION_GDEFLATE_1_0) {
+           throw DxvkError("Unsupported asset data compression method discovered.");
+         }
++#elif defined(WITH_GDEFLATE_CPU)
++        if (blobDesc->compression != kBlobCompressionNone &&
++          blobDesc->compression != kBlobCompressionGDeflate) {
++          throw DxvkError("Unsupported asset data compression method discovered.");
++        }
+ #else
+         if (blobDesc->compression != 0) {
+           throw DxvkError("Compressed data blobs cannot be read without RTX IO.");
+@@ -586,8 +600,12 @@ namespace dxvk {
+           throw DxvkError("Unable to read asset data from the package.");
+         }
+ 
++#if defined(WITH_RTXIO) || defined(WITH_GDEFLATE_CPU)
+ #ifdef WITH_RTXIO
+         if (blobDesc->compression == RTXIO_COMPRESSION_GDEFLATE_1_0) {
++#else
++        if (blobDesc->compression == kBlobCompressionGDeflate) {
++#endif
+           size_t uncompressedSize;
+ 
+           if (type() != AssetType::Buffer) {
+@@ -605,9 +623,21 @@ namespace dxvk {
+ 
+           std::vector<uint8_t> uncompressed(uncompressedSize);
+ 
++#ifdef WITH_RTXIO
+           if (!rtxioDecompress(uncompressed.data(), uncompressedSize, data.data(), data.size(), 8)) {
++#else
++          if (!rtxio_gdeflate::decompress(data.data(), data.size(), uncompressed.data(), uncompressedSize, 8)) {
++#endif
+             throw DxvkError("Unable to decompress asset data.");
+           }
++#ifndef WITH_RTXIO
++          // A damaged GDeflate stream can still decode to the right length; the
++          // blob descriptor carries the CRC-32 of the uncompressed data, so a
++          // corrupted package fails to load instead of uploading garbage.
++          if (rtxio_gdeflate::crc32(uncompressed.data(), uncompressedSize) != blobDesc->crc32) {
++            throw DxvkError("Packaged asset data failed its checksum.");
++          }
++#endif
+ 
+           data = std::move(uncompressed);
+         }
+@@ -722,9 +752,9 @@ namespace dxvk {
+   };
+ 
+   AssetDataManager::AssetDataManager() {
+-    // Kolejnosc zniszczenia singletonow: destruktor AssetDataManager
+-    // wywoluje FileWatch::get().removeAllWatchDirs(), wiec FileWatch musi
+-    // zostac utworzony wczesniej (i zniszczony pozniej) na kazdej platformie.
++    // Singleton destruction order: the AssetDataManager destructor calls
++    // FileWatch::get().removeAllWatchDirs(), so FileWatch must be created
++    // first (and destroyed later) on every platform.
+     (void) FileWatch::get();
+   }
+ 
+@@ -735,11 +765,21 @@ namespace dxvk {
+   void AssetDataManager::setSearchPaths(const std::vector<std::filesystem::path>& paths) {
+     // Normalise paths (standardize case and trailing separator)
+     auto normalise = [](const std::filesystem::path& p) {
++#ifdef _WIN32
+       auto s = std::filesystem::absolute(p).make_preferred().string();
+       std::for_each(s.begin(), s.end(), [](char& c) { c = tolower(c); });
+       if (!s.empty() && s.back() != '\\' && s.back() != '/') {
+         s.push_back('\\');
+       }
++#else
++      // Linux: file names are case-sensitive, so the path must keep its case for
++      // directory_iterator and the prefix match in findAsset(); only the trailing
++      // separator is standardised.
++      auto s = std::filesystem::absolute(p).lexically_normal().string();
++      if (!s.empty() && s.back() != '/') {
++        s.push_back('/');
++      }
++#endif
+       return s;
+     };
+ 
+@@ -835,8 +875,13 @@ namespace dxvk {
+ 
+   void AssetDataManager::mountPackage(const std::string& path, SearchPathPlacement placement) {
+     // Make path preferred and lowercase
++#ifdef _WIN32
+     auto packagePath = std::filesystem::absolute(path).make_preferred().string();
+     std::for_each(packagePath.begin(), packagePath.end(), [](char& c) { c = tolower(c); });
++#else
++    // Linux: keep the case (see setSearchPaths()).
++    auto packagePath = std::filesystem::absolute(path).lexically_normal().string();
++#endif
+ 
+     auto packageSearchPath = std::filesystem::path(packagePath).remove_filename().string();
+ 
+@@ -913,9 +958,21 @@ namespace dxvk {
+       std::string relativePath = filename;
+ 
+       // Check for absolute path and trim the base part
++#ifdef _WIN32
+       if ((filename[1] == ':' || filename[0] == '\\') && basePath.length() < filename.length()) {
+         relativePath = filename.substr(basePath.length());
+       }
++#else
++      // Linux: absolute paths start with '/'. The package stores names relative
++      // to its search path, so an absolute file outside this search path cannot
++      // be in its packages.
++      if (filename[0] == '/') {
++        if (basePath.length() >= filename.length() || filename.compare(0, basePath.length(), basePath) != 0) {
++          continue;
++        }
++        relativePath = filename.substr(basePath.length());
++      }
++#endif
+ 
+       auto& packages = itBase->packages;
+ 
+diff --git a/src/dxvk/rtx_render/rtx_io_gdeflate_linux.cpp b/src/dxvk/rtx_render/rtx_io_gdeflate_linux.cpp
+new file mode 100644
+index 0000000..da57bc4
+--- /dev/null
++++ b/src/dxvk/rtx_render/rtx_io_gdeflate_linux.cpp
+@@ -0,0 +1,238 @@
++/*
++* Linux port of RTX Remix: RTX IO GDeflate 1.0 CPU codec. See the header for the
++* stream layout.
++*/
++#include "rtx_io_gdeflate_linux.h"
++
++#include <libdeflate.h>
++
++#include <algorithm>
++#include <atomic>
++#include <cstring>
++#include <memory>
++#include <thread>
++
++namespace dxvk {
++namespace rtxio_gdeflate {
++
++namespace {
++
++constexpr uint8_t kGDeflateId = 4;
++constexpr uint32_t kTileSizeSelector = 6;
++constexpr size_t kChunkHeaderSize = 8;
++
++struct CompressorDeleter {
++  void operator()(libdeflate_gdeflate_compressor* p) const { libdeflate_free_gdeflate_compressor(p); }
++};
++struct DecompressorDeleter {
++  void operator()(libdeflate_gdeflate_decompressor* p) const { libdeflate_free_gdeflate_decompressor(p); }
++};
++
++inline uint32_t readU32(const uint8_t* p) {
++  return uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24);
++}
++
++inline void writeU32(uint8_t* p, uint32_t v) {
++  p[0] = uint8_t(v); p[1] = uint8_t(v >> 8); p[2] = uint8_t(v >> 16); p[3] = uint8_t(v >> 24);
++}
++
++uint32_t workerCount(uint32_t requested, size_t items) {
++  const uint32_t hw = std::max(1u, std::thread::hardware_concurrency());
++  const uint32_t w = std::clamp<uint32_t>(requested, 1u, hw);
++  return uint32_t(std::min<size_t>(w, std::max<size_t>(1, items / 4)));
++}
++
++template<typename Job>
++void runParallel(uint32_t workers, Job&& job) {
++  std::vector<std::thread> threads;
++  for (uint32_t i = 1; i < workers; ++i) {
++    threads.emplace_back(job);
++  }
++  job();
++  for (auto& t : threads) {
++    t.join();
++  }
++}
++
++struct TileRef {
++  const uint8_t* data;
++  size_t compressedSize;
++  uint8_t* out;
++  size_t outSize;
++};
++
++}  // namespace
++
++size_t compressedUpperBound(size_t size) {
++  size_t pages = 0;
++  const size_t tileBound = libdeflate_gdeflate_compress_bound(nullptr, kTileSize, &pages);
++  const size_t numTiles = (size + kTileSize - 1) / kTileSize;
++  const size_t perChunk = std::min<size_t>(kMaxTilesPerChunk,
++    (kChunkStride - kChunkHeaderSize) / (tileBound + sizeof(uint32_t)));
++  const size_t numChunks = std::max<size_t>(1, (numTiles + perChunk - 1) / perChunk);
++  return numChunks * kChunkStride;
++}
++
++bool compress(const uint8_t* in, size_t inSize, uint32_t level, uint32_t numWorkers,
++              std::vector<uint8_t>& out) {
++  if (in == nullptr || inSize == 0) {
++    return false;
++  }
++  level = std::clamp<uint32_t>(level, 1u, 12u);
++  const size_t numTiles = (inSize + kTileSize - 1) / kTileSize;
++  if (numTiles > 0xffff) {
++    return false;  // firstTile is 16-bit.
++  }
++
++  std::vector<std::vector<uint8_t>> tiles(numTiles);
++  std::atomic<size_t> next { 0 };
++  std::atomic<bool> failed { false };
++
++  runParallel(workerCount(numWorkers, numTiles), [&]() {
++    std::unique_ptr<libdeflate_gdeflate_compressor, CompressorDeleter> c(
++      libdeflate_alloc_gdeflate_compressor(int(level)));
++    if (!c) { failed = true; return; }
++    size_t pages = 0;
++    const size_t scratchSize = libdeflate_gdeflate_compress_bound(nullptr, kTileSize, &pages);
++    std::vector<uint8_t> scratch(scratchSize);
++    for (size_t t; (t = next.fetch_add(1)) < numTiles && !failed;) {
++      const size_t pos = t * kTileSize;
++      const size_t n = std::min(kTileSize, inSize - pos);
++      libdeflate_gdeflate_out_page page { scratch.data(), scratch.size() };
++      if (libdeflate_gdeflate_compress(c.get(), in + pos, n, &page, 1) == 0) {
++        failed = true;
++        return;
++      }
++      tiles[t].assign(scratch.data(), scratch.data() + page.nbytes);
++    }
++  });
++  if (failed) {
++    return false;
++  }
++
++  // Greedy chunking: as many tiles as fit in one 4 MiB chunk, at most 256.
++  out.clear();
++  const uint32_t lastTileSize = uint32_t(inSize % kTileSize);
++  size_t t = 0;
++  size_t chunkIdx = 0;
++  while (t < numTiles) {
++    size_t n = 0;
++    size_t dataSize = 0;
++    while (t + n < numTiles && n < kMaxTilesPerChunk) {
++      const size_t s = kChunkHeaderSize + sizeof(uint32_t) * (n + 1) + dataSize + tiles[t + n].size();
++      if (s > kChunkStride) {
++        break;
++      }
++      dataSize += tiles[t + n].size();
++      ++n;
++    }
++    if (n == 0) {
++      return false;
++    }
++
++    const size_t base = chunkIdx * kChunkStride;
++    const size_t chunkSize = kChunkHeaderSize + sizeof(uint32_t) * n + dataSize;
++    out.resize(base + chunkSize, 0);
++    uint8_t* p = out.data() + base;
++
++    const bool lastChunk = t + n == numTiles;
++    p[0] = kGDeflateId;
++    p[1] = kGDeflateId ^ 0xff;
++    p[2] = uint8_t(t);
++    p[3] = uint8_t(t >> 8);
++    writeU32(p + 4, kTileSizeSelector | (uint32_t(n) << 4) | ((lastChunk ? lastTileSize : 0u) << 14));
++
++    uint8_t* table = p + kChunkHeaderSize;
++    uint8_t* data = table + sizeof(uint32_t) * n;
++    size_t offset = 0;
++    for (size_t i = 0; i < n; ++i) {
++      const auto& tile = tiles[t + i];
++      writeU32(table + 4 * i, uint32_t(i == 0 ? tiles[t + n - 1].size() : offset));
++      std::memcpy(data + offset, tile.data(), tile.size());
++      offset += tile.size();
++    }
++
++    t += n;
++    ++chunkIdx;
++  }
++  return true;
++}
++
++bool decompress(const uint8_t* in, size_t inSize, uint8_t* out, size_t outSize,
++                uint32_t numWorkers) {
++  if (in == nullptr || out == nullptr || inSize == 0 || outSize == 0) {
++    return false;
++  }
++  const size_t numTiles = (outSize + kTileSize - 1) / kTileSize;
++  const uint32_t expectedLast = uint32_t(outSize % kTileSize);
++
++  std::vector<TileRef> refs;
++  refs.reserve(numTiles);
++
++  for (size_t base = 0; refs.size() < numTiles; base += kChunkStride) {
++    if (base >= inSize || inSize - base < kChunkHeaderSize) {
++      return false;
++    }
++    const uint8_t* p = in + base;
++    const size_t avail = std::min(inSize - base, kChunkStride);
++    if (p[0] != kGDeflateId || p[1] != uint8_t(kGDeflateId ^ 0xff)) {
++      return false;
++    }
++    const uint32_t firstTile = uint32_t(p[2]) | (uint32_t(p[3]) << 8);
++    const uint32_t w = readU32(p + 4);
++    const uint32_t n = (w >> 4) & 0x3ff;
++    const uint32_t lastSize = w >> 14;
++    if ((w & 0xf) != kTileSizeSelector || n == 0 || firstTile != (refs.size() & 0xffff) ||
++        refs.size() + n > numTiles) {
++      return false;
++    }
++    const bool lastChunk = refs.size() + n == numTiles;
++    if (lastSize != (lastChunk ? expectedLast : 0u)) {
++      return false;
++    }
++    const size_t tableEnd = kChunkHeaderSize + sizeof(uint32_t) * size_t(n);
++    if (tableEnd > avail) {
++      return false;
++    }
++    const uint8_t* table = p + kChunkHeaderSize;
++    const uint8_t* data = p + tableEnd;
++    const size_t dataAvail = avail - tableEnd;
++
++    for (uint32_t i = 0; i < n; ++i) {
++      const size_t off = i == 0 ? 0 : readU32(table + 4 * i);
++      const size_t end = i + 1 < n ? readU32(table + 4 * (i + 1)) : off + readU32(table);
++      if (end < off || end > dataAvail) {
++        return false;
++      }
++      const size_t tileIdx = refs.size();
++      const size_t outPos = tileIdx * kTileSize;
++      refs.push_back({ data + off, end - off, out + outPos, std::min(kTileSize, outSize - outPos) });
++    }
++  }
++
++  std::atomic<size_t> next { 0 };
++  std::atomic<bool> failed { false };
++  runParallel(workerCount(numWorkers, refs.size()), [&]() {
++    std::unique_ptr<libdeflate_gdeflate_decompressor, DecompressorDeleter> d(
++      libdeflate_alloc_gdeflate_decompressor());
++    if (!d) { failed = true; return; }
++    for (size_t t; (t = next.fetch_add(1)) < refs.size() && !failed;) {
++      const TileRef& r = refs[t];
++      libdeflate_gdeflate_in_page page { r.data, r.compressedSize };
++      size_t produced = 0;
++      if (libdeflate_gdeflate_decompress(d.get(), &page, 1, r.out, r.outSize, &produced) != LIBDEFLATE_SUCCESS ||
++          produced != r.outSize) {
++        failed = true;
++        return;
++      }
++    }
++  });
++  return !failed;
++}
++
++uint32_t crc32(const void* data, size_t size) {
++  return libdeflate_crc32(0, data, size);
++}
++
++}  // namespace rtxio_gdeflate
++}  // namespace dxvk
+diff --git a/src/dxvk/rtx_render/rtx_io_gdeflate_linux.h b/src/dxvk/rtx_render/rtx_io_gdeflate_linux.h
+new file mode 100644
+index 0000000..65695dc
+--- /dev/null
++++ b/src/dxvk/rtx_render/rtx_io_gdeflate_linux.h
+@@ -0,0 +1,55 @@
++/*
++* Linux port of RTX Remix.
++*
++* CPU codec for RTX IO "GDeflate 1.0" asset blobs (RTXIO_COMPRESSION_GDEFLATE_1_0),
++* the compressed payload of RTX Remix .pkg mod packages. rtxio.dll is Windows-only;
++* this is an independent implementation of its stream layout, determined from
++* packages written by RtxIoResourcePackager.exe, on top of the open GDEFLATE
++* page codec from NVIDIA's libdeflate fork (MIT).
++*
++* Stream layout (all little-endian):
++*   The uncompressed data is cut into 64 KiB tiles. Tiles are grouped into chunks;
++*   chunk k starts at byte k * 4 MiB of the blob (the gap after a chunk is zero
++*   padding; the blob ends right after the last chunk). A chunk holds at most 256
++*   tiles and its compressed size never exceeds 4 MiB.
++*   Chunk = header (8 bytes) + uint32 tile table[numTiles] + tile data.
++*     u8  id        = 4      (GDeflate)
++*     u8  magic     = id ^ 0xff
++*     u16 firstTile          index of the chunk's first tile in the blob
++*     u32 bits 0..3   = 6    (tile size selector, 64 KiB)
++*         bits 4..13  numTiles in this chunk
++*         bits 14..31 size of the blob's last tile when it is partial (else 0);
++*                     set only in the last chunk
++*   table[0] = compressed size of the chunk's last tile;
++*   table[i] (i > 0) = offset of tile i from the start of the tile data.
++*/
++#pragma once
++
++#include <cstddef>
++#include <cstdint>
++#include <vector>
++
++namespace dxvk {
++namespace rtxio_gdeflate {
++
++constexpr size_t kTileSize = 64 * 1024;
++constexpr size_t kChunkStride = 4 * 1024 * 1024;
++constexpr uint32_t kMaxTilesPerChunk = 256;
++
++// Upper bound of the compressed blob size for `size` input bytes.
++size_t compressedUpperBound(size_t size);
++
++// Compresses `in` into an RTX IO GDeflate 1.0 blob. `level` is 1..12.
++bool compress(const uint8_t* in, size_t inSize, uint32_t level, uint32_t numWorkers,
++              std::vector<uint8_t>& out);
++
++// Decompresses a blob into exactly `outSize` bytes. Validates every chunk
++// header and tile bound; returns false on any malformed input.
++bool decompress(const uint8_t* in, size_t inSize, uint8_t* out, size_t outSize,
++                uint32_t numWorkers);
++
++// CRC-32 (IEEE, as stored in package blob descriptors for the uncompressed data).
++uint32_t crc32(const void* data, size_t size);
++
++}  // namespace rtxio_gdeflate
++}  // namespace dxvk

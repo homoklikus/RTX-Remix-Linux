@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Tue, 15 Dec 2026 00:01:49 +0100
+Subject: [PATCH 21/30] Linux port: make RtxOption::getOptionType static for
+ defined base-init evaluation
+
+---
+ src/dxvk/rtx_render/rtx_option.h | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/dxvk/rtx_render/rtx_option.h b/src/dxvk/rtx_render/rtx_option.h
+index c4946ff..890bfbf 100644
+--- a/src/dxvk/rtx_render/rtx_option.h
++++ b/src/dxvk/rtx_render/rtx_option.h
+@@ -529,7 +529,7 @@ namespace dxvk {
+     }
+ 
+ 
+-    OptionType getOptionType() const {
++    static OptionType getOptionType() {
+       if constexpr (std::is_same_v<T, bool>) {
+         return OptionType::Bool;
+       }

@@ -1,0 +1,1566 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RTX Remix Linux port <port@localhost>
+Date: Sun, 13 Dec 2026 18:25:16 +0100
+Subject: [PATCH 02/30] Linux port: native platform layer and portable core
+ build
+
+- Add a Linux platform layer (util/platform, com_linux.h, d3d9 type shims)
+  and native util implementations (env, string, filesys, threads, fastops).
+- Fix GCC portability issues in util, config, logging, matrix, option and
+  camera code (MSVC-only intrinsics, wide streams, template syntax).
+- Guard Windows-only headers (windows.h, vulkan_win32.h, d3d9.h, d3d9types.h)
+  so shared renderer modules compile on Linux.
+- Normalize file: URIs in the USDG package resolver; RTX passes percent-encoded
+  package paths that previously failed to open.
+- Fix case-sensitive NRC include paths (nrc/Include).
+- Add tools/native/build_dxvk_native.sh: 23 native modules compile into
+  libdxvk_native_core.a with a progress report.
+---
+ include/platform/d3d9types.h          |   9 +
+ src/d3d9/d3d9_include.h               |   6 +
+ src/d3d9/d3d9_linux_types.h           | 115 ++++++++++
+ src/dxvk/dxvk_extensions.h            |   2 +
+ src/dxvk/imgui/dxvk_imgui.h           |   6 +-
+ src/dxvk/meson.build                  |   2 +-
+ src/dxvk/rtx_render/rtx_option.h      |   6 +
+ src/dxvk/rtx_render/rtx_utils.h       |   2 +
+ src/dxvk/shaders/rtx/pass/nrc_args.h  |   2 +-
+ src/usd-plugins/usdg/usdgResolver.cpp |  48 +++-
+ src/util/com/com_include.h            |   4 +
+ src/util/com/com_linux.h              |  56 +++++
+ src/util/config/config.cpp            |   8 +
+ src/util/log/log.cpp                  |  17 ++
+ src/util/log/metrics.cpp              |  12 +
+ src/util/platform/util_env_linux.cpp  | 201 +++++++++++++++++
+ src/util/platform/win32_compat.h      | 311 ++++++++++++++++++++++++++
+ src/util/sync/sync_recursive.cpp      |   8 +
+ src/util/sync/sync_spinlock.h         |   4 +
+ src/util/util_bit.h                   |   2 +-
+ src/util/util_env.cpp                 |   5 +
+ src/util/util_fastops.cpp             |  35 ++-
+ src/util/util_fastops.h               |   2 +-
+ src/util/util_filesys.cpp             |   9 +
+ src/util/util_fps_limiter.cpp         |   5 +
+ src/util/util_fps_limiter.h           |   4 +
+ src/util/util_keybind.h               |   4 +
+ src/util/util_matrix.h                |  13 +-
+ src/util/util_per_game_config.h       |  11 +
+ src/util/util_string.cpp              |  86 +++++++
+ src/util/util_version.h               |   4 +
+ src/vulkan/vulkan_loader.h            |   8 +
+ 32 files changed, 996 insertions(+), 11 deletions(-)
+ create mode 100644 include/platform/d3d9types.h
+ create mode 100644 src/d3d9/d3d9_linux_types.h
+ create mode 100644 src/util/com/com_linux.h
+ create mode 100644 src/util/platform/util_env_linux.cpp
+ create mode 100644 src/util/platform/win32_compat.h
+
+diff --git a/include/platform/d3d9types.h b/include/platform/d3d9types.h
+new file mode 100644
+index 0000000..cb3c6ee
+--- /dev/null
++++ b/include/platform/d3d9types.h
+@@ -0,0 +1,9 @@
++/*
++* Podzbior naglowka d3d9types.h dla natywnej kompilacji na Linuksie.
++* Definicje znajduja sie w src/d3d9/d3d9_linux_types.h.
++*/
++#pragma once
++
++#ifndef _WIN32
++#include "d3d9_linux_types.h"
++#endif
+diff --git a/src/d3d9/d3d9_include.h b/src/d3d9/d3d9_include.h
+index 8762265..4bde65c 100644
+--- a/src/d3d9/d3d9_include.h
++++ b/src/d3d9/d3d9_include.h
+@@ -8,7 +8,11 @@
+ #endif
+ 
+ #include <stdint.h>
++#ifdef _WIN32
+ #include <d3d9.h>
++#else
++#include "d3d9_linux_types.h"
++#endif
+ 
+ //for some reason we need to specify __declspec(dllexport) for MinGW
+ #if defined(__WINE__)
+@@ -36,7 +40,9 @@
+ #include "../util/util_flags.h"
+ #include "../util/util_likely.h"
+ #include "../util/util_math.h"
++#ifdef _WIN32
+ #include "../util/util_monitor.h"
++#endif
+ #include "../util/util_string.h"
+ 
+ // Missed definitions in Wine/MinGW.
+diff --git a/src/d3d9/d3d9_linux_types.h b/src/d3d9/d3d9_linux_types.h
+new file mode 100644
+index 0000000..a481a3f
+--- /dev/null
++++ b/src/d3d9/d3d9_linux_types.h
+@@ -0,0 +1,115 @@
++/*
++* Podzbior typow i stalych D3D9 potrzebny modulom wspolnym (dxso, rtx_render)
++* do kompilacji na Linuksie. Nie jest to implementacja API D3D9 — brakuje
++* interfejsow COM urzadzenia; te pozostaja w warstwie Windows.
++*/
++#pragma once
++
++#ifndef _WIN32
++
++#include <cstdint>
++
++#include "../util/platform/win32_compat.h"
++
++using D3DCOLOR = uint32_t;
++
++struct D3DVECTOR {
++  float x;
++  float y;
++  float z;
++};
++
++struct D3DCOLORVALUE {
++  float r;
++  float g;
++  float b;
++  float a;
++};
++
++enum D3DLIGHTTYPE {
++  D3DLIGHT_POINT = 1,
++  D3DLIGHT_SPOT = 2,
++  D3DLIGHT_DIRECTIONAL = 3,
++  D3DLIGHT_FORCE_DWORD = 0x7fffffff
++};
++
++struct D3DLIGHT9 {
++  D3DLIGHTTYPE Type;
++  D3DCOLORVALUE Diffuse;
++  D3DCOLORVALUE Specular;
++  D3DCOLORVALUE Ambient;
++  D3DVECTOR Position;
++  D3DVECTOR Direction;
++  float Range;
++  float Falloff;
++  float Attenuation0;
++  float Attenuation1;
++  float Attenuation2;
++  float Theta;
++  float Phi;
++};
++
++struct D3DMATERIAL9 {
++  D3DCOLORVALUE Diffuse;
++  D3DCOLORVALUE Ambient;
++  D3DCOLORVALUE Specular;
++  D3DCOLORVALUE Emissive;
++  float Power;
++};
++
++struct D3DVERTEXELEMENT9 {
++  WORD Stream;
++  WORD Offset;
++  BYTE Type;
++  BYTE Method;
++  BYTE Usage;
++  BYTE UsageIndex;
++};
++
++struct D3DVIEWPORT9 {
++  uint32_t X;
++  uint32_t Y;
++  uint32_t Width;
++  uint32_t Height;
++  float MinZ;
++  float MaxZ;
++};
++
++struct D3DRECT {
++  long x1;
++  long y1;
++  long x2;
++  long y2;
++};
++
++enum D3DPOOL {
++  D3DPOOL_DEFAULT = 0,
++  D3DPOOL_MANAGED = 1,
++  D3DPOOL_SYSTEMMEM = 2,
++  D3DPOOL_SCRATCH = 3,
++  D3DPOOL_FORCE_DWORD = 0x7fffffff
++};
++
++enum D3DFOGMODE {
++  D3DFOG_NONE = 0,
++  D3DFOG_EXP = 1,
++  D3DFOG_EXP2 = 2,
++  D3DFOG_LINEAR = 3,
++  D3DFOG_FORCE_DWORD = 0x7fffffff
++};
++
++#define D3D_MAX_SIMULTANEOUS_RENDERTARGETS 4
++#define D3D_MAX_STREAMS 16
++#define D3D_MAX_TEXTURE_STAGES 8
++
++// Kody stanu renderowania uzywane przez konwerter shaderow.
++#define D3DRS_POINTSPRITEENABLE 0x0000009C
++#define D3DRS_POINTSCALEENABLE 0x0000009D
++#define D3DRS_POINTSIZE 0x0000009E
++#define D3DRS_POINTSIZE_MIN 0x0000009F
++#define D3DRS_POINTSIZE_MAX 0x000000A0
++#define D3DRS_POINTSCALE_A 0x000000A1
++#define D3DRS_POINTSCALE_B 0x000000A2
++#define D3DRS_POINTSCALE_C 0x000000A3
++
++#endif // !_WIN32
+diff --git a/src/dxvk/dxvk_extensions.h b/src/dxvk/dxvk_extensions.h
+index de13d1c..acaf3c7 100644
+--- a/src/dxvk/dxvk_extensions.h
++++ b/src/dxvk/dxvk_extensions.h
+@@ -26,7 +26,9 @@
+ #include <vector>
+ 
+ #include "dxvk_include.h"
++#ifdef _WIN32
+ #include "vulkan/vulkan_win32.h"
++#endif
+ 
+ namespace dxvk {
+   
+diff --git a/src/dxvk/imgui/dxvk_imgui.h b/src/dxvk/imgui/dxvk_imgui.h
+index aa41e21..8739967 100644
+--- a/src/dxvk/imgui/dxvk_imgui.h
++++ b/src/dxvk/imgui/dxvk_imgui.h
+@@ -25,8 +25,12 @@
+ #include "imgui.h"
+ 
+ #include <chrono>
+-#define WIN32_LEAN_AND_MEAN 
++#ifdef _WIN32
++#define WIN32_LEAN_AND_MEAN
+ #include <windows.h>
++#else
++#include "../util/platform/win32_compat.h"
++#endif
+ 
+ #include "../util/rc/util_rc.h"
+ #include "../util/rc/util_rc_ptr.h"
+diff --git a/src/dxvk/meson.build b/src/dxvk/meson.build
+index 4d60422..a03b8be 100644
+--- a/src/dxvk/meson.build
++++ b/src/dxvk/meson.build
+@@ -497,7 +497,7 @@ if dxvk_is_woa
+ else
+   nrc_dll_path = join_paths(meson.global_source_root(), 'submodules/nrc/bin/')
+   nrc_lib_path = join_paths(meson.global_source_root(), 'submodules/nrc/lib/')
+-  nrc_include_path = include_directories(join_paths('../../', 'submodules/nrc/include'))
++  nrc_include_path = include_directories(join_paths('../../', 'submodules/nrc/Include'))
+ endif
+ 
+ # XeSS dependency
+diff --git a/src/dxvk/rtx_render/rtx_option.h b/src/dxvk/rtx_render/rtx_option.h
+index 08680f2..2c37a6e 100644
+--- a/src/dxvk/rtx_render/rtx_option.h
++++ b/src/dxvk/rtx_render/rtx_option.h
+@@ -606,11 +606,17 @@ namespace dxvk {
+   private:
+     // Prevent `new RtxOption` from being used.  Use the RTX_OPTION macro to create RtxOptions.
+     static void* operator new(size_t size) = delete;
++#ifdef _MSC_VER
++    // MSVC: usuniecie operator delete blokuje alokacje na stercie. GCC odrzuca
++    // taki zapis, gdy klasa ma wirtualny destruktor (blad w type_traits).
+     static void operator delete(void* ptr) = delete;
++#endif
+ 
+     // Prevent `new RtxOption[N]` from being used.  Use the RTX_OPTION macro to create RtxOptions.
+     static void* operator new[](size_t size) = delete;
++#ifdef _MSC_VER
+     static void operator delete[](void* ptr) = delete;
++#endif
+ 
+     // Delete copy constructor and assignment operator to prevent accidental copying of RtxOption objects
+     RtxOption(const RtxOption&) = delete;
+diff --git a/src/dxvk/rtx_render/rtx_utils.h b/src/dxvk/rtx_render/rtx_utils.h
+index 4076f41..9d5c8e7 100644
+--- a/src/dxvk/rtx_render/rtx_utils.h
++++ b/src/dxvk/rtx_render/rtx_utils.h
+@@ -36,7 +36,9 @@
+ #include "../util/util_pack.h"
+ #include "../util/util_fast_cache.h"
+ #include "dxvk_bind_mask.h"
++#ifdef _WIN32
+ #include <d3d9types.h>
++#endif
+ #include <type_traits>
+ #include <unordered_set>
+ 
+diff --git a/src/dxvk/shaders/rtx/pass/nrc_args.h b/src/dxvk/shaders/rtx/pass/nrc_args.h
+index 4b582d0..da6462b 100644
+--- a/src/dxvk/shaders/rtx/pass/nrc_args.h
++++ b/src/dxvk/shaders/rtx/pass/nrc_args.h
+@@ -24,7 +24,7 @@
+ #include "rtx/utility/shader_types.h"
+ #include "rtx/external/NRC.h"
+ // WAR: Specify a relative path to this file since a file including this file doesn't resolve a relative path to global include paths specified in meson
+-#include "../../../../../submodules/nrc/include/NrcStructures.h"
++#include "../../../../../submodules/nrc/Include/NrcStructures.h"
+ #include "../shaders/rtx/concept/surface/surface_shared.h"
+ 
+ // A training query reservoir entry holds the selection key in the high bits and the winning pixel's offset
+diff --git a/src/usd-plugins/usdg/usdgResolver.cpp b/src/usd-plugins/usdg/usdgResolver.cpp
+index c0e716c..2f09cac 100644
+--- a/src/usd-plugins/usdg/usdgResolver.cpp
++++ b/src/usd-plugins/usdg/usdgResolver.cpp
+@@ -42,6 +42,48 @@
+ 
+ PXR_NAMESPACE_OPEN_SCOPE
+ 
++// Some Hydra delegates (notably Omniverse RTX) resolve package assets through
++// a `file:` URI and percent-encode spaces. The package container needs a plain
++// filesystem path, so strip the scheme and decode percent escapes.
++static std::string NormalizePackagePath(const std::string& _path)
++{
++    std::string result = _path;
++    if (result.rfind("file://", 0) == 0) {
++        result = result.substr(7);
++        if (!result.empty() && result[0] != '/') {
++            const auto slash = result.find('/');
++            if (slash != std::string::npos) {
++                result = result.substr(slash);
++            }
++        }
++    } else if (result.rfind("file:", 0) == 0) {
++        result = result.substr(5);
++    }
++
++    const auto hexValue = [](char c) -> int {
++        if (c >= '0' && c <= '9') return c - '0';
++        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
++        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
++        return -1;
++    };
++
++    std::string decoded;
++    decoded.reserve(result.size());
++    for (size_t i = 0; i < result.size(); ++i) {
++        if (result[i] == '%' && i + 2 < result.size()) {
++            const int hi = hexValue(result[i + 1]);
++            const int lo = hexValue(result[i + 2]);
++            if (hi >= 0 && lo >= 0) {
++                decoded.push_back(static_cast<char>((hi << 4) | lo));
++                i += 2;
++                continue;
++            }
++        }
++        decoded.push_back(result[i]);
++    }
++    return decoded;
++}
++
+ static std::string MakePathPreferred(const std::string& _path)
+ {
+     std::filesystem::path path(_path);
+@@ -115,7 +157,7 @@ Usd_UsdgResolverCache::_OpenPackageFile(const std::string& path)
+ Usd_UsdgResolverCache::AssetAndPackageFile
+ Usd_UsdgResolverCache::FindOrOpenPackageFile(const std::string& _packagePath)
+ {
+-    auto packagePath(MakePathPreferred(_packagePath));
++    auto packagePath(MakePathPreferred(NormalizePackagePath(_packagePath)));
+ 
+     _CachePtr currentCache = _GetCurrentCache();
+     if (currentCache) {
+@@ -146,7 +188,7 @@ Usd_UsdgResolverCache::FindOrMapPackageFile(
+     const std::string& _packagePath)
+ {
+ #if USE_PACKAGE_MMAP
+-    auto packagePath(MakePathPreferred(_packagePath));
++    auto packagePath(MakePathPreferred(NormalizePackagePath(_packagePath)));
+ 
+     _CachePtr currentCache = _GetCurrentCache();
+     if (currentCache) {
+@@ -170,7 +212,7 @@ Usd_UsdgResolverCache::AssetAndPackageFile
+ Usd_UsdgResolverCache::FindPackageFile(
+     const std::string& _packagePath)
+ {
+-    auto packagePath(MakePathPreferred(_packagePath));
++    auto packagePath(MakePathPreferred(NormalizePackagePath(_packagePath)));
+ 
+     _CachePtr currentCache = _GetCurrentCache();
+     if (currentCache) {
+diff --git a/src/util/com/com_include.h b/src/util/com/com_include.h
+index 3c11930..5c28782 100644
+--- a/src/util/com/com_include.h
++++ b/src/util/com/com_include.h
+@@ -6,9 +6,13 @@
+ #pragma GCC diagnostic ignored "-Wnon-virtual-dtor"
+ #endif // __GNUC__
+ 
++#ifdef _WIN32
+ #define WIN32_LEAN_AND_MEAN
+ #include <windows.h>
+ #include <unknwn.h>
++#else
++#include "com_linux.h"
++#endif
+ 
+ // GCC: -std options disable certain keywords
+ // https://gcc.gnu.org/onlinedocs/gcc/Alternate-Keywords.html
+diff --git a/src/util/com/com_linux.h b/src/util/com/com_linux.h
+new file mode 100644
+index 0000000..03fedf7
+--- /dev/null
++++ b/src/util/com/com_linux.h
+@@ -0,0 +1,56 @@
++/*
++* Minimalny shim COM dla natywnej kompilacji na Linuksie.
++*
++* DXVK uzywa typow COM w naglowkach wspolnych (m.in. dxso, dxvk_device), nawet
++* gdy sciezka wykonania nie tworzy obiektow COM. Ten naglowek dostarcza
++* niezbedne deklaracje typow, aby kod kompilowal sie bez windows.h. Realne
++* wywolania COM (CoCreateInstance, D3D9) pozostaja niedostepne na Linuksie.
++*/
++#pragma once
++
++#ifndef _WIN32
++
++#include "platform/win32_compat.h"
++
++#include <cstring>
++
++using CLSID = struct _GUID {
++  uint32_t Data1;
++  uint16_t Data2;
++  uint16_t Data3;
++  uint8_t Data4[8];
++};
++using GUID = CLSID;
++using IID = CLSID;
++using REFGUID = const GUID&;
++using REFIID = const IID&;
++using REFCLSID = const CLSID&;
++using LPGUID = GUID*;
++using LPCLSID = CLSID*;
++using LPIID = IID*;
++
++struct IUnknown {
++  virtual HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppvObject) = 0;
++  virtual ULONG STDMETHODCALLTYPE AddRef() = 0;
++  virtual ULONG STDMETHODCALLTYPE Release() = 0;
++};
++
++inline bool operator==(const GUID& a, const GUID& b) {
++  return std::memcmp(&a, &b, sizeof(GUID)) == 0;
++}
++
++inline bool IsEqualGUID(REFGUID a, REFGUID b) {
++  return std::memcmp(&a, &b, sizeof(GUID)) == 0;
++}
++
++inline bool IsEqualIID(REFIID a, REFIID b) {
++  return IsEqualGUID(a, b);
++}
++
++inline bool IsEqualCLSID(REFCLSID a, REFCLSID b) {
++  return IsEqualGUID(a, b);
++}
++
++#define REFIID_defined 1
++
++#endif // !_WIN32
+diff --git a/src/util/config/config.cpp b/src/util/config/config.cpp
+index 6de33df..a6921f2 100644
+--- a/src/util/config/config.cpp
++++ b/src/util/config/config.cpp
+@@ -1041,7 +1041,11 @@ namespace dxvk {
+     }
+     
+     // Open the file if it exists
++#ifdef _WIN32
+     std::ifstream stream(str::tows(filePath.c_str()).c_str());
++#else
++    std::ifstream stream(filePath.c_str());
++#endif
+ 
+     if (!stream) {
+       Logger::info(str::format("No config file found at: ", filePath));
+@@ -1487,7 +1491,11 @@ namespace dxvk {
+ 
+   void Config::serializeCustomConfig(const Config& config, std::string filePath, std::string filterStr) {
+     // Open the file if it exists
++#ifdef _WIN32
+     std::ofstream stream(str::tows(filePath.c_str()).c_str());
++#else
++    std::ofstream stream(filePath.c_str());
++#endif
+ 
+     if (!stream)
+       return;
+diff --git a/src/util/log/log.cpp b/src/util/log/log.cpp
+index ed4dd41..4ce938e 100644
+--- a/src/util/log/log.cpp
++++ b/src/util/log/log.cpp
+@@ -23,6 +23,19 @@
+ 
+ #include <iostream>
+ 
++#ifndef _WIN32
++#include <cstdio>
++#include <sys/time.h>
++#include <time.h>
++
++template <size_t N, typename... Args>
++static inline int sprintf_s(char (&buffer)[N], const char* format, Args... args) {
++  return std::snprintf(buffer, N, format, args...);
++}
++
++static inline void OutputDebugString(const char*) { }
++#endif
++
+ #include "../util_env.h"
+ #include "../util_filesys.h"
+ // NV-DXVK start: Fix some circular inclusion stuff
+@@ -73,7 +86,11 @@ namespace dxvk {
+       const auto path = getFilePath(fileName);
+ 
+       if (!path.empty()) {
++#ifdef _WIN32
+         m_fileStream = std::ofstream(str::tows(path.c_str()).c_str());
++#else
++        m_fileStream = std::ofstream(path.c_str());
++#endif
+         assert(m_fileStream.is_open());
+       }
+     }
+diff --git a/src/util/log/metrics.cpp b/src/util/log/metrics.cpp
+index a72636e..295b6eb 100644
+--- a/src/util/log/metrics.cpp
++++ b/src/util/log/metrics.cpp
+@@ -31,7 +31,11 @@ namespace dxvk {
+     auto path = getFileName();
+ 
+     if (!path.empty())
++#ifdef _WIN32
+       m_fileStream = std::ofstream(str::tows(path.c_str()).c_str());
++#else
++      m_fileStream = std::ofstream(path.c_str());
++#endif
+ 
+     const std::string metricsFolder = env::getEnvVar("DXVK_METRICS_PATH");
+     if (!metricsFolder.empty() && metricsFolder != "none") {
+@@ -153,7 +157,11 @@ namespace dxvk {
+     bool traceFileWritten = false;
+     const std::string tracePath = getOutputPath("frame_trace.jsonl");
+     if (!tracePath.empty()) {
++#ifdef _WIN32
+       std::ofstream out(str::tows(tracePath.c_str()).c_str(), std::ios::out | std::ios::trunc);
++#else
++      std::ofstream out(tracePath.c_str(), std::ios::out | std::ios::trunc);
++#endif
+       if (out.is_open()) {
+         for (uint32_t i = 0; i < m_testTraceEventCount; i++) {
+           const TestTraceEvent& event = m_testTraceEvents[i];
+@@ -277,7 +285,11 @@ namespace dxvk {
+       return;
+     }
+ 
++#ifdef _WIN32
+     std::ofstream out(str::tows(s.progressPath.c_str()).c_str(), std::ios::out | std::ios::trunc);
++#else
++    std::ofstream out(s.progressPath.c_str(), std::ios::out | std::ios::trunc);
++#endif
+     if (!out.is_open()) {
+       return;
+     }
+diff --git a/src/util/platform/util_env_linux.cpp b/src/util/platform/util_env_linux.cpp
+new file mode 100644
+index 0000000..15aab41
+--- /dev/null
++++ b/src/util/platform/util_env_linux.cpp
+@@ -0,0 +1,201 @@
++/*
++* Natywna implementacja `dxvk::env` dla Linuksa.
++*
++* Odpowiednik `util_env.cpp` z oryginalnego (Windows) drzewa. Korzysta wyłącznie
++* z API POSIX/Linux: zmienne środowiskowe, /proc/self/exe, sysinfo, pthread.
++*/
++#include "util_env.h"
++#include "util_string.h"
++
++#include "config/config.h"
++#include "log/log.h"
++
++#include <algorithm>
++#include <array>
++#include <cstdlib>
++#include <cstring>
++#include <filesystem>
++#include <fstream>
++#include <numeric>
++#include <set>
++#include <string>
++#include <vector>
++
++#include <limits.h>
++#include <pthread.h>
++#include <sys/sysinfo.h>
++#include <sys/types.h>
++#include <unistd.h>
++
++namespace dxvk::env {
++
++  const char* kRenderingServerExeName = "NvRemixBridge.exe";
++
++  std::string getEnvVar(const char* name) {
++    const char* value = std::getenv(name);
++    return value != nullptr ? std::string(value) : std::string();
++  }
++
++#if !defined(RTX_NO_GETENV_FALLBACK)
++  template<>
++  bool getEnvVar(const char* name, bool fallback) {
++    const std::string value = getEnvVar(name);
++    bool result = fallback;
++    Config::parseOptionValue(value, result);
++    return result;
++  }
++#endif
++
++  bool setEnvVar(const char* name, const char* value) {
++    return ::setenv(name, value, 1) == 0;
++  }
++
++  size_t matchFileExtension(const std::string& name, const char* ext) {
++    auto pos = name.find_last_of('.');
++
++    if (pos == std::string::npos)
++      return pos;
++
++    bool matches = std::accumulate(name.begin() + pos + 1, name.end(), true,
++      [&ext](bool current, char a) {
++        if (a >= 'A' && a <= 'Z')
++          a += 'a' - 'A';
++        return current && *ext && a == *(ext++);
++      });
++
++    return matches ? pos : std::string::npos;
++  }
++
++  std::string getExePath() {
++    std::array<char, PATH_MAX> buffer = {};
++    const ssize_t count = ::readlink("/proc/self/exe", buffer.data(), buffer.size() - 1);
++    if (count <= 0) {
++      return std::string();
++    }
++    return std::string(buffer.data(), static_cast<size_t>(count));
++  }
++
++  std::string getExeName() {
++    const std::string fullPath = getExePath();
++    const auto n = fullPath.find_last_of('/');
++    return (n != std::string::npos) ? fullPath.substr(n + 1) : fullPath;
++  }
++
++  std::string getExeNameNoSuffix() {
++    std::string exeName = getExeName();
++    const auto extp = exeName.find_last_of('.');
++    if (extp != std::string::npos && exeName.substr(extp + 1) == "exe") {
++      exeName.erase(extp);
++    }
++    return exeName;
++  }
++
++  std::string getExeBaseName() {
++    auto exeName = getExeName();
++    const auto extp = matchFileExtension(exeName, "exe");
++    if (extp != std::string::npos) {
++      exeName.erase(extp);
++    }
++    return exeName;
++  }
++
++  bool isRemixBridgeActive() {
++    static const bool active =
++      getExePath().find(kRenderingServerExeName) != std::string::npos;
++    return active;
++  }
++
++  std::string dedupeFilename(const std::string& originalFilePath) {
++    const auto ogPath = std::filesystem::path(originalFilePath);
++    const auto parentDirPath = ogPath.parent_path();
++    auto filePathMinusExtension = parentDirPath;
++    filePathMinusExtension /= ogPath.stem();
++
++    std::set<std::filesystem::path> matchingFilePaths;
++    for (const auto& dir_entry : std::filesystem::directory_iterator{parentDirPath}) {
++      if (dir_entry.path().string().find(filePathMinusExtension.string()) != std::string::npos) {
++        matchingFilePaths.insert(dir_entry.path());
++      }
++    }
++
++    const std::string suffixPrefix("__");
++    if (matchingFilePaths.empty()) {
++      return originalFilePath;
++    }
++
++    long highestDupeNum = 0;
++    const auto commonDeduped = filePathMinusExtension.string() + suffixPrefix;
++    for (const auto& matchingFilePath : matchingFilePaths) {
++      const auto dupeNumPos = matchingFilePath.string().find(commonDeduped);
++      if (dupeNumPos == 0) {
++        const auto potentialSuffix = matchingFilePath.string().substr(commonDeduped.length());
++        try {
++          highestDupeNum = std::max(std::stol(potentialSuffix), highestDupeNum);
++        } catch (...) {
++        }
++      }
++    }
++
++    const auto suffixStr = suffixPrefix + std::to_string(highestDupeNum + 1);
++    auto newFileNameStr = filePathMinusExtension.string();
++    newFileNameStr += suffixStr;
++    newFileNameStr += ogPath.extension().string();
++    auto newPath = ogPath;
++    newPath.replace_filename(newFileNameStr);
++    return newPath.string();
++  }
++
++  std::string getModulePath(const char* module) {
++    // Na Linuksie "modul" to biblioteka w mapowaniu procesu; zwracamy katalog
++    // biblioteki glownej aplikacji, jesli nazwa jest pusta.
++    if (module == nullptr || module[0] == '\0') {
++      return std::filesystem::path(getExePath()).parent_path().string();
++    }
++    std::ifstream maps("/proc/self/maps");
++    std::string line;
++    while (std::getline(maps, line)) {
++      if (line.find(module) != std::string::npos) {
++        const auto slash = line.find_last_of('/');
++        if (slash != std::string::npos) {
++          return line.substr(slash + 1);
++        }
++      }
++    }
++    return std::string();
++  }
++
++  bool getAvailableSystemPhysicalMemory(uint64_t& availableSize) {
++    struct sysinfo info = {};
++    if (::sysinfo(&info) != 0) {
++      return false;
++    }
++    availableSize = static_cast<uint64_t>(info.freeram) * info.mem_unit;
++    return true;
++  }
++
++  std::string getDllDirectory() {
++    return std::filesystem::path(getExePath()).parent_path().string();
++  }
++
++  void setThreadName(const std::string& name) {
++    ::pthread_setname_np(::pthread_self(), name.substr(0, 15).c_str());
++  }
++
++  bool createDirectory(const std::string& path) {
++    std::error_code error;
++    std::filesystem::create_directories(path, error);
++    return !error;
++  }
++
++  void killProcess(uint32_t exitCode) {
++    std::exit(static_cast<int>(exitCode));
++  }
++
++  void openUrlInBrowser(const char* url) {
++    const std::string command = std::string("xdg-open \"") + url + "\" >/dev/null 2>&1 &";
++    if (std::system(command.c_str()) != 0) {
++      Logger::warn(str::format("Nie mozna otworzyc adresu URL: ", url));
++    }
++  }
++
++}
+diff --git a/src/util/platform/win32_compat.h b/src/util/platform/win32_compat.h
+new file mode 100644
+index 0000000..2d6903c
+--- /dev/null
++++ b/src/util/platform/win32_compat.h
+@@ -0,0 +1,311 @@
++/*
++* Minimalna warstwa kompatybilności Win32 dla natywnej kompilacji na Linuksie.
++*
++* Zawiera wyłącznie definicje typów, makr konwencji wywołań i kodów klawiszy
++* wirtualnych, których kod DXVK/RTX Remix używa w sposób niezależny od systemu.
++* Nie udaje API Win32 — funkcje systemowe mają osobne, natywne implementacje
++* (np. w util_string.cpp, util_filesys.cpp).
++*/
++#pragma once
++
++#ifndef _WIN32
++
++#include <cstdint>
++#include <cstddef>
++
++// Podstawowe typy Win32 używane w kodzie przenośnym.
++using BYTE = std::uint8_t;
++using WORD = std::uint16_t;
++using DWORD = std::uint32_t;
++using UINT = unsigned int;
++using ULONG = unsigned long;
++using BOOL = int;
++using INT = int;
++using LONG = long;
++using LPVOID = void*;
++using LPCVOID = const void*;
++using LPCSTR = const char*;
++using LPSTR = char*;
++using LPCWSTR = const wchar_t*;
++using LPWSTR = wchar_t*;
++using WPARAM = std::uintptr_t;
++using LPARAM = std::intptr_t;
++using HANDLE = void*;
++using HWND = void*;
++using HRESULT = std::int32_t;
++using WINBOOL = int;
++using VOID = void;
++#ifndef WINUSERAPI
++#define WINUSERAPI
++#endif
++using LRESULT = std::intptr_t;
++
++union LARGE_INTEGER {
++  struct {
++    DWORD LowPart;
++    LONG HighPart;
++  };
++  long long QuadPart;
++};
++
++#ifndef TRUE
++#define TRUE 1
++#endif
++#ifndef FALSE
++#define FALSE 0
++#endif
++
++#ifndef WINAPI
++#define WINAPI
++#endif
++#ifndef CALLBACK
++#define CALLBACK
++#endif
++#ifndef __stdcall
++#define __stdcall
++#endif
++#ifndef STDMETHODCALLTYPE
++#define STDMETHODCALLTYPE
++#endif
++#ifndef STDMETHODIMP
++#define STDMETHODIMP HRESULT STDMETHODCALLTYPE
++#endif
++
++#ifndef S_OK
++#define S_OK 0
++#endif
++#ifndef E_FAIL
++#define E_FAIL static_cast<HRESULT>(0x80004005L)
++#endif
++#ifndef SUCCEEDED
++#define SUCCEEDED(hr) (static_cast<HRESULT>(hr) >= 0)
++#endif
++#ifndef FAILED
++#define FAILED(hr) (static_cast<HRESULT>(hr) < 0)
++#endif
++
++// Kody klawiszy wirtualnych (wartości z dokumentacji Win32).
++#define VK_LBUTTON 0x01
++#define VK_RBUTTON 0x02
++#define VK_CANCEL 0x03
++#define VK_MBUTTON 0x04
++#define VK_XBUTTON1 0x05
++#define VK_XBUTTON2 0x06
++#define VK_BACK 0x08
++#define VK_TAB 0x09
++#define VK_CLEAR 0x0C
++#define VK_RETURN 0x0D
++#define VK_SHIFT 0x10
++#define VK_CONTROL 0x11
++#define VK_MENU 0x12
++#define VK_PAUSE 0x13
++#define VK_CAPITAL 0x14
++#define VK_KANA 0x15
++#define VK_HANGUL 0x15
++#define VK_IME_ON 0x16
++#define VK_JUNJA 0x17
++#define VK_FINAL 0x18
++#define VK_HANJA 0x19
++#define VK_KANJI 0x19
++#define VK_IME_OFF 0x1A
++#define VK_ESCAPE 0x1B
++#define VK_CONVERT 0x1C
++#define VK_NONCONVERT 0x1D
++#define VK_ACCEPT 0x1E
++#define VK_MODECHANGE 0x1F
++#define VK_SPACE 0x20
++#define VK_PRIOR 0x21
++#define VK_NEXT 0x22
++#define VK_END 0x23
++#define VK_HOME 0x24
++#define VK_LEFT 0x25
++#define VK_UP 0x26
++#define VK_RIGHT 0x27
++#define VK_DOWN 0x28
++#define VK_SELECT 0x29
++#define VK_PRINT 0x2A
++#define VK_EXECUTE 0x2B
++#define VK_SNAPSHOT 0x2C
++#define VK_INSERT 0x2D
++#define VK_DELETE 0x2E
++#define VK_HELP 0x2F
++#define VK_LWIN 0x5B
++#define VK_RWIN 0x5C
++#define VK_APPS 0x5D
++#define VK_SLEEP 0x5F
++#define VK_NUMPAD0 0x60
++#define VK_NUMPAD1 0x61
++#define VK_NUMPAD2 0x62
++#define VK_NUMPAD3 0x63
++#define VK_NUMPAD4 0x64
++#define VK_NUMPAD5 0x65
++#define VK_NUMPAD6 0x66
++#define VK_NUMPAD7 0x67
++#define VK_NUMPAD8 0x68
++#define VK_NUMPAD9 0x69
++#define VK_MULTIPLY 0x6A
++#define VK_ADD 0x6B
++#define VK_SEPARATOR 0x6C
++#define VK_SUBTRACT 0x6D
++#define VK_DECIMAL 0x6E
++#define VK_DIVIDE 0x6F
++#define VK_F1 0x70
++#define VK_F2 0x71
++#define VK_F3 0x72
++#define VK_F4 0x73
++#define VK_F5 0x74
++#define VK_F6 0x75
++#define VK_F7 0x76
++#define VK_F8 0x77
++#define VK_F9 0x78
++#define VK_F10 0x79
++#define VK_F11 0x7A
++#define VK_F12 0x7B
++#define VK_F13 0x7C
++#define VK_F14 0x7D
++#define VK_F15 0x7E
++#define VK_F16 0x7F
++#define VK_F17 0x80
++#define VK_F18 0x81
++#define VK_F19 0x82
++#define VK_F20 0x83
++#define VK_F21 0x84
++#define VK_F22 0x85
++#define VK_F23 0x86
++#define VK_F24 0x87
++#define VK_NAVIGATION_VIEW 0x88
++#define VK_NAVIGATION_MENU 0x89
++#define VK_NAVIGATION_UP 0x8A
++#define VK_NAVIGATION_DOWN 0x8B
++#define VK_NAVIGATION_LEFT 0x8C
++#define VK_NAVIGATION_RIGHT 0x8D
++#define VK_NAVIGATION_ACCEPT 0x8E
++#define VK_NAVIGATION_CANCEL 0x8F
++#define VK_NUMLOCK 0x90
++#define VK_SCROLL 0x91
++#define VK_OEM_NEC_EQUAL 0x92
++#define VK_OEM_FJ_JISHO 0x92
++#define VK_OEM_FJ_MASSHOU 0x93
++#define VK_OEM_FJ_TOUROKU 0x94
++#define VK_OEM_FJ_LOYA 0x95
++#define VK_OEM_FJ_ROYA 0x96
++#define VK_LSHIFT 0xA0
++#define VK_RSHIFT 0xA1
++#define VK_LCONTROL 0xA2
++#define VK_RCONTROL 0xA3
++#define VK_LMENU 0xA4
++#define VK_RMENU 0xA5
++#define VK_BROWSER_BACK 0xA6
++#define VK_BROWSER_FORWARD 0xA7
++#define VK_BROWSER_REFRESH 0xA8
++#define VK_BROWSER_STOP 0xA9
++#define VK_BROWSER_SEARCH 0xAA
++#define VK_BROWSER_FAVORITES 0xAB
++#define VK_BROWSER_HOME 0xAC
++#define VK_VOLUME_MUTE 0xAD
++#define VK_VOLUME_DOWN 0xAE
++#define VK_VOLUME_UP 0xAF
++#define VK_MEDIA_NEXT_TRACK 0xB0
++#define VK_MEDIA_PREV_TRACK 0xB1
++#define VK_MEDIA_STOP 0xB2
++#define VK_MEDIA_PLAY_PAUSE 0xB3
++#define VK_LAUNCH_MAIL 0xB4
++#define VK_LAUNCH_MEDIA_SELECT 0xB5
++#define VK_LAUNCH_APP1 0xB6
++#define VK_LAUNCH_APP2 0xB7
++#define VK_OEM_1 0xBA
++#define VK_OEM_PLUS 0xBB
++#define VK_OEM_COMMA 0xBC
++#define VK_OEM_MINUS 0xBD
++#define VK_OEM_PERIOD 0xBE
++#define VK_OEM_2 0xBF
++#define VK_OEM_3 0xC0
++#define VK_GAMEPAD_A 0xC3
++#define VK_GAMEPAD_B 0xC4
++#define VK_GAMEPAD_X 0xC5
++#define VK_GAMEPAD_Y 0xC6
++#define VK_GAMEPAD_RIGHT_SHOULDER 0xC7
++#define VK_GAMEPAD_LEFT_SHOULDER 0xC8
++#define VK_GAMEPAD_LEFT_TRIGGER 0xC9
++#define VK_GAMEPAD_RIGHT_TRIGGER 0xCA
++#define VK_GAMEPAD_DPAD_UP 0xCB
++#define VK_GAMEPAD_DPAD_DOWN 0xCC
++#define VK_GAMEPAD_DPAD_LEFT 0xCD
++#define VK_GAMEPAD_DPAD_RIGHT 0xCE
++#define VK_GAMEPAD_MENU 0xCF
++#define VK_GAMEPAD_VIEW 0xD0
++#define VK_GAMEPAD_LEFT_THUMBSTICK_BUTTON 0xD1
++#define VK_GAMEPAD_RIGHT_THUMBSTICK_BUTTON 0xD2
++#define VK_GAMEPAD_LEFT_THUMBSTICK_UP 0xD3
++#define VK_GAMEPAD_LEFT_THUMBSTICK_DOWN 0xD4
++#define VK_GAMEPAD_LEFT_THUMBSTICK_RIGHT 0xD5
++#define VK_GAMEPAD_LEFT_THUMBSTICK_LEFT 0xD6
++#define VK_GAMEPAD_RIGHT_THUMBSTICK_UP 0xD7
++#define VK_GAMEPAD_RIGHT_THUMBSTICK_DOWN 0xD8
++#define VK_GAMEPAD_RIGHT_THUMBSTICK_RIGHT 0xD9
++#define VK_GAMEPAD_RIGHT_THUMBSTICK_LEFT 0xDA
++#define VK_OEM_4 0xDB
++#define VK_OEM_5 0xDC
++#define VK_OEM_6 0xDD
++#define VK_OEM_7 0xDE
++#define VK_OEM_8 0xDF
++#define VK_OEM_AX 0xE1
++#define VK_OEM_102 0xE2
++#define VK_ICO_HELP 0xE3
++#define VK_ICO_00 0xE4
++#define VK_PROCESSKEY 0xE5
++#define VK_ICO_CLEAR 0xE6
++#define VK_PACKET 0xE7
++#define VK_OEM_RESET 0xE9
++#define VK_OEM_JUMP 0xEA
++#define VK_OEM_PA1 0xEB
++#define VK_OEM_PA2 0xEC
++#define VK_OEM_PA3 0xED
++#define VK_OEM_WSCTRL 0xEE
++#define VK_OEM_CUSEL 0xEF
++#define VK_OEM_ATTN 0xF0
++#define VK_OEM_FINISH 0xF1
++#define VK_OEM_COPY 0xF2
++#define VK_OEM_AUTO 0xF3
++#define VK_OEM_ENLW 0xF4
++#define VK_OEM_BACKTAB 0xF5
++#define VK_ATTN 0xF6
++#define VK_CRSEL 0xF7
++#define VK_EXSEL 0xF8
++#define VK_EREOF 0xF9
++#define VK_PLAY 0xFA
++#define VK_ZOOM 0xFB
++#define VK_NONAME 0xFC
++#define VK_PA1 0xFD
++#define VK_OEM_CLEAR 0xFE
++
++// Nazwy rozszerzen Vulkan zwiazanych z Win32. Na Linuksie same rozszerzenia
++// nie sa dostepne, ale nazwy sa potrzebne do kompilacji tabeli rozszerzen.
++#ifndef VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME
++#define VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME "VK_EXT_full_screen_exclusive"
++#endif
++#ifndef VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME
++#define VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME "VK_KHR_external_memory_win32"
++#endif
++#ifndef VK_KHR_EXTERNAL_SEMAPHORE_WIN32_EXTENSION_NAME
++#define VK_KHR_EXTERNAL_SEMAPHORE_WIN32_EXTENSION_NAME "VK_KHR_external_semaphore_win32"
++#endif
++#ifndef VK_KHR_WIN32_SURFACE_EXTENSION_NAME
++#define VK_KHR_WIN32_SURFACE_EXTENSION_NAME "VK_KHR_win32_surface"
++#endif
++
++// Wbudowane operacje bitowe (odpowiedniki intrinsicow MSVC).
++#if defined(__x86_64__) || defined(__i386__)
++static inline unsigned short __popcnt16(unsigned short value) { return static_cast<unsigned short>(__builtin_popcount(value)); }
++static inline unsigned int __popcnt(unsigned int value) { return static_cast<unsigned int>(__builtin_popcount(value)); }
++static inline unsigned long long __popcnt64(unsigned long long value) { return static_cast<unsigned long long>(__builtin_popcountll(value)); }
++#endif
++
++// Wskazowka dla procesora w petli spinlock (odpowiednik YieldProcessor).
++#if defined(__i386__) || defined(__x86_64__)
++static inline void YieldProcessor() { __builtin_ia32_pause(); }
++#else
++static inline void YieldProcessor() { }
++#endif
++
++#endif // !_WIN32
+diff --git a/src/util/sync/sync_recursive.cpp b/src/util/sync/sync_recursive.cpp
+index ee6a126..c1d36c0 100644
+--- a/src/util/sync/sync_recursive.cpp
++++ b/src/util/sync/sync_recursive.cpp
+@@ -1,6 +1,14 @@
+ #include "sync_recursive.h"
+ #include "sync_spinlock.h"
+ 
++#ifndef _WIN32
++#include <unistd.h>
++#include <sys/syscall.h>
++static inline uint32_t GetCurrentThreadId() {
++  return static_cast<uint32_t>(::syscall(SYS_gettid));
++}
++#endif
++
+ namespace dxvk::sync {
+ 
+   void RecursiveSpinlock::lock() {
+diff --git a/src/util/sync/sync_spinlock.h b/src/util/sync/sync_spinlock.h
+index bfda93d..2f2f04f 100644
+--- a/src/util/sync/sync_spinlock.h
++++ b/src/util/sync/sync_spinlock.h
+@@ -4,6 +4,10 @@
+ 
+ #include "../thread.h"
+ 
++#ifndef _WIN32
++#include "../platform/win32_compat.h"
++#endif
++
+ #include "../util_bit.h"
+ #include "../util_likely.h"
+ 
+diff --git a/src/util/util_bit.h b/src/util/util_bit.h
+index d46a1eb..9e4da1e 100644
+--- a/src/util/util_bit.h
++++ b/src/util/util_bit.h
+@@ -99,7 +99,7 @@ namespace dxvk::bit {
+   }
+ 
+   inline uint32_t lzcnt(uint32_t n) {
+-    #if (defined(_MSC_VER) && !defined(__clang__)) || defined(__LZCNT__)
++    #if defined(_MSC_VER) && !defined(__clang__)
+     if (n == 0) return 32;
+     unsigned long r = 0;
+     _BitScanReverse(&r, n);
+diff --git a/src/util/util_env.cpp b/src/util/util_env.cpp
+index ea9f276..911d4ba 100644
+--- a/src/util/util_env.cpp
++++ b/src/util/util_env.cpp
+@@ -27,6 +27,7 @@
+ #include "config/config.h"
+ // NV-DXVK end
+ 
++#ifdef _WIN32
+ #include "./com/com_include.h"
+ #include <shellapi.h>
+ 
+@@ -35,6 +36,7 @@
+ #include <tlhelp32.h>
+ #include <Psapi.h>
+ #include <Shlwapi.h>
++#endif
+ // NV-DXVK start
+ #include <set>
+ #include <filesystem>
+@@ -44,6 +46,8 @@
+ namespace dxvk::env {
+   const char* kRenderingServerExeName = "NvRemixBridge.exe";
+ 
++#ifdef _WIN32
++
+   std::string getEnvVar(const char* name) {
+     // NV-DXVK start: Read values longer than MAX_PATH, such as lists of config paths
+     const std::wstring wideName = str::tows(name);
+@@ -331,4 +335,5 @@ namespace dxvk::env {
+   void openUrlInBrowser(const char* url) {
+     ShellExecuteA(nullptr, "open", url, nullptr, nullptr, SW_SHOWNORMAL);
+   }
++#endif // _WIN32
+ }
+diff --git a/src/util/util_fastops.cpp b/src/util/util_fastops.cpp
+index 7ca89d5..ecc76ce 100644
+--- a/src/util/util_fastops.cpp
++++ b/src/util/util_fastops.cpp
+@@ -20,11 +20,44 @@
+ * DEALINGS IN THE SOFTWARE.
+ */
+ #include <math.h>
+-#include <intrin.h>
++#include <cstring>
+ #include "util_math.h"
+ #include "util_fastops.h"
+ #include <algorithm>
++
++#ifdef _WIN32
++#include <intrin.h>
+ #include <ppl.h>
++#else
++#include <climits>
++#include <cpuid.h>
++#include <emmintrin.h>
++#include <smmintrin.h>
++#include <immintrin.h>
++#undef __cpuid
++
++#ifndef __forceinline
++#define __forceinline inline __attribute__((always_inline))
++#endif
++
++static inline void __cpuid(int result[4], int leaf) {
++  unsigned int a = 0, b = 0, c = 0, d = 0;
++  __get_cpuid(static_cast<unsigned int>(leaf), &a, &b, &c, &d);
++  result[0] = static_cast<int>(a);
++  result[1] = static_cast<int>(b);
++  result[2] = static_cast<int>(c);
++  result[3] = static_cast<int>(d);
++}
++
++namespace concurrency {
++  template <typename T, typename F>
++  void parallel_for(T first, T last, F&& func) {
++    for (T i = first; i < last; ++i) {
++      func(i);
++    }
++  }
++}
++#endif
+ 
+ #define SSE_ENABLE ((fast::g_simdSupportLevel != fast::SIMD::None) && 1)
+ 
+diff --git a/src/util/util_fastops.h b/src/util/util_fastops.h
+index 7f97c97..614d949 100644
+--- a/src/util/util_fastops.h
++++ b/src/util/util_fastops.h
+@@ -91,7 +91,7 @@ namespace fast {
+   template<typename T>
+   T findNthBit(const T num, const T n);
+ 
+-#if !defined(_M_X64) || defined(_M_ARM64EC)
++#if defined(_M_ARM64) || defined(_M_ARM64EC)
+   inline void matrix4_multiply(const float32_t* A, const float32_t* B, float32_t* C) {
+     float32x4_t C0 = vmovq_n_f32(0);
+     float32x4_t C1 = vmovq_n_f32(0);
+diff --git a/src/util/util_filesys.cpp b/src/util/util_filesys.cpp
+index 0a19def..404322c 100644
+--- a/src/util/util_filesys.cpp
++++ b/src/util/util_filesys.cpp
+@@ -24,7 +24,11 @@
+ 
+ #include "log/log.h"
+ 
++#ifdef _WIN32
+ #include <windows.h>
++#else
++#include <cstdlib>
++#endif
+ #include <sstream>
+ 
+ #if defined(REMIX_BRIDGE_CLIENT) || defined(REMIX_BRIDGE_SERVER)
+@@ -38,6 +42,7 @@ namespace dxvk::util {
+ namespace {
+ // Redefining anonymous version of dxvk util funcs to share with bridge w/o copying entire util_ files
+ std::string getEnvVar(const char* name) {
++#ifdef _WIN32
+   std::vector<char> result;
+   result.resize(MAX_PATH + 1);
+ 
+@@ -45,6 +50,10 @@ std::string getEnvVar(const char* name) {
+   result.resize(len);
+ 
+   return result.data();
++#else
++  const char* value = std::getenv(name);
++  return value != nullptr ? std::string(value) : std::string();
++#endif
+ }
+ inline void format1(std::stringstream&) { }
+ template<typename T, typename... Tx>
+diff --git a/src/util/util_fps_limiter.cpp b/src/util/util_fps_limiter.cpp
+index 7716500..344c428 100644
+--- a/src/util/util_fps_limiter.cpp
++++ b/src/util/util_fps_limiter.cpp
+@@ -137,6 +137,7 @@ namespace dxvk {
+ 
+ 
+   void FpsLimiter::initialize() {
++#ifdef _WIN32
+     HMODULE ntdll = ::GetModuleHandleW(L"ntdll.dll");
+ 
+     if (ntdll) {
+@@ -163,6 +164,10 @@ namespace dxvk {
+       // Assume 1ms sleep granularity by default
+       m_sleepGranularity = NtTimerDuration(10000);
+     }
++#else
++    // Linux: std::this_thread::sleep_for ma granularnosc rzedu 1 ms.
++    m_sleepGranularity = NtTimerDuration(10000);
++#endif
+ 
+     m_sleepThreshold = 4 * m_sleepGranularity;
+     m_lastFrame = dxvk::high_resolution_clock::now();
+diff --git a/src/util/util_fps_limiter.h b/src/util/util_fps_limiter.h
+index 9601dc9..20a754b 100644
+--- a/src/util/util_fps_limiter.h
++++ b/src/util/util_fps_limiter.h
+@@ -1,5 +1,9 @@
+ #pragma once
+ 
++#ifndef _WIN32
++#include "platform/win32_compat.h"
++#endif
++
+ #include "thread.h"
+ #include "util_time.h"
+ 
+diff --git a/src/util/util_keybind.h b/src/util/util_keybind.h
+index 5ff1444..b17b72f 100644
+--- a/src/util/util_keybind.h
++++ b/src/util/util_keybind.h
+@@ -23,7 +23,11 @@
+ 
+ #include "../util/xxHash/xxhash.h"
+ 
++#ifdef _WIN32
+ #include <windows.h>
++#else
++#include "platform/win32_compat.h"
++#endif
+ 
+ #include <array>
+ #include <unordered_map>
+diff --git a/src/util/util_matrix.h b/src/util/util_matrix.h
+index 2aa43ac..ec2f15b 100644
+--- a/src/util/util_matrix.h
++++ b/src/util/util_matrix.h
+@@ -222,8 +222,9 @@ namespace dxvk {
+ 
+   };
+   
++  template<>
+   inline Matrix4Base<float> Matrix4Base<float>::operator*(const Matrix4Base<float>& m2) const {
+-#if defined(_M_X64) && !defined(_M_ARM64EC)
++#if (defined(_M_X64) || defined(__x86_64__)) && !defined(_M_ARM64EC)
+     const auto& m1 = *this;
+ 
+     const auto& srcA0 = m1[0];
+@@ -242,11 +243,19 @@ namespace dxvk {
+     result[2] = srcA0 * srcB2[0] + srcA1 * srcB2[1] + srcA2 * srcB2[2] + srcA3 * srcB2[3];
+     result[3] = srcA0 * srcB3[0] + srcA1 * srcB3[1] + srcA2 * srcB3[2] + srcA3 * srcB3[3];
+     return result;
+-#else
++#elif defined(_M_ARM64) || defined(_M_ARM64EC)
+     // Not using Matrix4Base here to save on constructor
+     float32_t result[16];
+     fast::matrix4_multiply(&data[0].data[0], &m2.data[0].data[0], result);
+     return *reinterpret_cast<Matrix4Base<float>*>(result);
++#else
++    const auto& m1 = *this;
++    Matrix4Base<float> result;
++    result[0] = m1[0] * m2[0][0] + m1[1] * m2[0][1] + m1[2] * m2[0][2] + m1[3] * m2[0][3];
++    result[1] = m1[0] * m2[1][0] + m1[1] * m2[1][1] + m1[2] * m2[1][2] + m1[3] * m2[1][3];
++    result[2] = m1[0] * m2[2][0] + m1[1] * m2[2][1] + m1[2] * m2[2][2] + m1[3] * m2[2][3];
++    result[3] = m1[0] * m2[3][0] + m1[1] * m2[3][1] + m1[2] * m2[3][2] + m1[3] * m2[3][3];
++    return result;
+ #endif
+   }
+ 
+diff --git a/src/util/util_per_game_config.h b/src/util/util_per_game_config.h
+index b41edc2..a6bcf55 100644
+--- a/src/util/util_per_game_config.h
++++ b/src/util/util_per_game_config.h
+@@ -26,7 +26,11 @@
+ #include <iomanip>
+ #include <sstream>
+ #include <string>
++#ifdef _WIN32
+ #include <windows.h>
++#else
++#include "platform/win32_compat.h"
++#endif
+ 
+ #define XXH_INLINE_ALL
+ #include "xxHash/xxhash.h"
+@@ -38,6 +42,7 @@ namespace dxvk {
+   inline std::string perGameConfigFileName(const std::filesystem::path& gameRootPath) {
+     const auto canonicalRoot = std::filesystem::weakly_canonical(
+       std::filesystem::absolute(gameRootPath));
++#ifdef _WIN32
+     const std::wstring wide = canonicalRoot.wstring();
+     if (wide.empty()) {
+       return {};
+@@ -51,6 +56,12 @@ namespace dxvk {
+     if (!rootUtf8.empty() && rootUtf8.back() == '\0') {
+       rootUtf8.pop_back();
+     }
++#else
++    const std::string rootUtf8 = canonicalRoot.string();
++    if (rootUtf8.empty()) {
++      return {};
++    }
++#endif
+     const XXH64_hash_t dirHash = XXH3_64bits(rootUtf8.data(), rootUtf8.size());
+     std::stringstream ss;
+     ss << std::hex << std::setfill('0') << std::setw(16) << dirHash << ".conf";
+diff --git a/src/util/util_string.cpp b/src/util/util_string.cpp
+index 3a8fdd2..2661256 100644
+--- a/src/util/util_string.cpp
++++ b/src/util/util_string.cpp
+@@ -21,6 +21,7 @@
+ */
+ #include "util_string.h"
+ #include <iomanip>
++#include <cstring>
+ // NV-DXVK start: JSON values
+ #include <charconv>
+ #include <cmath>
+@@ -28,6 +29,7 @@
+ // NV-DXVK end
+ 
+ namespace dxvk::str {
++#ifdef _WIN32
+   std::string fromws(const WCHAR *ws) {
+     size_t len = ::WideCharToMultiByte(CP_UTF8,
+       0, ws, -1, nullptr, 0, nullptr, nullptr);
+@@ -66,6 +68,88 @@ namespace dxvk::str {
+       &result.at(0), len);
+     return result;
+   }
++#else
++  namespace {
++    void appendUtf8(std::string& out, uint32_t cp) {
++      if (cp <= 0x7F) {
++        out.push_back(static_cast<char>(cp));
++      } else if (cp <= 0x7FF) {
++        out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
++        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
++      } else if (cp <= 0xFFFF) {
++        out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
++        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
++        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
++      } else {
++        out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
++        out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
++        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
++        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
++      }
++    }
++
++    uint32_t decodeUtf8(const char*& it, const char* end) {
++      const unsigned char c = static_cast<unsigned char>(*it++);
++      if (c < 0x80) {
++        return c;
++      }
++      int extra = 0;
++      uint32_t cp = 0;
++      if ((c & 0xE0) == 0xC0) { extra = 1; cp = c & 0x1F; }
++      else if ((c & 0xF0) == 0xE0) { extra = 2; cp = c & 0x0F; }
++      else if ((c & 0xF8) == 0xF0) { extra = 3; cp = c & 0x07; }
++      else { return 0xFFFD; }
++      for (int i = 0; i < extra; ++i) {
++        if (it == end || (static_cast<unsigned char>(*it) & 0xC0) != 0x80) {
++          return 0xFFFD;
++        }
++        cp = (cp << 6) | (static_cast<unsigned char>(*it++) & 0x3F);
++      }
++      return cp;
++    }
++  }
++
++  std::string fromws(const WCHAR *ws) {
++    std::string result;
++    if (ws == nullptr) {
++      return result;
++    }
++    while (*ws != 0) {
++      appendUtf8(result, static_cast<uint32_t>(*ws++));
++    }
++    return result;
++  }
++
++  void tows(const char* mbs, WCHAR* wcs, size_t wcsLen) {
++    if (wcs == nullptr || wcsLen == 0) {
++      return;
++    }
++    if (mbs == nullptr) {
++      wcs[0] = 0;
++      return;
++    }
++    const char* it = mbs;
++    const char* end = mbs + std::strlen(mbs);
++    size_t written = 0;
++    while (it != end && written + 1 < wcsLen) {
++      wcs[written++] = static_cast<WCHAR>(decodeUtf8(it, end));
++    }
++    wcs[written] = 0;
++  }
++
++  std::wstring tows(const char* mbs) {
++    std::wstring result;
++    if (mbs == nullptr) {
++      return result;
++    }
++    const char* it = mbs;
++    const char* end = mbs + std::strlen(mbs);
++    while (it != end) {
++      result.push_back(static_cast<WCHAR>(decodeUtf8(it, end)));
++    }
++    return result;
++  }
++#endif
+ 
+   std::vector<std::string> split(std::string value, const char delimiter) {
+     std::vector<std::string> result;
+@@ -182,12 +266,14 @@ namespace dxvk::str {
+     if (input.empty()) {
+       return input;
+     }
++#ifdef _WIN32
+     int wideLen = ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+       input.c_str(), -1, nullptr, 0);
+     if (wideLen > 0) {
+       // Input is valid UTF-8, return as-is
+       return input;
+     }
++#endif
+     // Input contains invalid UTF-8 sequences; strip only the invalid bytes
+     std::string result;
+     result.reserve(input.size());
+diff --git a/src/util/util_version.h b/src/util/util_version.h
+index f632596..401ff99 100644
+--- a/src/util/util_version.h
++++ b/src/util/util_version.h
+@@ -21,6 +21,10 @@
+ */
+ #pragma once
+ 
++#ifndef _WIN32
++#include "platform/win32_compat.h"
++#endif
++
+ #include <stdint.h>
+ 
+ namespace version {
+diff --git a/src/vulkan/vulkan_loader.h b/src/vulkan/vulkan_loader.h
+index 58a04fb..1331896 100644
+--- a/src/vulkan/vulkan_loader.h
++++ b/src/vulkan/vulkan_loader.h
+@@ -24,7 +24,15 @@
+ #include "../util/rc/util_rc.h"
+ #include "../util/rc/util_rc_ptr.h"
+ 
++#ifdef _WIN32
+ #define VK_USE_PLATFORM_WIN32_KHR 1
++#else
++// Natywna sciezka Linuksa: powierzchnie obsluguje warstwa WSI (SDL/X11),
++// a naglowek Vulkan nie wymaga wtedy windows.h.
++#if defined(DXVK_WSI_XCB) && !defined(VK_USE_PLATFORM_XCB_KHR)
++#define VK_USE_PLATFORM_XCB_KHR 1
++#endif
++#endif
+ #include <vulkan/vulkan.h>
+ 
+ #define VULKAN_FN(name) \

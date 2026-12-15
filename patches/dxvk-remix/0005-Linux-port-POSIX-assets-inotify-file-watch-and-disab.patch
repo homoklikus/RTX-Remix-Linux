@@ -1,0 +1,759 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RTX Remix Linux port <port@localhost>
+Date: Mon, 14 Dec 2026 11:47:38 +0100
+Subject: [PATCH 05/30] Linux port: POSIX assets, inotify file watch and
+ disabled NVIDIA layers
+
+- AssetDataManager: POSIX open/fstat/mmap/munmap with size checks and error
+  handling; Windows path preserved.
+- FileWatch: inotify backend with texture hot-reload callbacks and clean
+  thread/fd shutdown.
+- Add Linux backends for ImGUI (no overlay), NGX (features unavailable),
+  Aftermath (disabled), keeping successful operations honest.
+- Missing references of the full runtime reduced from 546 to 77.
+---
+ src/dxvk/imgui/dxvk_imgui_linux.cpp           |  38 +++
+ .../rtx_render/rtx_asset_data_manager.cpp     |  67 ++++
+ src/dxvk/rtx_render/rtx_file_watch_linux.cpp  | 301 ++++++++++++++++++
+ src/dxvk/rtx_render/rtx_ngx_wrapper_linux.cpp | 184 +++++++++++
+ src/util/platform/win32_compat.h              |  30 ++
+ src/util/util_aftermath_linux.cpp             |  21 ++
+ 6 files changed, 641 insertions(+)
+ create mode 100644 src/dxvk/imgui/dxvk_imgui_linux.cpp
+ create mode 100644 src/dxvk/rtx_render/rtx_file_watch_linux.cpp
+ create mode 100644 src/dxvk/rtx_render/rtx_ngx_wrapper_linux.cpp
+ create mode 100644 src/util/util_aftermath_linux.cpp
+
+diff --git a/src/dxvk/imgui/dxvk_imgui_linux.cpp b/src/dxvk/imgui/dxvk_imgui_linux.cpp
+new file mode 100644
+index 0000000..7927bc6
+--- /dev/null
++++ b/src/dxvk/imgui/dxvk_imgui_linux.cpp
+@@ -0,0 +1,38 @@
++/*
++* Natywna warstwa UI (ImGUI) dla Linuksa.
++*
++* Pelny overlay ImGui wymaga okna Win32 (kursory, okna warstwowe). W natywnym
++* runtime offscreen UI nie jest tworzone; dostarczamy tylko symbole wymagane
++* przez rejestracje opcji RTX, aby renderer dzialal bez interfejsu.
++* checkHotkeyState zawsze zwraca false (brak klawiatury/hotkeyow).
++*/
++#include "dxvk_imgui.h"
++#include "dxvk_imgui_about.h"
++#include "dxvk_imgui_capture.h"
++#include "dxvk_imgui_first_use_guide.h"
++#include "dxvk_imgui_splash.h"
++#include "../rtx_render/rtx_overlay_window.h"
++#include "../rtx_render/graph/rtx_graph_gui.h"
++
++#include "../util/log/log.h"
++#include "../util/util_string.h"
++
++namespace dxvk {
++
++ImGUI::ImGUI(DxvkDevice*) { }
++ImGUI::~ImGUI() = default;
++
++void ImGUI::onThemeChange(DxvkDevice*) { }
++void ImGUI::onBackgroundAlphaChange(DxvkDevice*) { }
++
++bool ImGUI::checkHotkeyState(const VirtualKeys&, const bool) {
++  return false;
++}
++
++void ImGUI::SetFogStates(const fast_unordered_cache<FogState>&, XXH64_hash_t) { }
++
++void ImGUI::showToast(const std::string& text, const std::string& subText) {
++  Logger::info(str::format("[UI] ", text, subText.empty() ? "" : " - ", subText));
++}
++
++}
+diff --git a/src/dxvk/rtx_render/rtx_asset_data_manager.cpp b/src/dxvk/rtx_render/rtx_asset_data_manager.cpp
+index c083dd8..95841fe 100644
+--- a/src/dxvk/rtx_render/rtx_asset_data_manager.cpp
++++ b/src/dxvk/rtx_render/rtx_asset_data_manager.cpp
+@@ -31,7 +31,15 @@
+ #ifdef WITH_RTXIO
+ #include <rtxio/rtxioCompression.h>
+ #endif
++#ifdef _WIN32
+ #include <shlwapi.h>
++#else
++#include <fcntl.h>
++#include <sys/mman.h>
++#include <sys/stat.h>
++#include <unistd.h>
++#include <mutex>
++#endif
+ 
+ namespace dxvk {
+ 
+@@ -266,8 +274,16 @@ namespace dxvk {
+   };
+ 
+   class DdsTextureData : public DdsFileParser, public AssetData {
++#ifdef _WIN32
+     HANDLE m_hFile{};
+     HANDLE m_hMapping{};
++#else
++    std::once_flag m_mapOnce;
++    bool m_mapOk = false;
++    int m_fd = -1;
++    void* m_map = nullptr;
++    size_t m_mapSize = 0;
++#endif
+     const uint8_t* m_lpBaseAddress{};
+ 
+   private:
+@@ -296,6 +312,7 @@ namespace dxvk {
+         Logger::warn(str::format("Corrupted DDS file discovered: ", m_filename));
+         return nullptr;
+       }
++#ifdef _WIN32
+       if (!m_hFile) {
+         // NOTE: relaxing the share mode from 0 (no sharing) to FILE_SHARE_READ,
+         //       so that other CreateFile calls in this process and other processes can still open it for reading;
+@@ -330,7 +347,45 @@ namespace dxvk {
+         m_hMapping = hMapping;
+         m_lpBaseAddress = (const uint8_t*)lpBaseAddress;
+       }
++#else
++      // POSIX: mapowanie pliku przez mmap, mapowane raz na instancje AssetData.
++      std::call_once(m_mapOnce, [this]() {
++        const int fd = ::open(m_filename.c_str(), O_RDONLY | O_CLOEXEC);
++        if (fd < 0) {
++          ONCE(Logger::warn(str::format("open fail: ", m_filename, " (errno ", errno, ")")));
++          return;
++        }
++
++        struct stat st = {};
++        if (::fstat(fd, &st) != 0 || st.st_size <= 0) {
++          ONCE(Logger::warn(str::format("fstat fail: ", m_filename)));
++          ::close(fd);
++          return;
++        }
++        if (static_cast<long>(st.st_size) != m_fileSize) {
++          ONCE(Logger::warn(str::format("DDS size changed on disk: ", m_filename)));
++          ::close(fd);
++          return;
++        }
++
++        void* map = ::mmap(nullptr, static_cast<size_t>(st.st_size), PROT_READ, MAP_PRIVATE, fd, 0);
++        if (map == MAP_FAILED) {
++          ONCE(Logger::warn(str::format("mmap fail: ", m_filename)));
++          ::close(fd);
++          return;
++        }
++
++        m_fd = fd;
++        m_map = map;
++        m_mapSize = static_cast<size_t>(st.st_size);
++        m_lpBaseAddress = static_cast<const uint8_t*>(map);
++        m_mapOk = true;
++      });
+ 
++      if (!m_mapOk) {
++        return nullptr;
++      }
++#endif
+       return m_lpBaseAddress + dataOffset;
+     }
+ 
+@@ -338,6 +393,7 @@ namespace dxvk {
+     }
+ 
+     void releaseSource() override {
++#ifdef _WIN32
+       if (m_hFile) {
+         UnmapViewOfFile(m_lpBaseAddress);
+         CloseHandle(m_hMapping);
+@@ -346,6 +402,17 @@ namespace dxvk {
+         m_hMapping = nullptr;
+         m_lpBaseAddress = nullptr;
+       }
++#else
++      if (m_mapOk) {
++        ::munmap(m_map, m_mapSize);
++        ::close(m_fd);
++        m_map = nullptr;
++        m_mapSize = 0;
++        m_fd = -1;
++        m_lpBaseAddress = nullptr;
++        m_mapOk = false;
++      }
++#endif
+ 
+       closeHandle();
+     }
+diff --git a/src/dxvk/rtx_render/rtx_file_watch_linux.cpp b/src/dxvk/rtx_render/rtx_file_watch_linux.cpp
+new file mode 100644
+index 0000000..996e6df
+--- /dev/null
++++ b/src/dxvk/rtx_render/rtx_file_watch_linux.cpp
+@@ -0,0 +1,301 @@
++/*
++* Natywny backend FileWatch dla Linuksa (inotify).
++*
++* Zachowuje publiczny interfejs i semantyke wersji Windows:
++*  - obserwacja katalogow (installDir / removeAllWatchDirs),
++*  - rejestracja tekstur do przeladowania (watchTexture),
++*  - callbacki zmian plikow (add/removeFileChangedCallback),
++*  - watek obserwujacy z mozliwoscia zatrzymania.
++*
++* Zdarzenia IN_MODIFY / IN_CLOSE_WRITE / IN_MOVED_TO / IN_CREATE / IN_DELETE
++* powoduja powiadomienie callbackow i requestHotReload dla tekstur.
++*/
++#include "rtx_file_watch.h"
++
++#include "dxvk_device.h"
++#include "rtx_texture.h"
++#include "rtx_texture_manager.h"
++#include "rtx_options.h"
++
++#include <atomic>
++#include <map>
++#include <memory>
++#include <mutex>
++#include <thread>
++#include <unordered_map>
++#include <vector>
++
++#include <sys/inotify.h>
++#include <unistd.h>
++#include <poll.h>
++#include <errno.h>
++
++namespace {
++
++std::filesystem::path makeCanonicalPath(const std::filesystem::path& rawPath) {
++  std::error_code ec;
++  auto canonical = std::filesystem::canonical(rawPath, ec);
++  if (ec) {
++    dxvk::Logger::warn(dxvk::str::format("filewatch: canonical fail: ", rawPath.string(), " (", ec.message(), ")"));
++    return {};
++  }
++  return canonical;
++}
++
++struct WatchFile {
++  std::vector<dxvk::Rc<dxvk::ManagedTexture>> texturesReferencingFile;
++};
++
++struct WatchDir {
++  std::filesystem::path dirpath;
++  int wd = -1;
++  std::unordered_map<std::filesystem::path, WatchFile> files;
++};
++
++} // namespace
++
++namespace dxvk {
++
++struct FileWatchTexturesImpl {
++  std::mutex mutex;
++  std::vector<std::unique_ptr<WatchDir>> dirs;
++  std::unordered_map<int, WatchDir*> wdToDir;
++
++  std::atomic<RtxTextureManager*> textureManager{nullptr};
++  std::map<FileWatch::FileWatchCallbackId, FileWatch::FileChangedFn> callbacks;
++
++  std::atomic<bool> stop{false};
++  int inotifyFd = -1;
++};
++
++FileWatch::FileWatch() {
++  m_impl = std::make_unique<FileWatchTexturesImpl>();
++  m_impl->inotifyFd = ::inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
++  if (m_impl->inotifyFd < 0) {
++    Logger::err(str::format("filewatch: inotify_init1 failed (errno ", errno, ")"));
++  }
++
++  m_fileCheckingThread = std::make_unique<dxvk::thread>([impl = m_impl.get()] {
++    env::setThreadName("rtx-texture-filewatch");
++
++    std::vector<uint8_t> buffer(64 * 1024);
++
++    while (!impl->stop.load(std::memory_order_acquire)) {
++      const int timeoutMs = static_cast<int>(std::clamp(
++        RtxOptions::TextureManager::hotReloadRateMs(), 10U, 10'000U));
++
++      if (impl->inotifyFd < 0) {
++        std::this_thread::sleep_for(std::chrono::milliseconds(timeoutMs));
++        continue;
++      }
++
++      pollfd pfd = { impl->inotifyFd, POLLIN, 0 };
++      const int pollResult = ::poll(&pfd, 1, timeoutMs);
++      if (pollResult <= 0 || (pfd.revents & POLLIN) == 0) {
++        continue;
++      }
++
++      const ssize_t length = ::read(impl->inotifyFd, buffer.data(), buffer.size());
++      if (length <= 0) {
++        continue;
++      }
++
++      ssize_t offset = 0;
++      while (offset + static_cast<ssize_t>(sizeof(inotify_event)) <= length) {
++        const auto* event = reinterpret_cast<const inotify_event*>(buffer.data() + offset);
++        offset += static_cast<ssize_t>(sizeof(inotify_event) + event->len);
++
++        if ((event->mask & IN_IGNORED) != 0) {
++          continue;
++        }
++
++        WatchDir* watchDir = nullptr;
++        {
++          std::lock_guard<std::mutex> lock(impl->mutex);
++          auto it = impl->wdToDir.find(event->wd);
++          if (it != impl->wdToDir.end()) {
++            watchDir = it->second;
++          }
++        }
++        if (watchDir == nullptr) {
++          continue;
++        }
++
++        std::filesystem::path absPath = watchDir->dirpath;
++        if (event->len > 0 && event->name[0] != 0) {
++          absPath /= event->name;
++        }
++
++        std::vector<Rc<ManagedTexture>> textures;
++        std::vector<FileWatch::FileChangedFn> callbackFns;
++        {
++          std::lock_guard<std::mutex> lock(impl->mutex);
++          auto fileIt = watchDir->files.find(absPath);
++          if (fileIt != watchDir->files.end()) {
++            textures = fileIt->second.texturesReferencingFile;
++          }
++          for (const auto& entry : impl->callbacks) {
++            callbackFns.push_back(entry.second);
++          }
++        }
++
++        for (const auto& fn : callbackFns) {
++          fn(absPath);
++        }
++
++        if (!textures.empty()) {
++          Logger::info(str::format("filewatch: file changed, reloading ",
++                                   textures.size(), " managed textures: ", absPath.string()));
++          RtxTextureManager* manager = impl->textureManager.load(std::memory_order_acquire);
++          if (manager != nullptr) {
++            for (const auto& texture : textures) {
++              manager->requestHotReload(texture);
++            }
++          }
++        }
++      }
++    }
++  });
++  m_fileCheckingThread->set_priority(ThreadPriority::Lowest);
++}
++
++FileWatch::~FileWatch() {
++  if (m_impl) {
++    m_impl->stop.store(true, std::memory_order_release);
++  }
++  if (m_fileCheckingThread && m_fileCheckingThread->joinable()) {
++    m_fileCheckingThread->join();
++  }
++  if (m_impl) {
++    for (const auto& dir : m_impl->dirs) {
++      if (dir->wd >= 0 && m_impl->inotifyFd >= 0) {
++        ::inotify_rm_watch(m_impl->inotifyFd, dir->wd);
++      }
++    }
++    if (m_impl->inotifyFd >= 0) {
++      ::close(m_impl->inotifyFd);
++      m_impl->inotifyFd = -1;
++    }
++  }
++}
++
++void FileWatch::setTextureManager(RtxTextureManager* textureManager) {
++  auto lock = std::unique_lock{m_mutex};
++  m_impl->textureManager.store(textureManager, std::memory_order_release);
++}
++
++void FileWatch::clearTextureManager(RtxTextureManager* textureManager) {
++  auto lock = std::unique_lock{m_mutex};
++  if (m_impl == nullptr) {
++    return;
++  }
++  RtxTextureManager* expected = textureManager;
++  m_impl->textureManager.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel);
++
++  auto lockImpl = std::unique_lock{m_impl->mutex};
++  for (auto& dir : m_impl->dirs) {
++    for (auto& [path, file] : dir->files) {
++      file.texturesReferencingFile.clear();
++    }
++  }
++}
++
++void FileWatch::installDir(const char* dirpath) {
++  if (dirpath == nullptr || dirpath[0] == 0) {
++    return;
++  }
++  auto canonical = makeCanonicalPath(dirpath);
++  if (canonical.empty() || m_impl->inotifyFd < 0) {
++    return;
++  }
++
++  std::lock_guard<std::mutex> lock(m_impl->mutex);
++  for (const auto& dir : m_impl->dirs) {
++    if (dir->dirpath == canonical) {
++      return;
++    }
++  }
++
++  const int wd = ::inotify_add_watch(m_impl->inotifyFd, canonical.c_str(),
++    IN_MODIFY | IN_CLOSE_WRITE | IN_ATTRIB | IN_CREATE | IN_DELETE |
++    IN_MOVED_FROM | IN_MOVED_TO | IN_MOVE_SELF | IN_DELETE_SELF);
++  if (wd < 0) {
++    Logger::warn(str::format("filewatch: inotify_add_watch failed: ", canonical.string(),
++                             " (errno ", errno, ")"));
++    return;
++  }
++
++  auto dir = std::make_unique<WatchDir>();
++  dir->dirpath = canonical;
++  dir->wd = wd;
++  m_impl->wdToDir[wd] = dir.get();
++  m_impl->dirs.push_back(std::move(dir));
++  Logger::info(str::format("filewatch: watching ", canonical.string()));
++}
++
++void FileWatch::removeAllWatchDirs() {
++  std::lock_guard<std::mutex> lock(m_impl->mutex);
++  for (const auto& dir : m_impl->dirs) {
++    if (dir->wd >= 0 && m_impl->inotifyFd >= 0) {
++      ::inotify_rm_watch(m_impl->inotifyFd, dir->wd);
++    }
++    m_impl->wdToDir.erase(dir->wd);
++  }
++  m_impl->dirs.clear();
++}
++
++void FileWatch::watchTexture(RtxTextureManager* textureManager, const Rc<ManagedTexture>& tex) {
++  if (tex == nullptr || !RtxOptions::TextureManager::hotReload()) {
++    return;
++  }
++
++  if (tex->m_assetData == nullptr) {
++    return;
++  }
++  const char* path = tex->m_assetData->info().filename;
++  if (path == nullptr || path[0] == 0) {
++    return;
++  }
++
++  const auto canonical = makeCanonicalPath(path);
++  if (canonical.empty()) {
++    return;
++  }
++
++  installDir(canonical.parent_path().c_str());
++
++  std::lock_guard<std::mutex> lock(m_impl->mutex);
++  WatchDir* watchDir = nullptr;
++  for (const auto& dir : m_impl->dirs) {
++    if (dir->dirpath == canonical.parent_path()) {
++      watchDir = dir.get();
++      break;
++    }
++  }
++  if (watchDir == nullptr) {
++    return;
++  }
++
++  auto& file = watchDir->files[canonical];
++  for (const auto& existing : file.texturesReferencingFile) {
++    if (existing.ptr() == tex.ptr()) {
++      return;
++    }
++  }
++  file.texturesReferencingFile.push_back(tex);
++}
++
++FileWatch::FileWatchCallbackId FileWatch::addFileChangedCallback(FileChangedFn fn) {
++  std::lock_guard<std::mutex> lock(m_impl->mutex);
++  static std::atomic<FileWatchCallbackId> nextId{1};
++  const FileWatchCallbackId id = nextId.fetch_add(1, std::memory_order_relaxed);
++  m_impl->callbacks.emplace(id, std::move(fn));
++  return id;
++}
++
++void FileWatch::removeFileChangedCallback(FileWatchCallbackId id) {
++  std::lock_guard<std::mutex> lock(m_impl->mutex);
++  m_impl->callbacks.erase(id);
++}
++
++} // namespace dxvk
+diff --git a/src/dxvk/rtx_render/rtx_ngx_wrapper_linux.cpp b/src/dxvk/rtx_render/rtx_ngx_wrapper_linux.cpp
+new file mode 100644
+index 0000000..3848516
+--- /dev/null
++++ b/src/dxvk/rtx_render/rtx_ngx_wrapper_linux.cpp
+@@ -0,0 +1,184 @@
++/*
++* Natywna warstwa NGX (DLSS/DLSS-RR/DLFG/Neural Rendering) dla Linuksa.
++*
++* Biblioteki NVIDIA NGX sa dostepne wylacznie dla Windows. Na Linuksie
++* funkcje te sa jawnie niedostepne: konteksty nie inicjalizuja sie, zapytania
++* zwracaja false, a evaluate nie jest wywolywane. Nie jest to atrapa sukcesu —
++* kazda operacja raportuje brak wsparcia.
++*/
++#include "rtx_ngx_wrapper.h"
++
++#include "../util/log/log.h"
++#include "../util/util_string.h"
++
++namespace dxvk {
++
++namespace {
++std::atomic<bool> s_failureLogged{false};
++}
++
++void showNGXFeatureFailure(const DxvkDevice*, const std::string& title, const std::string& action) {
++  if (!s_failureLogged.exchange(true, std::memory_order_acq_rel)) {
++    Logger::warn(str::format("[NGX] ", title, ": ", action,
++                             " (NGX niedostepny na Linuksie)"));
++  }
++}
++
++NGXContext::NGXContext(DxvkDevice* device)
++  : m_device(device) {
++  m_initialized = false;
++  m_supportsDLSS = false;
++  m_supportsDLFG = false;
++  m_supportsRayReconstruction = false;
++  m_supportsDlssNeuralRendering = false;
++  m_initializationComplete.store(true, std::memory_order_release);
++  Logger::info("[NGX] NVIDIA NGX/DLSS niedostepny na Linuksie; funkcje opcjonalne wylaczone.");
++}
++
++void NGXContext::shutdown() {
++  m_initialized = false;
++}
++
++void NGXContext::waitForInitialization() const {
++}
++
++bool NGXContext::initialize() {
++  return false;
++}
++
++bool NGXContext::checkDLSSSupport(NVSDK_NGX_Parameter*) {
++  return false;
++}
++
++bool NGXContext::checkDlssNeuralRenderingSupport(NVSDK_NGX_Parameter*) {
++  return false;
++}
++
++void NGXContext::checkDLFGSupport(NVSDK_NGX_Parameter*) {
++}
++
++std::unique_ptr<NGXDLSSContext> NGXContext::createDLSSContext() {
++  return nullptr;
++}
++
++std::unique_ptr<NGXRayReconstructionContext> NGXContext::createRayReconstructionContext() {
++  return nullptr;
++}
++
++std::unique_ptr<NGXDLFGContext> NGXContext::createDLFGContext() {
++  return nullptr;
++}
++
++std::unique_ptr<NGXNeuralRenderingContext> NGXContext::createDlssNeuralRenderingContext() {
++  return nullptr;
++}
++
++NGXFeatureContext::NGXFeatureContext(DxvkDevice* device)
++  : m_device(device) {
++}
++
++NGXFeatureContext::~NGXFeatureContext() = default;
++
++#ifdef NVSDK_NGX_DEFS_H
++NGXDLSSContext::NGXDLSSContext(DxvkDevice* device)
++  : NGXFeatureContext(device) {
++}
++
++NGXDLSSContext::~NGXDLSSContext() {
++  releaseNGXFeature();
++}
++
++bool NGXDLSSContext::initialize(Rc<DxvkContext>, uint32_t[2], uint32_t[2], bool, bool, bool, bool,
++                                NVSDK_NGX_DLSS_Hint_Render_Preset, NVSDK_NGX_PerfQuality_Value) {
++  return false;
++}
++
++bool NGXDLSSContext::evaluateDLSS(Rc<DxvkContext>, const NGXBuffers&, const NGXSettings&) const {
++  return false;
++}
++
++bool NGXDLSSContext::queryOptimalSettings(const uint32_t[2], NVSDK_NGX_PerfQuality_Value, OptimalSettings&) const {
++  return false;
++}
++
++void NGXDLSSContext::releaseNGXFeature() {
++  m_featureDLSS = nullptr;
++  m_initialized = false;
++}
++#endif
++
++#ifdef NVSDK_NGX_DEFS_DLSSD_H
++NGXRayReconstructionContext::NGXRayReconstructionContext(DxvkDevice* device)
++  : NGXFeatureContext(device) {
++}
++
++NGXRayReconstructionContext::~NGXRayReconstructionContext() {
++  releaseNGXFeature();
++}
++
++bool NGXRayReconstructionContext::initialize(Rc<DxvkContext>, uint32_t[2], uint32_t[2], bool, bool, bool, bool,
++                                             NVSDK_NGX_RayReconstruction_Hint_Render_Preset, NVSDK_NGX_PerfQuality_Value) {
++  return false;
++}
++
++bool NGXRayReconstructionContext::queryOptimalSettings(const uint32_t[2], NVSDK_NGX_PerfQuality_Value, QuerySettings&) const {
++  return false;
++}
++
++bool NGXRayReconstructionContext::evaluateRayReconstruction(Rc<DxvkContext>, const NGXBuffers&, const NGXSettings&) const {
++  return false;
++}
++
++void NGXRayReconstructionContext::releaseNGXFeature() {
++  m_featureRayReconstruction = nullptr;
++  m_initialized = false;
++}
++#endif
++
++#ifdef NVSDK_NGX_DEFS_DLSSG_H
++NGXDLFGContext::NGXDLFGContext(DxvkDevice* device)
++  : NGXFeatureContext(device) {
++}
++
++NGXDLFGContext::~NGXDLFGContext() {
++  releaseNGXFeature();
++}
++
++bool NGXDLFGContext::initialize(Rc<DxvkContext>, VkCommandBuffer, uint32_t[2], VkFormat, bool) {
++  return false;
++}
++
++NGXDLFGContext::EvaluateResult NGXDLFGContext::evaluate(
++    Rc<DxvkContext>, VkCommandBuffer, Rc<DxvkImageView>, Rc<DxvkImageView>, Rc<DxvkImageView>,
++    Rc<DxvkImageView>, const RtCamera&, Vector2, uint32_t, uint32_t, bool) {
++  return EvaluateResult::Failure;
++}
++
++void NGXDLFGContext::releaseNGXFeature() {
++  m_feature = nullptr;
++}
++#endif
++
++#ifdef NVSDK_NGX_DEFS_H
++NGXNeuralRenderingContext::NGXNeuralRenderingContext(DxvkDevice* device)
++  : NGXFeatureContext(device) {
++}
++
++NGXNeuralRenderingContext::~NGXNeuralRenderingContext() {
++  releaseNGXFeature();
++}
++
++void NGXNeuralRenderingContext::initialize(Rc<DxvkContext>, const uint32_t[2], bool) {
++}
++
++bool NGXNeuralRenderingContext::evaluateNeuralRendering(Rc<DxvkContext>, const NGXNeuralRenderingBuffers&, const NGXNeuralRenderingSettings&) const {
++  return false;
++}
++
++void NGXNeuralRenderingContext::releaseNGXFeature() {
++  m_neuralRenderingFeature = nullptr;
++  m_initialized = false;
++}
++#endif
++
++}
+diff --git a/src/util/platform/win32_compat.h b/src/util/platform/win32_compat.h
+index 2127737..37d0b1c 100644
+--- a/src/util/platform/win32_compat.h
++++ b/src/util/platform/win32_compat.h
+@@ -14,6 +14,7 @@
+ #include <cstdio>
+ #include <cstring>
+ #include <strings.h>
++#include <cwctype>
+ #include <unistd.h>
+ #include <cwchar>
+ #include <cstdlib>
+@@ -122,6 +123,35 @@ inline int strcat_s(char (&dst)[N], const char* src) {
+   return 0;
+ }
+ 
++inline int _stricmp(const char* a, const char* b) { return ::strcasecmp(a, b); }
++
++// Naturalna (case-insensitive) porownywarka sciezek, odpowiednik StrCmpLogicalW.
++inline int StrCmpLogicalW(const wchar_t* a, const wchar_t* b) {
++  if (a == nullptr || b == nullptr) {
++    return (a == b) ? 0 : (a == nullptr ? -1 : 1);
++  }
++  while (*a != 0 && *b != 0) {
++    if (iswdigit(*a) && iswdigit(*b)) {
++      unsigned long long na = 0, nb = 0;
++      while (iswdigit(*a)) { na = na * 10 + static_cast<unsigned>(*a - L'0'); ++a; }
++      while (iswdigit(*b)) { nb = nb * 10 + static_cast<unsigned>(*b - L'0'); ++b; }
++      if (na != nb) {
++        return na < nb ? -1 : 1;
++      }
++      continue;
++    }
++    const wint_t ca = towlower(*a);
++    const wint_t cb = towlower(*b);
++    if (ca != cb) {
++      return ca < cb ? -1 : 1;
++    }
++    ++a;
++    ++b;
++  }
++  if (*a == 0 && *b == 0) return 0;
++  return *a == 0 ? -1 : 1;
++}
++
+ inline void Sleep(unsigned long milliseconds) {
+   std::this_thread::sleep_for(std::chrono::milliseconds(milliseconds));
+ }
+diff --git a/src/util/util_aftermath_linux.cpp b/src/util/util_aftermath_linux.cpp
+new file mode 100644
+index 0000000..53e7a86
+--- /dev/null
++++ b/src/util/util_aftermath_linux.cpp
+@@ -0,0 +1,21 @@
++/*
++* Natywna warstwa Aftermath dla Linuksa.
++* Aftermath (GPU crash dumps) jest funkcja Windows; na Linuksie rejestracja
++* shaderow jest pomijana, a zrzuty nie sa tworzone.
++*/
++#include "../util/util_aftermath.h"
++#include "../util/log/log.h"
++
++namespace dxvk {
++
++void registerAftermathShader(const uint32_t* spirvCode, size_t spirvSizeBytes, const std::string& debugName) {
++  (void) spirvCode;
++  (void) spirvSizeBytes;
++  (void) debugName;
++}
++
++bool isAftermathEnabled() {
++  return false;
++}
++
++}

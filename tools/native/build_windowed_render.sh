@@ -4,6 +4,8 @@
 set -euo pipefail
 
 _ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+# shellcheck source=/dev/null
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/native_flags.sh"
 source "$_ROOT/tools/env.sh"
 
 SRC="$_ROOT/sources/dxvk-remix"
@@ -32,13 +34,12 @@ INC=(
   -I"$SRC/submodules/dlss/include" -I"$SRC/submodules/nrc/Include"
   -I"$SRC/submodules/nvapi" -I"$SRC/src/tracy"
   -I"$_ROOT/.data/src/OpenUSD-25.11" -I"$_ROOT/.data/src/oneTBB-2021.13.0/include"
-  -I"$_ROOT/sources/nrd/Include" -I/tmp/usdinc
+  -I"$_ROOT/sources/nrd/Include" -I"$USD_CONFIG_INC"
   -I"$OUT" -I"$RTX_REMIX_DATA_DIR/native/dxvk-shaders"
   -I"$RTX_REMIX_DATA_DIR/native/dxvk-fonts" -I"$RTX_REMIX_DATA_DIR/native/dxvk-mdl"
 )
 CXXFLAGS=(-std=c++17 -fPIC -O2 -g -DNDEBUG -w -Wno-changes-meaning
-  -mavx2 -mavx512f -mavx512bw -mavx512vl -msse3 -mssse3 -msse4.1
-  -mbmi -mbmi2 -mlzcnt -mpopcnt
+  "${NATIVE_ARCH_FLAGS[@]}"
   -DRTXWSI_HAVE_WAYLAND=1 -DRTXWSI_HAVE_X11=1
   -include "$SRC/src/util/platform/win32_compat.h" "${INC[@]}")
 
@@ -56,9 +57,9 @@ g++ "${CXXFLAGS[@]}" \
   "$XDG_OBJ" \
   "$OUT/libdxvk_native.a" "$NGX_LIB" \
   -o "$OUT/remix_windowed_render" \
-  "${USD_ARR[@]}" "$USDPKG" \
+  "${USD_ARR[@]}" "$USDPKG" -Wl,-rpath,"$(native_rel_rpath "$OUT" "$(dirname "$USDPKG")")" \
   -L"$USDLIB" -ltbb -L"$PYPLUG" -lpython3.12 \
-  -Wl,-rpath,"$USDLIB" -Wl,-rpath,"$PYPLUG" \
+  -Wl,-rpath,"$(native_rel_rpath "$OUT" "$USDLIB"):$(native_rel_rpath "$OUT" "$PYPLUG")" \
   -lwayland-client -lX11 -lxkbcommon \
   -lpthread -ldl -lvulkan -lz
 

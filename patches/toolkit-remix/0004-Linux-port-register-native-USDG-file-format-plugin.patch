@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RTX Remix Linux port <port@localhost>
+Date: Sun, 13 Dec 2026 17:31:59 +0100
+Subject: [PATCH 04/11] Linux port: register native USDG file format plugin
+
+- Register the usdg plugin directory in lightspeed.trex.schemas when the package provides it.
+- Keep the plugin optional so Windows builds and older packages keep working.
+---
+ .../lightspeed/trex/schemas/plugin.py             | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/source/extensions/lightspeed.trex.schemas/lightspeed/trex/schemas/plugin.py b/source/extensions/lightspeed.trex.schemas/lightspeed/trex/schemas/plugin.py
+index 81daba0..198dd53 100644
+--- a/source/extensions/lightspeed.trex.schemas/lightspeed/trex/schemas/plugin.py
++++ b/source/extensions/lightspeed.trex.schemas/lightspeed/trex/schemas/plugin.py
+@@ -79,11 +79,26 @@ class LightspeedSchemaPluginRegistry:
+         # Register the plugInfo.json directory with USD
+         plugins = Plug.Registry().RegisterPlugins(remix_particle_system_plugin_path)
+         self._register_remix_categories(plugins_root)
++        self._register_usdg(plugins_root)
+         carb.log_info(
+             "[lightspeed.trex.schemas] Registered USD schema plugins from "
+             f"{remix_particle_system_plugin_path}: {', '.join(plugin.name for plugin in plugins) or '<none>'}"
+         )
+ 
++    @staticmethod
++    def _register_usdg(plugins_root: str) -> None:
++        """Register the USDG file format and package resolver plugin when available."""
++        try:
++            usdg_plugin_path = _get_remix_plugin_path(plugins_root, "usdg")
++        except FileNotFoundError as exc:
++            carb.log_warn(f"[lightspeed.trex.schemas] USDG plugin unavailable: {exc}")
++            return
++        plugins = Plug.Registry().RegisterPlugins(usdg_plugin_path)
++        carb.log_info(
++            "[lightspeed.trex.schemas] Registered USDG plugin: "
++            f"{', '.join(plugin.name for plugin in plugins) or '<already registered>'}"
++        )
++
+     @staticmethod
+     def _register_remix_categories(plugins_root: str) -> None:
+         """Register the Remix instance category schema plugin when the package provides it."""

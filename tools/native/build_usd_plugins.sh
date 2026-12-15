@@ -11,6 +11,8 @@ set -euo pipefail
 
 _SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 # shellcheck source=/dev/null
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/native_flags.sh"
+# shellcheck source=/dev/null
 source "$_SCRIPT_DIR/../env.sh"
 
 PLUGINS_SRC="$RTX_REMIX_SOURCES_DIR/dxvk-remix/src/usd-plugins"
@@ -35,13 +37,13 @@ build_usdg_plugin() {
     # Windows); bez tego dochodzi do preempcji symboli i podwojnego zniszczenia
     # Loggera w procesie hosta.
     g++ -std=c++17 -fPIC -shared -O2 -w -Wl,-Bsymbolic -DUSDG_IMPLEMENTATION \
-        -I/tmp/usdinc -I"$USD_SRC" -I"$TBB_INC" \
+        -I"$USD_CONFIG_INC" -I"$USD_SRC" -I"$TBB_INC" \
         -I"$PLUGINS_SRC/usdg" -I"$PLUGINS_SRC/usdg/include" \
         -I"$RTX_REMIX_SOURCES_DIR/dxvk-remix/src" \
         "$PLUGINS_SRC/usdg/usdgFileFormat.cpp" \
         "$PLUGINS_SRC/usdg/usdgResolver.cpp" \
         "$RTX_REMIX_ROOT/tools/native/platform/dxvk_log_linux.cpp" \
-        -o "$OUT_DIR/usdg/usdg.so" \
+        -o "$OUT_DIR/usdg/usdg.so" -Wl,-soname,usdg.so \
         -L"$USD_LIBS" \
         -lusd_tf -lusd_usd -lusd_usdGeom -lusd_sdf -lusd_vt -lusd_gf -lusd_arch -lusd_plug \
         -lusd_trace -ltbb -lpthread
@@ -52,8 +54,8 @@ build_plugin() {
     local name="$1"
     mkdir -p "$OUT_DIR/$name"
     g++ -std=c++17 -fPIC -shared -O2 -w -Wl,-Bsymbolic \
-        -I/tmp/usdinc -I"$USD_SRC" -I"$TBB_INC" -I"$PLUGINS_SRC/$name" \
-        "$PLUGINS_SRC/$name"/*.cpp -o "$OUT_DIR/$name/$name.so" \
+        -I"$USD_CONFIG_INC" -I"$USD_SRC" -I"$TBB_INC" -I"$PLUGINS_SRC/$name" \
+        "$PLUGINS_SRC/$name"/*.cpp -o "$OUT_DIR/$name/$name.so" -Wl,-soname,"$name.so" \
         -L"$USD_LIBS" \
         -lusd_tf -lusd_usd -lusd_usdGeom -lusd_sdf -lusd_vt -lusd_gf -lusd_arch -lusd_plug
     echo "Zbudowano $OUT_DIR/$name/$name.so"
@@ -88,9 +90,49 @@ print(f"Zaktualizowano {path} (LibraryPath={name}.so)")
 PY
 }
 
+# Parser Sdr dla MDL (odpowiednik sdrMdl.dll z pakietu HdRemix dla Windows):
+# nadaje wezlom AperturePBR_* identyfikator z nazwa materialu, tak jak na Windows.
+build_sdr_mdl_plugin() {
+    local src="$RTX_REMIX_SOURCES_DIR/dxvk-remix/src/hdremix-linux/sdrMdl"
+    mkdir -p "$OUT_DIR/sdrMdl"
+    g++ -std=c++17 -fPIC -shared -O2 "${NATIVE_PORT_WARN_FLAGS[@]}" -Wl,-Bsymbolic \
+        -I"$USD_CONFIG_INC" -I"$USD_SRC" -I"$TBB_INC" \
+        "$src/sdrMdlParser.cpp" -o "$OUT_DIR/sdrMdl/sdrMdl.so" -Wl,-soname,sdrMdl.so \
+        -L"$USD_LIBS" -lusd_sdr -lusd_sdf -lusd_tf -lusd_vt -lusd_ar -lusd_arch -lusd_plug \
+        -Wl,-rpath,'$ORIGIN'
+    cp "$src/plugInfo.json" "$OUT_DIR/sdrMdl/plugInfo.json"
+    echo "Zbudowano $OUT_DIR/sdrMdl/sdrMdl.so"
+}
+
+install_sdr_mdl_plugin() {
+    local root
+    root="$(ls -d "$HDREMIX_DIR"/*/ 2>/dev/null | head -1)"
+    [[ -n "$root" && -d "$root/sdrMdl" ]] || { echo "Brak katalogu sdrMdl w pakiecie hdremix" >&2; return 1; }
+    ln -sfn "$OUT_DIR/sdrMdl/sdrMdl.so" "$root/sdrMdl/sdrMdl.so"
+    python3 - "$root" <<'PY2'
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+info = root / "sdrMdl" / "resources" / "plugInfo.json"
+data = json.loads(info.read_text(encoding="utf-8"))
+for plugin in data.get("Plugins", []):
+    plugin["LibraryPath"] = "sdrMdl.so"
+info.write_text(json.dumps(data, indent=4) + "\n", encoding="utf-8")
+# Pakiet rejestruje tylko usd/plugins/*/resources/; dodaj parser MDL.
+top = root / "plugInfo.json"
+top_data = json.loads(top.read_text(encoding="utf-8"))
+includes = top_data.setdefault("Includes", [])
+if "sdrMdl/resources/" not in includes:
+    includes.append("sdrMdl/resources/")
+    top.write_text(json.dumps(top_data, indent=4) + "\n", encoding="utf-8")
+print(f"sdrMdl: {info} (LibraryPath=sdrMdl.so), Includes={includes}")
+PY2
+}
+
 build_plugin RemixCategories
 build_plugin RemixParticleSystem
 build_usdg_plugin
+build_sdr_mdl_plugin
 install_plugin RemixCategories || true
 install_plugin RemixParticleSystem || true
 install_plugin usdg || true
+install_sdr_mdl_plugin

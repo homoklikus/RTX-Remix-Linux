@@ -4,6 +4,8 @@
 set -euo pipefail
 
 _ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+# shellcheck source=/dev/null
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/native_flags.sh"
 source "$_ROOT/tools/env.sh"
 
 SRC="$RTX_REMIX_SOURCES_DIR/dxvk-remix"
@@ -45,29 +47,53 @@ INC=(
   -I"$SRC/submodules/nvapi" -I"$SRC/src/tracy"
   -I"$_ROOT/.data/src/OpenUSD-25.11"
   -I"$_ROOT/.data/src/oneTBB-2021.13.0/include"
-  -I"$_ROOT/sources/nrd/Include" -I/tmp/usdinc
+  -I"$_ROOT/sources/nrd/Include" -I"$USD_CONFIG_INC"
   -I"$OUT" -I"$RTX_REMIX_DATA_DIR/native/dxvk-shaders"
   -I"$RTX_REMIX_DATA_DIR/native/dxvk-fonts" -I"$RTX_REMIX_DATA_DIR/native/dxvk-mdl"
 )
-CXXFLAGS=(-std=c++17 -fPIC -O2 -g -DNDEBUG -w -Wno-changes-meaning
-  -mavx2 -mavx512f -mavx512bw -mavx512vl -msse3 -mssse3 -msse4.1
-  -mbmi -mbmi2 -mlzcnt -mpopcnt
+CXXFLAGS=(-std=c++17 -fPIC -O2 -g -DNDEBUG "${NATIVE_PORT_WARN_FLAGS[@]}" -Wno-changes-meaning
+  "${NATIVE_ARCH_FLAGS[@]}"
   "${SAN_FLAGS[@]}"
   -include "$SRC/src/util/platform/win32_compat.h" "${INC[@]}")
 
 mkdir -p "$PLUGIN_OUT"
 mapfile -t USD_ARR < <(ls "$USDLIB"/libusd_*.so)
 
+# RUNPATH wylacznie wzgledem $ORIGIN: w Kicie biblioteki USD/TBB/Python sa juz
+# zaladowane (dopasowanie po SONAME), a sciezki wzgledne obsluguja testy
+# uruchamiane bezposrednio z .data/native/hdremix (audyt K4).
+RPATH='$ORIGIN:$ORIGIN/usd/plugins/usdg'
+RPATH+=":$(native_rel_rpath "$PLUGIN_OUT" "$(dirname "$USDPKG")")"
+RPATH+=":$(native_rel_rpath "$PLUGIN_OUT" "$USDLIB")"
+RPATH+=":$(native_rel_rpath "$PLUGIN_OUT" "$PYPLUG")"
+
+# Tabele parametrow materialow runtime (LIST_*_MATERIAL_* z rtx_material_data.h)
+# sa na koncu naglowka #undef-owane; delegat dostaje je jako wygenerowany
+# naglowek z tego samego zrodla, wiec nazwy/typy/zakresy nie moga sie rozjechac.
+TABLES_H="$OUT/hdremix_material_tables.h"
+{
+  echo "// Wygenerowane z src/dxvk/rtx_render/rtx_material_data.h - nie edytowac."
+  echo "#pragma once"
+  sed -n '/^\/\/ clang-format off$/,/^\/\/ clang-format on$/p' "$SRC/src/dxvk/rtx_render/rtx_material_data.h"
+} > "$TABLES_H"
+grep -q "LIST_PORTAL_MATERIAL_CONSTANTS" "$TABLES_H" || { echo "BLAD: brak tabel materialow w $TABLES_H" >&2; exit 1; }
+
 echo "== Budowa HdRemix.so"
 g++ "${CXXFLAGS[@]}" -shared \
   "$HDSRC/hdremixRenderDelegate.cpp" \
   "$HDSRC/hdremixRuntime.cpp" \
   "$HDSRC/hdremixPlugin.cpp" \
+  "$HDSRC/hdremixMaterialParams.cpp" \
   "$OUT/libdxvk_native.a" "$NGX_LIB" -o "$PLUGIN_OUT/HdRemix.so" \
-  "${USD_ARR[@]}" "$USDPKG" \
+  "${USD_ARR[@]}" -L"$(dirname "$USDPKG")" -l:usdg.so \
   -L"$USDLIB" -ltbb -L"$PYPLUG" -lpython3.12 \
-  -Wl,-rpath,"$USDLIB" -Wl,-rpath,"$PYPLUG" \
+  -Wl,-rpath,"$RPATH" \
   -lpthread -ldl -lvulkan -lz
+native_split_debug "$PLUGIN_OUT/HdRemix.so"
+if readelf -d "$PLUGIN_OUT/HdRemix.so" | grep -E 'NEEDED|RUNPATH' | grep -q '/'"${RTX_REMIX_ROOT#/}"; then
+  echo "BLAD: HdRemix.so zawiera bezwzgledna sciezke projektu" >&2
+  exit 1
+fi
 cp "$HDSRC/plugInfo.json" "$PLUGIN_OUT/plugInfo.json"
 if [[ -x "$_ROOT/tools/native/install_ai_runtime_libs.sh" ]]; then
   "$_ROOT/tools/native/install_ai_runtime_libs.sh" "$PLUGIN_OUT"

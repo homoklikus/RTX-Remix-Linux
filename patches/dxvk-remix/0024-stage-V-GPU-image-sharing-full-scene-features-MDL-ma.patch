@@ -1,0 +1,2886 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Tue, 15 Dec 2026 11:31:19 +0100
+Subject: [PATCH 24/30] stage V: GPU image sharing, full scene features, MDL
+ materials and DDS reload fix
+
+---
+ src/dxvk/dxvk_adapter.cpp                     |    4 +
+ src/dxvk/dxvk_extensions.h                    |    2 +
+ src/dxvk/dxvk_image.cpp                       |   30 +
+ src/dxvk/dxvk_image.h                         |   22 +
+ .../rtx_render/rtx_asset_data_manager.cpp     |   22 +-
+ src/hdremix-linux/hdremixRenderDelegate.cpp   |  876 +++++++++++-
+ src/hdremix-linux/hdremixRenderDelegate.h     |   14 +-
+ src/hdremix-linux/hdremixRuntime.cpp          | 1210 ++++++++++++++++-
+ src/hdremix-linux/hdremixRuntime.h            |   48 +-
+ src/hdremix-linux/hdremixTypes.h              |   60 +
+ src/vulkan/vulkan_loader.h                    |    5 +
+ 11 files changed, 2214 insertions(+), 79 deletions(-)
+
+diff --git a/src/dxvk/dxvk_adapter.cpp b/src/dxvk/dxvk_adapter.cpp
+index 3cac244..f2cac29 100644
+--- a/src/dxvk/dxvk_adapter.cpp
++++ b/src/dxvk/dxvk_adapter.cpp
+@@ -398,6 +398,10 @@ namespace dxvk {
+       &devExtensions.khrExternalMemory,
+       &devExtensions.khrExternalSemaphore,
+       &devExtensions.khrExternalSemaphoreWin32,
++#ifndef _WIN32
++      &devExtensions.khrExternalMemoryFd,
++      &devExtensions.khrExternalSemaphoreFd,
++#endif
+       &devExtensions.extShaderAtomicFloat,
+     };
+ 
+diff --git a/src/dxvk/dxvk_extensions.h b/src/dxvk/dxvk_extensions.h
+index acaf3c7..8850067 100644
+--- a/src/dxvk/dxvk_extensions.h
++++ b/src/dxvk/dxvk_extensions.h
+@@ -357,8 +357,10 @@ namespace dxvk {
+     DxvkExt khrMaintenance4                   = { VK_KHR_MAINTENANCE_4_EXTENSION_NAME,                      DxvkExtMode::Optional };
+     DxvkExt khrExternalMemory                 = { VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME,                    DxvkExtMode::Optional };
+     DxvkExt khrExternalMemoryWin32            = { VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME,              DxvkExtMode::Optional };
++    DxvkExt khrExternalMemoryFd               = { VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME,                 DxvkExtMode::Optional };
+     DxvkExt khrExternalSemaphore              = { VK_KHR_EXTERNAL_SEMAPHORE_EXTENSION_NAME,                 DxvkExtMode::Optional };
+     DxvkExt khrExternalSemaphoreWin32         = { VK_KHR_EXTERNAL_SEMAPHORE_WIN32_EXTENSION_NAME,           DxvkExtMode::Optional };
++    DxvkExt khrExternalSemaphoreFd            = { VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME,              DxvkExtMode::Optional };
+     DxvkExt extBufferDeviceAddress            = { VK_EXT_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME,              DxvkExtMode::Optional };
+     DxvkExt nvPresentMetering                 = { VK_NV_PRESENT_METERING_EXTENSION_NAME,                    DxvkExtMode::Optional };
+     // NV-DXVK end
+diff --git a/src/dxvk/dxvk_image.cpp b/src/dxvk/dxvk_image.cpp
+index 1f1f52f..da02258 100644
+--- a/src/dxvk/dxvk_image.cpp
++++ b/src/dxvk/dxvk_image.cpp
+@@ -201,10 +201,18 @@ namespace dxvk {
+     if (sharingInfo.mode == DxvkSharedHandleMode::None)
+       return false;
+ 
++#ifdef _WIN32
+     if (!m_device->extensions().khrExternalMemoryWin32) {
+       Logger::err("Failed to create shared resource: VK_KHR_EXTERNAL_MEMORY_WIN32 not supported");
+       return false;
+     }
++#else
++    if (!m_device->extensions().khrExternalMemory ||
++        !m_device->extensions().khrExternalMemoryFd) {
++      Logger::err("Failed to create shared resource: VK_KHR_EXTERNAL_MEMORY_FD not supported");
++      return false;
++    }
++#endif
+ 
+     VkPhysicalDeviceExternalImageFormatInfo externalImageFormatInfo;
+     externalImageFormatInfo.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO;
+@@ -275,6 +283,28 @@ namespace dxvk {
+     return handle;
+   }
+ 
++#ifndef _WIN32
++  int DxvkImage::sharedHandleFd() const {
++    if (!m_shared || m_device == nullptr ||
++        !m_device->extensions().khrExternalMemoryFd ||
++        m_vkd->vkGetMemoryFdKHR == nullptr)
++      return -1;
++
++    VkMemoryGetFdInfoKHR getInfo = {};
++    getInfo.sType = VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR;
++    getInfo.pNext = nullptr;
++    getInfo.memory = m_image.memory.memory();
++    getInfo.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
++
++    int fd = -1;
++    if (m_vkd->vkGetMemoryFdKHR(m_vkd->device(), &getInfo, &fd) != VK_SUCCESS) {
++      Logger::warn("DxvkImage: Failed to export shared memory fd for image");
++      return -1;
++    }
++    return fd;
++  }
++#endif
++
+ 
+   DxvkImageView::DxvkImageView(
+     const Rc<vk::DeviceFn>&         vkd,
+diff --git a/src/dxvk/dxvk_image.h b/src/dxvk/dxvk_image.h
+index e4371a1..d2a7d2d 100644
+--- a/src/dxvk/dxvk_image.h
++++ b/src/dxvk/dxvk_image.h
+@@ -389,6 +389,28 @@ namespace dxvk {
+      * \returns The shared handle with the type given by DxvkSharedHandleInfo::type
+      */
+     HANDLE sharedHandle() const;
++
++#ifndef _WIN32
++    /**
++     * \brief Exports the backing device memory as an opaque POSIX fd
++     * \returns Owned file descriptor, or -1 if not shared/unsupported
++     */
++    int sharedHandleFd() const;
++
++    /**
++     * \brief Size of the backing device memory allocation
++     */
++    VkDeviceSize sharedMemorySize() const {
++      return m_image.memory.length();
++    }
++
++    /**
++     * \brief Offset of the image inside the backing device memory allocation
++     */
++    VkDeviceSize sharedMemoryOffset() const {
++      return m_image.memory.offset();
++    }
++#endif
+     
+   private:
+     
+diff --git a/src/dxvk/rtx_render/rtx_asset_data_manager.cpp b/src/dxvk/rtx_render/rtx_asset_data_manager.cpp
+index 053bdcd..3fd16fd 100644
+--- a/src/dxvk/rtx_render/rtx_asset_data_manager.cpp
++++ b/src/dxvk/rtx_render/rtx_asset_data_manager.cpp
+@@ -278,7 +278,7 @@ namespace dxvk {
+     HANDLE m_hFile{};
+     HANDLE m_hMapping{};
+ #else
+-    std::once_flag m_mapOnce;
++    std::mutex m_mapMutex;
+     bool m_mapOk = false;
+     int m_fd = -1;
+     void* m_map = nullptr;
+@@ -348,31 +348,34 @@ namespace dxvk {
+         m_lpBaseAddress = (const uint8_t*)lpBaseAddress;
+       }
+ #else
+-      // POSIX: mapowanie pliku przez mmap, mapowane raz na instancje AssetData.
+-      std::call_once(m_mapOnce, [this]() {
++      // POSIX: mapowanie pliku przez mmap. Nie uzywamy std::call_once, bo
++      // releaseSource() zwalnia mapowanie po uploadzie mipow i kolejne
++      // wywolanie data() musi je odtworzyc.
++      std::lock_guard<std::mutex> mapLock(m_mapMutex);
++      if (!m_mapOk) {
+         const int fd = ::open(m_filename.c_str(), O_RDONLY | O_CLOEXEC);
+         if (fd < 0) {
+           ONCE(Logger::warn(str::format("open fail: ", m_filename, " (errno ", errno, ")")));
+-          return;
++          return nullptr;
+         }
+ 
+         struct stat st = {};
+         if (::fstat(fd, &st) != 0 || st.st_size <= 0) {
+           ONCE(Logger::warn(str::format("fstat fail: ", m_filename)));
+           ::close(fd);
+-          return;
++          return nullptr;
+         }
+         if (static_cast<long>(st.st_size) != m_fileSize) {
+           ONCE(Logger::warn(str::format("DDS size changed on disk: ", m_filename)));
+           ::close(fd);
+-          return;
++          return nullptr;
+         }
+ 
+         void* map = ::mmap(nullptr, static_cast<size_t>(st.st_size), PROT_READ, MAP_PRIVATE, fd, 0);
+         if (map == MAP_FAILED) {
+           ONCE(Logger::warn(str::format("mmap fail: ", m_filename)));
+           ::close(fd);
+-          return;
++          return nullptr;
+         }
+ 
+         m_fd = fd;
+@@ -380,10 +383,6 @@ namespace dxvk {
+         m_mapSize = static_cast<size_t>(st.st_size);
+         m_lpBaseAddress = static_cast<const uint8_t*>(map);
+         m_mapOk = true;
+-      });
+-
+-      if (!m_mapOk) {
+-        return nullptr;
+       }
+ #endif
+       return m_lpBaseAddress + dataOffset;
+@@ -403,6 +402,7 @@ namespace dxvk {
+         m_lpBaseAddress = nullptr;
+       }
+ #else
++      std::lock_guard<std::mutex> mapLock(m_mapMutex);
+       if (m_mapOk) {
+         ::munmap(m_map, m_mapSize);
+         ::close(m_fd);
+diff --git a/src/hdremix-linux/hdremixRenderDelegate.cpp b/src/hdremix-linux/hdremixRenderDelegate.cpp
+index f4dae5c..39e0ecc 100644
+--- a/src/hdremix-linux/hdremixRenderDelegate.cpp
++++ b/src/hdremix-linux/hdremixRenderDelegate.cpp
+@@ -1,10 +1,12 @@
+ #include "hdremixRenderDelegate.h"
+ 
+ #include <algorithm>
++#include <cctype>
+ #include <atomic>
+ #include <cmath>
+ #include <cstdio>
+ #include <cstring>
++#include <filesystem>
+ #include <map>
+ #include <set>
+ #include <sstream>
+@@ -19,6 +21,7 @@
+ #include <pxr/base/gf/vec4f.h>
+ #include <pxr/base/tf/token.h>
+ #include <pxr/base/vt/array.h>
++#include <pxr/base/tf/weakBase.h>
+ #include <pxr/base/vt/value.h>
+ #include <pxr/imaging/glf/simpleLight.h>
+ #include <pxr/imaging/hd/aov.h>
+@@ -34,6 +37,7 @@
+ #include <pxr/imaging/hd/tokens.h>
+ #include <pxr/imaging/hd/rendererPluginRegistry.h>
+ #include <pxr/usd/sdf/assetPath.h>
++#include <pxr/usd/sdf/layer.h>
+ 
+ PXR_NAMESPACE_USING_DIRECTIVE
+ 
+@@ -79,6 +83,51 @@ bool asVec3(const VtValue& value, GfVec3f& out) {
+     return false;
+ }
+ 
++// Resolves relative asset paths that Ar could not resolve (for example
++// Windows-authored captures using backslashes). Searches the directories of
++// the USD layers loaded in this process, preferring an existing file.
++std::string resolveAssetPathFallback(const std::string& rawPath) {
++    if (rawPath.empty()) return {};
++    std::string normalized = rawPath;
++    std::replace(normalized.begin(), normalized.end(), '\\', '/');
++    std::error_code ec;
++    std::filesystem::path path(normalized);
++    if (path.is_absolute()) {
++        return normalized;
++    }
++    auto tryBase = [&](const std::filesystem::path& base) -> std::string {
++        if (base.empty()) return {};
++        const std::filesystem::path candidate = base / path;
++        std::error_code existsEc;
++        if (!std::filesystem::exists(candidate, existsEc) || existsEc) {
++            return {};
++        }
++        std::error_code canonEc;
++        const std::filesystem::path canonical =
++            std::filesystem::weakly_canonical(candidate, canonEc);
++        if (!canonEc) {
++            return canonical.string();
++        }
++        return candidate.lexically_normal().string();
++    };
++    const SdfLayerHandleSet loadedLayers = SdfLayer::GetLoadedLayers();
++    for (const SdfLayerHandle& layer : loadedLayers) {
++        if (!layer) continue;
++        std::string identifier = layer->GetRealPath();
++        if (identifier.empty()) identifier = layer->GetIdentifier();
++        if (identifier.empty() || identifier.find("://") != std::string::npos) continue;
++        const std::string found =
++            tryBase(std::filesystem::path(identifier).parent_path());
++        if (!found.empty()) return found;
++    }
++    const std::filesystem::path cwd = std::filesystem::current_path(ec);
++    if (!ec) {
++        const std::string found = tryBase(cwd);
++        if (!found.empty()) return found;
++    }
++    return normalized;
++}
++
+ std::string assetPathToString(const VtValue& value) {
+     if (value.IsHolding<SdfAssetPath>()) {
+         const SdfAssetPath asset = value.UncheckedGet<SdfAssetPath>();
+@@ -86,13 +135,13 @@ std::string assetPathToString(const VtValue& value) {
+         if (path.empty()) {
+             path = asset.GetAssetPath();
+         }
+-        return path;
++        return resolveAssetPathFallback(path);
+     }
+     if (value.IsHolding<std::string>()) {
+-        return value.UncheckedGet<std::string>();
++        return resolveAssetPathFallback(value.UncheckedGet<std::string>());
+     }
+     if (value.IsHolding<TfToken>()) {
+-        return value.UncheckedGet<TfToken>().GetString();
++        return resolveAssetPathFallback(value.UncheckedGet<TfToken>().GetString());
+     }
+     return {};
+ }
+@@ -250,6 +299,136 @@ int wrapTokenToRemix(const VtValue& value, int fallback) {
+     return fallback;
+ }
+ 
++int mdlWrapModeToRemix(const VtValue& value, int fallback) {
++    std::string s;
++    if (value.IsHolding<TfToken>()) s = value.UncheckedGet<TfToken>().GetString();
++    else if (value.IsHolding<std::string>()) s = value.UncheckedGet<std::string>();
++    else return fallback;
++    std::transform(s.begin(), s.end(), s.begin(),
++                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
++    if (s.find("clamp") != std::string::npos) return 0;
++    if (s.find("repeat") != std::string::npos) return 1;
++    if (s.find("mirror") != std::string::npos) return 2;
++    return fallback;
++}
++
++int mdlAlphaTestType(const VtValue& value) {
++    std::string s;
++    if (value.IsHolding<TfToken>()) s = value.UncheckedGet<TfToken>().GetString();
++    else if (value.IsHolding<std::string>()) s = value.UncheckedGet<std::string>();
++    else return 7;
++    std::transform(s.begin(), s.end(), s.begin(),
++                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
++    if (s.find("never") != std::string::npos) return 0;
++    if (s.find("lessorequal") != std::string::npos || s.find("less_or_equal") != std::string::npos) return 3;
++    if (s.find("less") != std::string::npos) return 1;
++    if (s.find("equal") != std::string::npos) return 2;
++    if (s.find("notequal") != std::string::npos || s.find("not_equal") != std::string::npos) return 5;
++    if (s.find("greaterequal") != std::string::npos || s.find("greater_or_equal") != std::string::npos) return 6;
++    if (s.find("greater") != std::string::npos) return 4;
++    return 7;
++}
++
++// Parses MDL material inputs as exposed by Hydra's UsdShading material
++// network (the shader node identifier is the resolved MDL material name and
++// parameters carry the authored `inputs:` values). Covers the AperturePBR_*
++// materials used by Remix captures, Toolkit projects and replacement mods.
++bool parseMdlMaterial(const HdMaterialNode2& surface, MaterialData& data) {
++    NodeParamLookup params{&surface};
++    auto texture = [&](const char* name) -> std::string {
++        VtValue v;
++        if (!params.get(name, v)) return {};
++        return assetPathToString(v);
++    };
++
++    data.albedoTexture = texture("diffuse_texture");
++    if (!data.albedoTexture.empty()) {
++        // MDL uses diffuse_color_constant only when the texture is absent;
++        // Remix multiplies albedoConstant with the texture, so keep it white.
++        data.diffuseColor = GfVec3f(1.0f, 1.0f, 1.0f);
++    } else {
++        data.diffuseColor = params.getVec3(
++            "diffuse_color_constant",
++            params.getVec3("diffuse_color", GfVec3f(0.2f, 0.2f, 0.2f)));
++    }
++    data.normalTexture = texture("normalmap_texture");
++    data.roughnessTexture = texture("reflectionroughness_texture");
++    data.metallicTexture = texture("metallic_texture");
++    data.roughness = params.getFloat(
++        "reflection_roughness_constant",
++        params.getFloat("roughness_constant", data.roughness));
++    data.metallic = params.getFloat("metallic_constant", data.metallic);
++    data.opacity = params.getFloat("opacity_constant", 1.0f);
++    data.opacityTexture = texture("opacity_texture");
++
++    VtValue enableOpacityValue;
++    bool enableOpacity = false;
++    if (params.get("enable_opacity", enableOpacityValue)) {
++        enableOpacity = asBool(enableOpacityValue, false);
++    }
++    VtValue blendEnabledValue;
++    bool blendEnabled = false;
++    if (params.get("blend_enabled", blendEnabledValue)) {
++        blendEnabled = asBool(blendEnabledValue, false);
++    }
++    VtValue legacyAlphaValue;
++    bool useLegacyAlpha = true;
++    if (params.get("use_legacy_alpha_state", legacyAlphaValue)) {
++        useLegacyAlpha = asBool(legacyAlphaValue, true);
++    }
++    VtValue alphaTestTypeValue;
++    int alphaTestType = 7; // Always
++    if (params.get("alpha_test_type", alphaTestTypeValue)) {
++        alphaTestType = mdlAlphaTestType(alphaTestTypeValue);
++    }
++    const float alphaTestRef = params.getFloat("alpha_test_reference_value", 0.0f);
++    if (!useLegacyAlpha && alphaTestType != 7) {
++        data.alphaTestEnabled = true;
++        data.alphaTestType = alphaTestType;
++        data.alphaReferenceValue = static_cast<uint8_t>(
++            std::lround(std::clamp(alphaTestRef, 0.0f, 1.0f) * 255.0f));
++    }
++    if ((!useLegacyAlpha && blendEnabled) || enableOpacity ||
++        data.opacity < 0.9999f || !data.opacityTexture.empty()) {
++        data.blendEnabled = true;
++        data.blendType = 0;
++    }
++
++    // Emission: MDL materials gate emission on enable_emission.
++    VtValue enableEmissionValue;
++    bool enableEmission = false;
++    if (params.get("enable_emission", enableEmissionValue)) {
++        enableEmission = asBool(enableEmissionValue, false);
++    }
++    if (enableEmission) {
++        data.emissiveTexture = texture("emissive_mask_texture");
++        if (data.emissiveTexture.empty()) data.emissiveTexture = texture("emissive_color_texture");
++        data.emissiveColor = params.getVec3(
++            "emissive_color_constant",
++            params.getVec3("emissive_color", GfVec3f(1.0f, 1.0f, 1.0f)));
++        data.emissiveIntensity = params.getFloat("emissive_intensity", 1.0f) > 0.0f ? 1.0f : 0.0f;
++        data.emissiveColorConstant = data.emissiveTexture.empty()
++            ? data.emissiveColor
++            : GfVec3f(1.0f, 1.0f, 1.0f);
++    } else {
++        data.emissiveTexture.clear();
++        data.emissiveIntensity = 0.0f;
++        data.emissiveColorConstant = GfVec3f(0.0f);
++    }
++
++    VtValue value;
++    if (params.get("filter_mode", value)) {
++        const std::string s = value.IsHolding<TfToken>()
++            ? value.UncheckedGet<TfToken>().GetString()
++            : (value.IsHolding<std::string>() ? value.UncheckedGet<std::string>() : std::string());
++        if (s.find("Nearest") != std::string::npos || s.find("nearest") != std::string::npos) data.filterMode = 0;
++        else if (s.find("Linear") != std::string::npos || s.find("linear") != std::string::npos) data.filterMode = 1;
++    }
++    if (params.get("wrap_mode_u", value)) data.wrapModeU = mdlWrapModeToRemix(value, data.wrapModeU);
++    if (params.get("wrap_mode_v", value)) data.wrapModeV = mdlWrapModeToRemix(value, data.wrapModeV);
++    return true;
++}
++
+ MaterialData parseMaterialNetwork(const SdfPath& id,
+                                   const VtValue& resource) {
+     MaterialData data;
+@@ -293,6 +472,18 @@ MaterialData parseMaterialNetwork(const SdfPath& id,
+         return data;
+     }
+ 
++    const std::string nodeType = surface->nodeTypeId.GetString();
++    const bool isMdl =
++        nodeType.find("AperturePBR") != std::string::npos ||
++        nodeType.find("<mdl>") != std::string::npos ||
++        surface->parameters.find(TfToken("diffuse_texture")) != surface->parameters.end() ||
++        surface->parameters.find(TfToken("diffuse_color_constant")) != surface->parameters.end() ||
++        surface->parameters.find(TfToken("reflection_roughness_constant")) != surface->parameters.end();
++    if (isMdl) {
++        parseMdlMaterial(*surface, data);
++        return data;
++    }
++
+     NodeParamLookup params{surface};
+     data.diffuseColor = params.getVec3("diffuseColor", data.diffuseColor);
+     data.roughness = params.getFloat("roughness", data.roughness);
+@@ -313,6 +504,28 @@ MaterialData parseMaterialNetwork(const SdfPath& id,
+     data.metallicTexture = textureForInput(network, *surface, "metallic");
+     data.emissiveTexture = textureForInput(network, *surface, "emissiveColor");
+ 
++    // UsdPreviewSurface opacity: opacityThreshold > 0 selects alpha cutout
++    // (alpha test), otherwise opacity < 1 or a texture alpha connection
++    // enables alpha blending. Remix reads opacity from the albedo alpha
++    // channel multiplied by opacityConstant.
++    const bool opacityConnected =
++        surface->inputConnections.find(TfToken("opacity")) !=
++            surface->inputConnections.end() &&
++        !surface->inputConnections.at(TfToken("opacity")).empty();
++    data.opacityTexture = textureForInput(network, *surface, "opacity");
++    const float opacityThreshold =
++        std::clamp(data.opacityThreshold, 0.0f, 1.0f);
++    if (opacityThreshold > 0.0f) {
++        data.alphaTestEnabled = true;
++        data.alphaTestType = 4; // VK_COMPARE_OP_GREATER
++        data.alphaReferenceValue = static_cast<uint8_t>(
++            std::lround(opacityThreshold * 255.0f));
++        data.blendEnabled = false;
++    } else if (opacityConnected || data.opacity < 0.9999f) {
++        data.blendEnabled = true;
++        data.blendType = 0; // BlendType::kAlpha
++    }
++
+     const HdMaterialNode2* textureNode =
+         textureNodeForInput(network, *surface, "diffuseColor");
+     if (!textureNode) textureNode = textureNodeForInput(network, *surface, "normal");
+@@ -422,13 +635,593 @@ size_t primvarIndexForCorner(HdInterpolation interpolation,
+     }
+ }
+ 
++// Reads raw USD attributes through the Hydra scene delegate. Attributes that
++// are not authored (e.g. codeless schema defaults) return an empty value.
++struct DelegateAttrReader {
++    HdSceneDelegate* delegate = nullptr;
++    const SdfPath* id = nullptr;
++
++    VtValue get(const std::string& name) const {
++        if (!delegate || !id) return VtValue();
++        return delegate->Get(*id, TfToken(name));
++    }
++
++    bool has(const std::string& name) const {
++        const VtValue value = get(name);
++        return !value.IsEmpty();
++    }
++};
++
++bool readFloatValue(const VtValue& value, float& out) {
++    if (value.IsHolding<float>()) {
++        out = value.UncheckedGet<float>();
++        return true;
++    }
++    if (value.IsHolding<double>()) {
++        out = static_cast<float>(value.UncheckedGet<double>());
++        return true;
++    }
++    if (value.IsHolding<int>()) {
++        out = static_cast<float>(value.UncheckedGet<int>());
++        return true;
++    }
++    if (value.IsHolding<unsigned int>()) {
++        out = static_cast<float>(value.UncheckedGet<unsigned int>());
++        return true;
++    }
++    return false;
++}
++
++bool readVec2Value(const VtValue& value, GfVec2f& out) {
++    if (value.IsHolding<GfVec2f>()) {
++        out = value.UncheckedGet<GfVec2f>();
++        return true;
++    }
++    if (value.IsHolding<GfVec2d>()) {
++        const GfVec2d v = value.UncheckedGet<GfVec2d>();
++        out = GfVec2f(static_cast<float>(v[0]), static_cast<float>(v[1]));
++        return true;
++    }
++    return false;
++}
++
++bool readVec3Value(const VtValue& value, GfVec3f& out) {
++    return asVec3(value, out);
++}
++
++bool readVec4Value(const VtValue& value, GfVec4f& out) {
++    if (value.IsHolding<GfVec4f>()) {
++        out = value.UncheckedGet<GfVec4f>();
++        return true;
++    }
++    if (value.IsHolding<GfVec4d>()) {
++        const GfVec4d v = value.UncheckedGet<GfVec4d>();
++        out = GfVec4f(static_cast<float>(v[0]), static_cast<float>(v[1]),
++                      static_cast<float>(v[2]), static_cast<float>(v[3]));
++        return true;
++    }
++    if (value.IsHolding<GfVec3f>()) {
++        const GfVec3f v = value.UncheckedGet<GfVec3f>();
++        out = GfVec4f(v[0], v[1], v[2], 1.0f);
++        return true;
++    }
++    if (value.IsHolding<GfVec3d>()) {
++        const GfVec3d v = value.UncheckedGet<GfVec3d>();
++        out = GfVec4f(static_cast<float>(v[0]), static_cast<float>(v[1]),
++                      static_cast<float>(v[2]), 1.0f);
++        return true;
++    }
++    return false;
++}
++
++std::string readTokenValue(const VtValue& value) {
++    if (value.IsHolding<TfToken>()) {
++        return value.UncheckedGet<TfToken>().GetString();
++    }
++    if (value.IsHolding<std::string>()) {
++        return value.UncheckedGet<std::string>();
++    }
++    return {};
++}
++
++bool readFloatArrayValue(const VtValue& value, std::vector<float>& out) {
++    out.clear();
++    if (value.IsHolding<VtFloatArray>()) {
++        const VtFloatArray arr = value.UncheckedGet<VtFloatArray>();
++        out.assign(arr.begin(), arr.end());
++        return true;
++    }
++    if (value.IsHolding<VtDoubleArray>()) {
++        const VtDoubleArray arr = value.UncheckedGet<VtDoubleArray>();
++        out.reserve(arr.size());
++        for (double v : arr) out.push_back(static_cast<float>(v));
++        return true;
++    }
++    if (value.IsHolding<VtIntArray>()) {
++        const VtIntArray arr = value.UncheckedGet<VtIntArray>();
++        out.reserve(arr.size());
++        for (int v : arr) out.push_back(static_cast<float>(v));
++        return true;
++    }
++    return false;
++}
++
++template <typename VecT>
++bool readVecArrayValue(const VtValue& value, std::vector<VecT>& out) {
++    out.clear();
++    if constexpr (std::is_same_v<VecT, GfVec4f>) {
++        if (value.IsHolding<VtVec4fArray>()) {
++            const VtVec4fArray arr = value.UncheckedGet<VtVec4fArray>();
++            out.assign(arr.begin(), arr.end());
++            return true;
++        }
++        if (value.IsHolding<VtVec4dArray>()) {
++            const VtVec4dArray arr = value.UncheckedGet<VtVec4dArray>();
++            for (const GfVec4d& v : arr)
++                out.emplace_back(float(v[0]), float(v[1]), float(v[2]), float(v[3]));
++            return true;
++        }
++        if (value.IsHolding<VtVec3fArray>()) {
++            const VtVec3fArray arr = value.UncheckedGet<VtVec3fArray>();
++            for (const GfVec3f& v : arr) out.emplace_back(v[0], v[1], v[2], 1.0f);
++            return true;
++        }
++    } else if constexpr (std::is_same_v<VecT, GfVec3f>) {
++        if (value.IsHolding<VtVec3fArray>()) {
++            const VtVec3fArray arr = value.UncheckedGet<VtVec3fArray>();
++            out.assign(arr.begin(), arr.end());
++            return true;
++        }
++        if (value.IsHolding<VtVec3dArray>()) {
++            const VtVec3dArray arr = value.UncheckedGet<VtVec3dArray>();
++            for (const GfVec3d& v : arr)
++                out.emplace_back(float(v[0]), float(v[1]), float(v[2]));
++            return true;
++        }
++    } else if constexpr (std::is_same_v<VecT, GfVec2f>) {
++        if (value.IsHolding<VtVec2fArray>()) {
++            const VtVec2fArray arr = value.UncheckedGet<VtVec2fArray>();
++            out.assign(arr.begin(), arr.end());
++            return true;
++        }
++        if (value.IsHolding<VtVec2dArray>()) {
++            const VtVec2dArray arr = value.UncheckedGet<VtVec2dArray>();
++            for (const GfVec2d& v : arr)
++                out.emplace_back(float(v[0]), float(v[1]));
++            return true;
++        }
++    }
++    return false;
++}
++
++template <typename T>
++T lerpValue(const T& a, const T& b, float t) {
++    return a + (b - a) * t;
++}
++
++template <typename T>
++std::vector<T> resampleCurve(const std::vector<float>& times,
++                             const std::vector<T>& values,
++                             int maxSamples = 24) {
++    if (values.empty()) return {};
++    if (times.size() != values.size() || values.size() < 2 ||
++        maxSamples < 2) {
++        return values;
++    }
++    // Interpolate curves authored on arbitrary keyframe times into the
++    // uniform lifetime samples expected by remixapi_InstanceInfoParticleSystemEXT.
++    const int count = std::min<int>(maxSamples, std::max<int>(2, int(values.size())));
++    std::vector<T> out;
++    out.reserve(count);
++    for (int i = 0; i < count; ++i) {
++        const float t = float(i) / float(count - 1);
++        size_t seg = 0;
++        if (t <= times.front()) {
++            seg = 0;
++        } else if (t >= times.back()) {
++            seg = times.size() - 2;
++        } else {
++            while (seg + 1 < times.size() - 1 && t > times[seg + 1]) ++seg;
++            // Tolerate non-monotonic authored times by advancing until bracketed.
++            while (seg + 1 < times.size() - 1 && times[seg] == times[seg + 1] && t > times[seg]) ++seg;
++        }
++        const float t0 = times[seg];
++        const float t1 = times[seg + 1];
++        const float local = (t1 > t0) ? std::clamp((t - t0) / (t1 - t0), 0.0f, 1.0f) : 0.0f;
++        out.push_back(lerpValue(values[seg], values[seg + 1], local));
++    }
++    return out;
++}
++
++template <typename T>
++std::vector<T> readCurveValues(const DelegateAttrReader& reader,
++                               const std::string& base,
++                               const T& fallback,
++                               int samples = 24) {
++    const VtValue valuesVal = reader.get(base + ":values");
++    std::vector<T> values;
++    if (readVecArrayValue<T>(valuesVal, values) && !values.empty()) {
++        std::vector<float> times;
++        readFloatArrayValue(reader.get(base + ":times"), times);
++        return resampleCurve(times, values, samples);
++    }
++    return {fallback};
++}
++
++std::vector<float> readFloatCurve(const DelegateAttrReader& reader,
++                                  const std::string& base,
++                                  float fallback,
++                                  int samples = 24) {
++    const VtValue valuesVal = reader.get(base + ":values");
++    std::vector<float> values;
++    if (readFloatArrayValue(valuesVal, values) && !values.empty()) {
++        std::vector<float> times;
++        readFloatArrayValue(reader.get(base + ":times"), times);
++        return resampleCurve(times, values, samples);
++    }
++    return {fallback};
++}
++
++std::vector<GfVec2f> readVec2ChannelCurve(const DelegateAttrReader& reader,
++                                          const std::string& base,
++                                          const GfVec2f& fallback,
++                                          int samples = 24) {
++    const std::string prefix = base + ":";
++    const VtValue xVals = reader.get(prefix + "x:values");
++    const VtValue yVals = reader.get(prefix + "y:values");
++    std::vector<float> xCurve, yCurve;
++    if (readFloatArrayValue(xVals, xCurve) && !xCurve.empty()) {
++        std::vector<float> times;
++        readFloatArrayValue(reader.get(prefix + "x:times"), times);
++        xCurve = resampleCurve(times, xCurve, samples);
++    } else {
++        xCurve = {fallback[0]};
++    }
++    if (readFloatArrayValue(yVals, yCurve) && !yCurve.empty()) {
++        std::vector<float> times;
++        readFloatArrayValue(reader.get(prefix + "y:times"), times);
++        yCurve = resampleCurve(times, yCurve, samples);
++    } else {
++        yCurve = {fallback[1]};
++    }
++    const size_t count = std::max(xCurve.size(), yCurve.size());
++    std::vector<GfVec2f> out;
++    out.reserve(count);
++    for (size_t i = 0; i < count; ++i) {
++        const float x = xCurve[xCurve.size() == 1 ? 0 : std::min(i, xCurve.size() - 1)];
++        const float y = yCurve[yCurve.size() == 1 ? 0 : std::min(i, yCurve.size() - 1)];
++        out.emplace_back(x, y);
++    }
++    return out;
++}
++
++int particleTokenIndex(const std::string& value,
++                       std::initializer_list<const char*> names,
++                       int fallback) {
++    int index = 0;
++    for (const char* name : names) {
++        if (value == name) return index;
++        ++index;
++    }
++    return fallback;
++}
++
++ParticleSystemData parseParticleSystem(const HdSceneDelegate* delegate,
++                                       const SdfPath& id) {
++    ParticleSystemData particles;
++    DelegateAttrReader reader{const_cast<HdSceneDelegate*>(delegate), &id};
++
++    const char* enableProbeAttrs[] = {
++        "primvars:particle:maxNumParticles",
++        "primvars:particle:spawnRatePerSecond",
++        "primvars:particle:spawnBurstDuration",
++        "primvars:particle:minSpawnSize",
++        "primvars:particle:minColor:values",
++        "primvars:particle:hideEmitter",
++        "primvars:particle:gravityForce",
++        "primvars:particle:billboardType",
++        "primvars:particle:minTimeToLive",
++    };
++    bool anyAuthored = false;
++    for (const char* name : enableProbeAttrs) {
++        if (reader.has(name)) {
++            anyAuthored = true;
++            break;
++        }
++    }
++    if (!anyAuthored) {
++        return particles;
++    }
++    particles.enabled = true;
++
++    auto getFloat = [&](const char* name, float fallback) -> float {
++        float v = fallback;
++        if (readFloatValue(reader.get(name), v)) return v;
++        return fallback;
++    };
++    auto getInt = [&](const char* name, int fallback) -> int {
++        const VtValue v = reader.get(name);
++        if (v.IsHolding<int>()) return v.UncheckedGet<int>();
++        if (v.IsHolding<unsigned int>()) return int(v.UncheckedGet<unsigned int>());
++        float f = float(fallback);
++        if (readFloatValue(v, f)) return int(f);
++        return fallback;
++    };
++    auto getBool = [&](const char* name, bool fallback) -> bool {
++        return asBool(reader.get(name), fallback);
++    };
++    auto getVec3 = [&](const char* name, const GfVec3f& fallback) -> GfVec3f {
++        GfVec3f v;
++        if (readVec3Value(reader.get(name), v)) return v;
++        return fallback;
++    };
++
++    particles.maxNumParticles = std::max(1, getInt("primvars:particle:maxNumParticles", 10000));
++    particles.useTurbulence = getBool("primvars:particle:useTurbulence", false);
++    particles.alignParticlesToVelocity = getBool("primvars:particle:alignParticlesToVelocity", false);
++    particles.useSpawnTexcoords = getBool("primvars:particle:useSpawnTexcoords", false);
++    particles.enableCollisionDetection = getBool("primvars:particle:enableCollisionDetection", false);
++    particles.enableMotionTrail = getBool("primvars:particle:enableMotionTrail", false);
++    particles.hideEmitter = getBool("primvars:particle:hideEmitter", false);
++    particles.restrictVelocityX = getBool("primvars:particle:restrictVelocityX", false);
++    particles.restrictVelocityY = getBool("primvars:particle:restrictVelocityY", false);
++    particles.restrictVelocityZ = getBool("primvars:particle:restrictVelocityZ", false);
++    particles.minTimeToLive = getFloat("primvars:particle:minTimeToLive", 1.0f);
++    particles.maxTimeToLive = getFloat("primvars:particle:maxTimeToLive", particles.minTimeToLive);
++    particles.initialVelocityFromNormal = getFloat("primvars:particle:initialVelocityFromNormal", 0.0f);
++    particles.initialVelocityConeAngleDegrees =
++        getFloat("primvars:particle:initialVelocityConeAngleDegrees", 0.0f);
++    particles.dragCoefficient = getFloat("primvars:particle:dragCoefficient", 0.0f);
++    particles.initialRotationDeviationDegrees =
++        getFloat("primvars:particle:initialRotationDeviationDegrees", 0.0f);
++    particles.gravityForce = getFloat("primvars:particle:gravityForce", 0.0f);
++    particles.turbulenceFrequency = getFloat("primvars:particle:turbulenceFrequency", 0.05f);
++    particles.turbulenceForce = getFloat("primvars:particle:turbulenceForce", 5.0f);
++    particles.spawnRatePerSecond = getFloat("primvars:particle:spawnRatePerSecond", 0.0f);
++    particles.collisionThickness = getFloat("primvars:particle:collisionThickness", 5.0f);
++    particles.collisionRestitution = getFloat("primvars:particle:collisionRestitution", 0.5f);
++    particles.motionTrailMultiplier = getFloat("primvars:particle:motionTrailMultiplier", 1.0f);
++    particles.initialVelocityFromMotion = getFloat("primvars:particle:initialVelocityFromMotion", 0.0f);
++    particles.spawnBurstDuration = getFloat("primvars:particle:spawnBurstDuration", 0.0f);
++    particles.attractorPosition = getVec3("primvars:particle:attractorPosition", GfVec3f(0.0f));
++    particles.attractorForce = getFloat("primvars:particle:attractorForce", 0.0f);
++    particles.attractorRadius = getFloat("primvars:particle:attractorRadius", 0.0f);
++    particles.minScreenSize = getFloat("primvars:particle:minScreenSize", 0.0f);
++    particles.maxScreenSize = getFloat("primvars:particle:maxScreenSize", 0.0f);
++    particles.screenSizeCoverage = getFloat("primvars:particle:screenSizeCoverage", 1.0f);
++    particles.spawnMaskThreshold = getFloat("primvars:particle:spawnMaskThreshold", 0.5f);
++
++    const std::string billboard = readTokenValue(reader.get("primvars:particle:billboardType"));
++    particles.billboardType = static_cast<uint8_t>(particleTokenIndex(
++        billboard, {"FaceCamera_Spherical", "FaceCamera_UpAxisLocked",
++                    "FaceCamera_Position", "FaceWorldUp"}, 0));
++    const std::string spriteMode = readTokenValue(reader.get("primvars:particle:spriteSheetMode"));
++    particles.spriteSheetMode = static_cast<uint8_t>(particleTokenIndex(
++        spriteMode, {"UseMaterialSpriteSheet", "OverrideMaterial_Lifetime",
++                     "OverrideMaterial_Random"}, 0));
++    const std::string collisionMode = readTokenValue(reader.get("primvars:particle:collisionMode"));
++    particles.collisionMode = static_cast<uint8_t>(particleTokenIndex(
++        collisionMode, {"Bounce", "Stop", "Kill"}, 0));
++    const std::string flipAxis = readTokenValue(reader.get("primvars:particle:randomFlipAxis"));
++    particles.randomFlipAxis = static_cast<uint8_t>(particleTokenIndex(
++        flipAxis, {"None", "Horizontal", "Vertical", "Both"}, 0));
++    const std::string distribution = readTokenValue(reader.get("primvars:particle:spawnDistribution"));
++    particles.spawnDistribution = particleTokenIndex(
++        distribution, {"ByTriangle", "BySurfaceArea"}, 0);
++    const std::string maskSource = readTokenValue(reader.get("primvars:particle:spawnMaskSource"));
++    particles.spawnMaskSource = particleTokenIndex(
++        maskSource, {"Off", "Alpha", "Luminance", "AlphaTimesLuminance"}, 0);
++    const std::string maskResponse = readTokenValue(reader.get("primvars:particle:spawnMaskResponse"));
++    particles.spawnMaskResponse = particleTokenIndex(
++        maskResponse, {"Grayscale", "Cutout"}, 0);
++
++    // Colors: animated main schema or legacy spawn/target pair.
++    const std::vector<GfVec4f> minColorCurve = readCurveValues<GfVec4f>(
++        reader, "primvars:particle:minColor", GfVec4f(1.0f));
++    std::vector<GfVec4f> maxColorCurve = readCurveValues<GfVec4f>(
++        reader, "primvars:particle:maxColor", GfVec4f(1.0f));
++    GfVec4f legacySpawn(1.0f), legacyTarget(1.0f, 1.0f, 1.0f, 0.0f);
++    const bool hasLegacyColor =
++        readVec4Value(reader.get("primvars:particle:minSpawnColor"), legacySpawn) ||
++        readVec4Value(reader.get("primvars:particle:maxSpawnColor"), legacySpawn) ||
++        readVec4Value(reader.get("primvars:particle:minTargetColor"), legacyTarget) ||
++        readVec4Value(reader.get("primvars:particle:maxTargetColor"), legacyTarget);
++    const bool hasAnimatedColor =
++        reader.has("primvars:particle:minColor:values") ||
++        reader.has("primvars:particle:maxColor:values");
++    if (!hasAnimatedColor) {
++        if (hasLegacyColor) {
++            particles.minColor = {legacySpawn, legacyTarget};
++            particles.maxColor = {legacySpawn, legacyTarget};
++        } else {
++            particles.minColor = {GfVec4f(1.0f, 1.0f, 1.0f, 1.0f),
++                                  GfVec4f(1.0f, 1.0f, 1.0f, 0.0f)};
++            particles.maxColor = particles.minColor;
++        }
++    } else {
++        particles.minColor = minColorCurve;
++        particles.maxColor = maxColorCurve;
++    }
++
++    particles.minRotationSpeed = readFloatCurve(
++        reader, "primvars:particle:minRotationSpeed", 0.0f);
++    particles.maxRotationSpeed = readFloatCurve(
++        reader, "primvars:particle:maxRotationSpeed", 0.0f);
++    if (!reader.has("primvars:particle:minRotationSpeed:values") &&
++        !reader.has("primvars:particle:maxRotationSpeed:values")) {
++        float spawnMin = 0.0f, spawnMax = 0.0f, targetMin = 0.0f, targetMax = 0.0f;
++        const bool legacy = readFloatValue(reader.get("primvars:particle:minSpawnRotationSpeed"), spawnMin) ||
++                            readFloatValue(reader.get("primvars:particle:maxSpawnRotationSpeed"), spawnMax) ||
++                            readFloatValue(reader.get("primvars:particle:minTargetRotationSpeed"), targetMin) ||
++                            readFloatValue(reader.get("primvars:particle:maxTargetRotationSpeed"), targetMax);
++        if (legacy) {
++            particles.minRotationSpeed = {spawnMin, targetMin};
++            particles.maxRotationSpeed = {spawnMax, targetMax};
++        }
++    }
++
++    auto readSizeAxis = [&](const char* base, const char* legacySpawn,
++                            const char* legacyTarget, const GfVec2f& defSpawn,
++                            const GfVec2f& defTarget) -> std::vector<GfVec2f> {
++        const std::string prefix = std::string(base) + ":";
++        if (reader.has(prefix + "x:values") || reader.has(prefix + "y:values")) {
++            return readVec2ChannelCurve(reader, base, defSpawn);
++        }
++        GfVec2f spawn = defSpawn, target = defTarget;
++        readVec2Value(reader.get(legacySpawn), spawn);
++        readVec2Value(reader.get(legacyTarget), target);
++        if (reader.has(legacySpawn) || reader.has(legacyTarget)) {
++            return {spawn, target};
++        }
++        return {defSpawn, defTarget};
++    };
++    particles.minSize = readSizeAxis("primvars:particle:minSize",
++                                     "primvars:particle:minSpawnSize",
++                                     "primvars:particle:minTargetSize",
++                                     GfVec2f(10.0f, 10.0f), GfVec2f(0.0f, 0.0f));
++    particles.maxSize = readSizeAxis("primvars:particle:maxSize",
++                                     "primvars:particle:maxSpawnSize",
++                                     "primvars:particle:maxTargetSize",
++                                     GfVec2f(10.0f, 10.0f), GfVec2f(0.0f, 0.0f));
++
++    // maxVelocity channels (x/y/z), legacy scalar maxSpeed fallback.
++    const std::string velPrefix = "primvars:particle:maxVelocity:";
++    std::vector<float> vx, vy, vz;
++    auto readVelAxis = [&](const char* axis, std::vector<float>& out) {
++        const VtValue vals = reader.get(velPrefix + axis + ":values");
++        if (readFloatArrayValue(vals, out) && !out.empty()) {
++            std::vector<float> times;
++            readFloatArrayValue(reader.get(velPrefix + axis + ":times"), times);
++            out = resampleCurve(times, out);
++        } else {
++            out.clear();
++        }
++    };
++    readVelAxis("x", vx);
++    readVelAxis("y", vy);
++    readVelAxis("z", vz);
++    if (!vx.empty() || !vy.empty() || !vz.empty()) {
++        const size_t count = std::max({size_t(1), vx.size(), vy.size(), vz.size()});
++        particles.maxVelocity.reserve(count);
++        for (size_t i = 0; i < count; ++i) {
++            auto at = [](const std::vector<float>& a, size_t idx) {
++                if (a.empty()) return 0.0f;
++                return a[a.size() == 1 ? 0 : std::min(idx, a.size() - 1)];
++            };
++            particles.maxVelocity.emplace_back(at(vx, i), at(vy, i), at(vz, i));
++        }
++    } else if (reader.has("primvars:particle:maxSpeed")) {
++        const float speed = getFloat("primvars:particle:maxSpeed", 0.0f);
++        particles.maxVelocity = {GfVec3f(speed, 0.0f, 0.0f)};
++    } else {
++        particles.maxVelocity = {GfVec3f(0.0f)};
++    }
++    return particles;
++}
++
++uint32_t parseRemixCategoryFlags(HdSceneDelegate* delegate, const SdfPath& id) {
++    static const std::pair<const char*, uint32_t> kCategories[] = {
++        {"remix_category:world_ui", REMIXAPI_INSTANCE_CATEGORY_BIT_WORLD_UI},
++        {"remix_category:world_matte", REMIXAPI_INSTANCE_CATEGORY_BIT_WORLD_MATTE},
++        {"remix_category:sky", REMIXAPI_INSTANCE_CATEGORY_BIT_SKY},
++        {"remix_category:ignore", REMIXAPI_INSTANCE_CATEGORY_BIT_IGNORE},
++        {"remix_category:ignore_lights", REMIXAPI_INSTANCE_CATEGORY_BIT_IGNORE_LIGHTS},
++        {"remix_category:ignore_anti_culling", REMIXAPI_INSTANCE_CATEGORY_BIT_IGNORE_ANTI_CULLING},
++        {"remix_category:ignore_motion_blur", REMIXAPI_INSTANCE_CATEGORY_BIT_IGNORE_MOTION_BLUR},
++        {"remix_category:ignore_opacity_micromap", REMIXAPI_INSTANCE_CATEGORY_BIT_IGNORE_OPACITY_MICROMAP},
++        {"remix_category:ignore_alpha_channel", REMIXAPI_INSTANCE_CATEGORY_BIT_IGNORE_ALPHA_CHANNEL},
++        {"remix_category:hidden", REMIXAPI_INSTANCE_CATEGORY_BIT_HIDDEN},
++        {"remix_category:particle", REMIXAPI_INSTANCE_CATEGORY_BIT_PARTICLE},
++        {"remix_category:beam", REMIXAPI_INSTANCE_CATEGORY_BIT_BEAM},
++        {"remix_category:decal_Static", REMIXAPI_INSTANCE_CATEGORY_BIT_DECAL_STATIC},
++        {"remix_category:decal_dynamic", REMIXAPI_INSTANCE_CATEGORY_BIT_DECAL_DYNAMIC},
++        {"remix_category:decal_single_offset", REMIXAPI_INSTANCE_CATEGORY_BIT_DECAL_SINGLE_OFFSET},
++        {"remix_category:decal_no_offset", REMIXAPI_INSTANCE_CATEGORY_BIT_DECAL_NO_OFFSET},
++        {"remix_category:alpha_blend_to_cutout", REMIXAPI_INSTANCE_CATEGORY_BIT_ALPHA_BLEND_TO_CUTOUT},
++        {"remix_category:terrain", REMIXAPI_INSTANCE_CATEGORY_BIT_TERRAIN},
++        {"remix_category:animated_water", REMIXAPI_INSTANCE_CATEGORY_BIT_ANIMATED_WATER},
++        {"remix_category:third_person_player_model", REMIXAPI_INSTANCE_CATEGORY_BIT_THIRD_PERSON_PLAYER_MODEL},
++        {"remix_category:third_person_player_body", REMIXAPI_INSTANCE_CATEGORY_BIT_THIRD_PERSON_PLAYER_BODY},
++        {"remix_category:ignore_baked_lighting", REMIXAPI_INSTANCE_CATEGORY_BIT_IGNORE_BAKED_LIGHTING},
++        {"remix_category:particle_emitter", REMIXAPI_INSTANCE_CATEGORY_BIT_PARTICLE_EMITTER},
++        {"remix_category:smooth_normals", REMIXAPI_INSTANCE_CATEGORY_BIT_SMOOTH_NORMALS},
++        {"remix_category:hair_cards", REMIXAPI_INSTANCE_CATEGORY_BIT_HAIR_CARDS},
++        {"remix_category:view_model", REMIXAPI_INSTANCE_CATEGORY_BIT_VIEW_MODEL},
++        {"remix_category:sludge", REMIXAPI_INSTANCE_CATEGORY_BIT_SLUDGE},
++    };
++    uint32_t flags = 0;
++    for (const auto& [attrName, bit] : kCategories) {
++        const VtValue value = delegate->Get(id, TfToken(attrName));
++        if (!value.IsEmpty() && asBool(value, false)) {
++            flags |= bit;
++        }
++    }
++    return flags;
++}
++
+ } // namespace
+ 
+ // ---------------------------------------------------------------- RenderBuffer
+ 
++namespace {
++
++std::atomic<uint64_t> g_hgiTextureSerial{1};
++
++// HgiGL internals (HdxColorCorrectionTask -> HgiGLResourceBindings)
++// static_cast HgiTexture* to HgiGLTexture* and read _textureId. Mirror the
++// HgiGLTexture layout exactly while the underlying GL texture is imported
++// from Vulkan external memory and owned by hdremix::Runtime.
++class HdRemixHgiTexture final : public HgiTexture, public TfWeakBase {
++public:
++    HdRemixHgiTexture(uint32_t glTexture, uint32_t width, uint32_t height)
++        : HgiTexture(makeDesc(width, height))
++        , _textureId(glTexture)
++        , _bindlessHandle(0) {}
++
++    ~HdRemixHgiTexture() override = default;
++
++    size_t GetByteSizeOfResource() const override {
++        return _GetByteSizeOfResource(_descriptor);
++    }
++
++    uint64_t GetRawResource() const override {
++        return static_cast<uint64_t>(_textureId);
++    }
++
++    uint32_t GetTextureId() const { return _textureId; }
++
++    HgiTextureUsage SubmitLayoutChange(HgiTextureUsage) override {
++        return 0;
++    }
++
++private:
++    static HgiTextureDesc makeDesc(uint32_t width, uint32_t height) {
++        HgiTextureDesc desc;
++        desc.debugName = "HdRemix GPU Viewport";
++        desc.usage = static_cast<HgiTextureUsage>(
++            HgiTextureUsageBitsShaderRead | HgiTextureUsageBitsColorTarget);
++        desc.format = HgiFormatUNorm8Vec4;
++        desc.type = HgiTextureType2D;
++        desc.dimensions = GfVec3i(width, height, 1);
++        desc.layerCount = 1;
++        desc.mipLevels = 1;
++        desc.sampleCount = HgiSampleCount1;
++        return desc;
++    }
++
++    uint32_t _textureId = 0;
++    uint64_t _bindlessHandle = 0;
++};
++
++} // namespace
++
+ HdRemixRenderBuffer::HdRemixRenderBuffer(const SdfPath& id)
+     : HdRenderBuffer(id) {}
+ 
++HdRemixRenderBuffer::~HdRemixRenderBuffer() {
++    _Deallocate();
++}
++
+ bool HdRemixRenderBuffer::Allocate(const GfVec3i& dimensions, HdFormat format,
+                                    bool /*multiSampled*/) {
+     _Deallocate();
+@@ -441,7 +1234,6 @@ bool HdRemixRenderBuffer::Allocate(const GfVec3i& dimensions, HdFormat format,
+     m_width = static_cast<uint32_t>(dimensions[0]);
+     m_height = static_cast<uint32_t>(dimensions[1]);
+     m_format = format;
+-    m_buffer.assign(size_t(m_width) * m_height * 4, 0);
+     m_mappers.store(0);
+     return true;
+ }
+@@ -452,12 +1244,21 @@ void HdRemixRenderBuffer::_Deallocate() {
+     m_format = HdFormatInvalid;
+     m_buffer.clear();
+     m_mappers.store(0);
++    clearGpuTexture();
++}
++
++void HdRemixRenderBuffer::ensureCpuBuffer() {
++    const size_t expected = size_t(m_width) * m_height * 4;
++    if (m_buffer.size() != expected) {
++        m_buffer.assign(expected, 0);
++    }
+ }
+ 
+ void* HdRemixRenderBuffer::Map() {
+-    if (m_buffer.empty()) {
++    if (m_width == 0 || m_height == 0) {
+         return nullptr;
+     }
++    ensureCpuBuffer();
+     ++m_mappers;
+     return m_buffer.data();
+ }
+@@ -469,16 +1270,51 @@ void HdRemixRenderBuffer::Unmap() {
+     }
+ }
+ 
++void HdRemixRenderBuffer::setGpuTexture(uint32_t glTexture, uint32_t width,
++                                        uint32_t height) {
++    if (glTexture == 0 || width == 0 || height == 0) {
++        clearGpuTexture();
++        return;
++    }
++    if (m_gpuTexture && m_gpuTextureGlId == glTexture &&
++        m_gpuTexture->GetDescriptor().dimensions[0] == static_cast<int>(width) &&
++        m_gpuTexture->GetDescriptor().dimensions[1] == static_cast<int>(height)) {
++        return;
++    }
++    clearGpuTexture();
++    m_gpuTexture = std::make_unique<HdRemixHgiTexture>(glTexture, width, height);
++    m_gpuTextureGlId = glTexture;
++    m_gpuTextureSerial = g_hgiTextureSerial.fetch_add(1);
++}
++
++void HdRemixRenderBuffer::clearGpuTexture() {
++    m_gpuTexture.reset();
++    m_gpuTextureSerial = 0;
++    m_gpuTextureGlId = 0;
++}
++
++VtValue HdRemixRenderBuffer::GetResource(bool multiSampled) const {
++    if (!multiSampled && m_gpuTexture && m_gpuTextureSerial != 0) {
++        return VtValue(HgiTextureHandle(m_gpuTexture.get(), m_gpuTextureSerial));
++    }
++    return VtValue();
++}
++
+ void HdRemixRenderBuffer::writePixels(const uint8_t* rgba, uint32_t width,
+                                       uint32_t height) {
+-    if (rgba == nullptr || width != m_width || height != m_height ||
+-        m_buffer.size() != size_t(width) * height * 4) {
++    if (rgba == nullptr || width != m_width || height != m_height) {
+         return;
+     }
++    ensureCpuBuffer();
+     std::memcpy(m_buffer.data(), rgba, m_buffer.size());
+ }
+ 
+ void HdRemixRenderBuffer::clearPixels() {
++    clearGpuTexture();
++    if (m_width == 0 || m_height == 0) {
++        return;
++    }
++    ensureCpuBuffer();
+     std::fill(m_buffer.begin(), m_buffer.end(), 0);
+     for (size_t i = 3; i < m_buffer.size(); i += 4) {
+         m_buffer[i] = 255;
+@@ -649,6 +1485,12 @@ void HdRemixMesh::Sync(HdSceneDelegate* delegate, HdRenderParam* renderParam,
+ 
+     _UpdateVisibility(delegate, dirtyBits);
+     _UpdateInstancer(delegate, dirtyBits);
++    if (!GetInstancerId().IsEmpty()) {
++        // Hydra instancers are synced by the renderer (usually from rprim Sync)
++        // before their per-instance primvars are queried.
++        HdInstancer::_SyncInstancerAndParents(delegate->GetRenderIndex(),
++                                              GetInstancerId());
++    }
+ 
+     const bool geometryDirty =
+         incoming & (HdChangeTracker::InitRepr |
+@@ -670,6 +1512,11 @@ void HdRemixMesh::Sync(HdSceneDelegate* delegate, HdRenderParam* renderParam,
+     mesh->revision = m_geometryRevision;
+     mesh->pickingValue = registerPickingPath(mesh->scenePath);
+     mesh->doubleSided = delegate->GetDoubleSided(id);
++    mesh->categoryFlags = parseRemixCategoryFlags(delegate, id);
++    mesh->particles = parseParticleSystem(delegate, id);
++    if (mesh->particles.enabled) {
++        mesh->categoryFlags |= REMIXAPI_INSTANCE_CATEGORY_BIT_PARTICLE;
++    }
+ 
+     const VtValue materialValue = delegate->GetMaterialId(id).IsEmpty()
+         ? VtValue() : VtValue(delegate->GetMaterialId(id).GetAsString());
+@@ -1086,6 +1933,11 @@ void HdRemixRenderPass::_Execute(
+         colorBuffer->clearPixels();
+         return;
+     }
++    if (m_runtime->gpuTextureActive()) {
++        colorBuffer->setGpuTexture(m_runtime->gpuTextureId(), width, height);
++        return;
++    }
++    colorBuffer->clearGpuTexture();
+     colorBuffer->writePixels(m_pixels.data(), width, height);
+ }
+ 
+@@ -1252,6 +2104,16 @@ void HdRemixRenderDelegate::DestroyBprim(HdBprim* bprim) {
+ 
+ void HdRemixRenderDelegate::CommitResources(HdChangeTracker* /*tracker*/) {}
+ 
++TfTokenVector HdRemixRenderDelegate::GetMaterialRenderContexts() const {
++    // Prefer MDL networks (AperturePBR_* from Remix captures and Toolkit
++    // projects) and fall back to universal/UsdPreviewSurface networks.
++    return {TfToken("mdl"), TfToken()};
++}
++
++TfTokenVector HdRemixRenderDelegate::GetShaderSourceTypes() const {
++    return {TfToken("mdl")};
++}
++
+ HdAovDescriptor HdRemixRenderDelegate::GetDefaultAovDescriptor(
+     const TfToken& name) const {
+     if (name == HdAovTokens->color) {
+diff --git a/src/hdremix-linux/hdremixRenderDelegate.h b/src/hdremix-linux/hdremixRenderDelegate.h
+index 3372be7..cc7a04f 100644
+--- a/src/hdremix-linux/hdremixRenderDelegate.h
++++ b/src/hdremix-linux/hdremixRenderDelegate.h
+@@ -5,6 +5,8 @@
+ 
+ #include <memory>
+ 
++#include <pxr/base/vt/value.h>
++#include <pxr/imaging/hgi/texture.h>
+ #include <pxr/imaging/hd/instancer.h>
+ #include <pxr/imaging/hd/light.h>
+ #include <pxr/imaging/hd/material.h>
+@@ -19,7 +21,7 @@ namespace hdremix_linux {
+ class HdRemixRenderBuffer final : public pxr::HdRenderBuffer {
+ public:
+     explicit HdRemixRenderBuffer(const pxr::SdfPath& id);
+-    ~HdRemixRenderBuffer() override = default;
++    ~HdRemixRenderBuffer() override;
+ 
+     bool Allocate(const pxr::GfVec3i& dimensions, pxr::HdFormat format,
+                   bool multiSampled) override;
+@@ -33,19 +35,27 @@ public:
+     bool IsMapped() const override { return m_mappers.load() != 0; }
+     void Resolve() override {}
+     bool IsConverged() const override { return true; }
++    pxr::VtValue GetResource(bool multiSampled) const override;
+ 
+     void writePixels(const uint8_t* rgba, uint32_t width, uint32_t height);
+     void clearPixels();
++    void setGpuTexture(uint32_t glTexture, uint32_t width, uint32_t height);
++    void clearGpuTexture();
+ 
+ protected:
+     void _Deallocate() override;
+ 
+ private:
++    void ensureCpuBuffer();
++
+     uint32_t m_width = 0;
+     uint32_t m_height = 0;
+     pxr::HdFormat m_format = pxr::HdFormatInvalid;
+     std::vector<uint8_t> m_buffer;
+     std::atomic<int> m_mappers{0};
++    std::unique_ptr<pxr::HgiTexture> m_gpuTexture;
++    uint64_t m_gpuTextureSerial = 0;
++    uint32_t m_gpuTextureGlId = 0;
+ };
+ 
+ class HdRemixInstancer final : public pxr::HdInstancer {
+@@ -164,6 +174,8 @@ public:
+     void CommitResources(pxr::HdChangeTracker* tracker) override;
+     pxr::HdAovDescriptor GetDefaultAovDescriptor(
+         const pxr::TfToken& name) const override;
++    pxr::TfTokenVector GetMaterialRenderContexts() const override;
++    pxr::TfTokenVector GetShaderSourceTypes() const override;
+ 
+     Runtime* runtime() const { return m_runtime.get(); }
+ 
+diff --git a/src/hdremix-linux/hdremixRuntime.cpp b/src/hdremix-linux/hdremixRuntime.cpp
+index 216d743..3348396 100644
+--- a/src/hdremix-linux/hdremixRuntime.cpp
++++ b/src/hdremix-linux/hdremixRuntime.cpp
+@@ -1,10 +1,13 @@
+ #include "hdremixRuntime.h"
+ 
+ #include <algorithm>
++#include <chrono>
+ #include <cmath>
+ #include <cstdio>
+ #include <cstring>
+ #include <cstdint>
++#include <cstdlib>
++#include <dlfcn.h>
+ #include <filesystem>
+ #include <fstream>
+ #include <mutex>
+@@ -12,6 +15,16 @@
+ #include <unordered_map>
+ #include <vector>
+ 
++#ifndef _WIN32
++#include <unistd.h>
++#include <pxr/imaging/garch/glApi.h>
++#include <pxr/imaging/glf/glContext.h>
++#endif
++
++#include <pxr/usd/ar/asset.h>
++#include <pxr/usd/ar/resolvedPath.h>
++#include <pxr/usd/ar/resolver.h>
++
+ #include <gli/format.hpp>
+ #include <gli/target.hpp>
+ 
+@@ -58,6 +71,11 @@ std::vector<std::pair<std::string, std::string>> copyConfigValues() {
+     return g_configValues;
+ }
+ 
++inline double elapsedMs(std::chrono::steady_clock::time_point start,
++                        std::chrono::steady_clock::time_point end) {
++    return std::chrono::duration<double, std::milli>(end - start).count();
++}
++
+ inline remixapi_Float3D toFloat3(const GfVec3f& v) {
+     remixapi_Float3D r{};
+     r.x = v[0];
+@@ -117,13 +135,25 @@ bool convertImageToKmg(const std::string& sourcePath,
+                        std::string& outPath,
+                        std::string* error) {
+     std::error_code ec;
+-    const std::filesystem::path source(sourcePath);
++    std::string packagePath;
++    std::string memberPath;
++    bool packageAsset = false;
++    if (sourcePath.size() > 3 && sourcePath.back() == ']') {
++        const size_t open = sourcePath.rfind('[');
++        if (open != std::string::npos && open > 0) {
++            packagePath = sourcePath.substr(0, open);
++            memberPath = sourcePath.substr(open + 1, sourcePath.size() - open - 2);
++            packageAsset = !memberPath.empty();
++        }
++    }
++    std::filesystem::path source(packageAsset ? packagePath : sourcePath);
+     if (!std::filesystem::is_regular_file(source, ec)) {
+         if (error) *error = "texture file does not exist: " + sourcePath;
+         return false;
+     }
+-    const std::string ext = lowercaseExtension(source);
+-    if (isRemixNativeTextureExtension(ext)) {
++    const std::string ext = lowercaseExtension(
++        packageAsset ? std::filesystem::path(memberPath) : source);
++    if (!packageAsset && isRemixNativeTextureExtension(ext)) {
+         outPath = sourcePath;
+         return true;
+     }
+@@ -138,6 +168,56 @@ bool convertImageToKmg(const std::string& sourcePath,
+     std::filesystem::path cacheDir =
+         std::filesystem::temp_directory_path(ec) / "hdremix_linux_textures";
+     std::filesystem::create_directories(cacheDir, ec);
++
++    std::vector<unsigned char> rawBytes;
++    if (packageAsset) {
++        std::shared_ptr<ArAsset> asset =
++            ArGetResolver().OpenAsset(ArResolvedPath(sourcePath));
++        if (!asset) {
++            if (error) *error = "failed to open package asset: " + sourcePath;
++            return false;
++        }
++        const size_t size = static_cast<size_t>(asset->GetSize());
++        rawBytes.resize(size);
++        if (size > 0 && asset->Read(rawBytes.data(), size, 0) != size) {
++            if (error) *error = "failed to read package asset: " + sourcePath;
++            return false;
++        }
++    }
++
++    if (isRemixNativeTextureExtension(ext)) {
++        // DDS/KTX/KMG assets stored inside a package are materialized into the
++        // cache as a regular file because remixapi CreateTextureFromFile
++        // consumes a filesystem path.
++        const std::filesystem::path cachedPath =
++            cacheDir / (std::to_string(cacheKey) + ext);
++        outPath = cachedPath.string();
++        if (std::filesystem::is_regular_file(cachedPath, ec)) {
++            return true;
++        }
++        const std::filesystem::path tmpPath = outPath + ".tmp";
++        {
++            std::ofstream file(tmpPath, std::ios::binary | std::ios::trunc);
++            if (!file) {
++                if (error) *error = "cannot write texture cache file: " + tmpPath.string();
++                return false;
++            }
++            file.write(reinterpret_cast<const char*>(rawBytes.data()),
++                       static_cast<std::streamsize>(rawBytes.size()));
++            if (!file) {
++                if (error) *error = "failed to write texture cache file: " + tmpPath.string();
++                return false;
++            }
++        }
++        std::filesystem::rename(tmpPath, cachedPath, ec);
++        if (ec) {
++            std::filesystem::remove(tmpPath, ec);
++            if (error) *error = "failed to finalize texture cache file: " + cachedPath.string();
++            return false;
++        }
++        return true;
++    }
++
+     const std::filesystem::path kmgPath =
+         cacheDir / (std::to_string(cacheKey) + ".kmg");
+     outPath = kmgPath.string();
+@@ -146,8 +226,16 @@ bool convertImageToKmg(const std::string& sourcePath,
+     }
+ 
+     int width = 0, height = 0, channels = 0;
+-    unsigned char* pixels =
+-        stbi_load(sourcePath.c_str(), &width, &height, &channels, STBI_rgb_alpha);
++    unsigned char* pixels = nullptr;
++    if (packageAsset) {
++        pixels = stbi_load_from_memory(rawBytes.data(),
++                                       static_cast<int>(rawBytes.size()),
++                                       &width, &height, &channels,
++                                       STBI_rgb_alpha);
++    } else {
++        pixels = stbi_load(sourcePath.c_str(), &width, &height, &channels,
++                           STBI_rgb_alpha);
++    }
+     if (!pixels || width <= 0 || height <= 0) {
+         if (error) {
+             const char* reason = stbi_failure_reason();
+@@ -210,6 +298,250 @@ bool convertImageToKmg(const std::string& sourcePath,
+     return true;
+ }
+ 
++bool splitPackageAssetPath(const std::string& path,
++                           std::string& packagePath,
++                           std::string& memberPath) {
++    packagePath = path;
++    memberPath.clear();
++    if (path.size() > 3 && path.back() == ']') {
++        const size_t open = path.rfind('[');
++        if (open != std::string::npos && open > 0) {
++            packagePath = path.substr(0, open);
++            memberPath = path.substr(open + 1, path.size() - open - 2);
++            return !memberPath.empty();
++        }
++    }
++    return false;
++}
++
++bool readRasterImage(const std::string& path,
++                     int& width,
++                     int& height,
++                     std::vector<uint8_t>& rgba,
++                     std::string* error) {
++    width = height = 0;
++    rgba.clear();
++    std::string packagePath;
++    std::string memberPath;
++    const bool packageAsset = splitPackageAssetPath(path, packagePath, memberPath);
++    std::error_code ec;
++    if (!std::filesystem::is_regular_file(packagePath, ec)) {
++        if (error) *error = "image file does not exist: " + path;
++        return false;
++    }
++    unsigned char* pixels = nullptr;
++    if (packageAsset) {
++        std::shared_ptr<ArAsset> asset =
++            ArGetResolver().OpenAsset(ArResolvedPath(path));
++        if (!asset) {
++            if (error) *error = "failed to open package asset: " + path;
++            return false;
++        }
++        const size_t size = static_cast<size_t>(asset->GetSize());
++        std::vector<unsigned char> bytes(size);
++        if (size > 0 && asset->Read(bytes.data(), size, 0) != size) {
++            if (error) *error = "failed to read package asset: " + path;
++            return false;
++        }
++        int channels = 0;
++        pixels = stbi_load_from_memory(bytes.data(), static_cast<int>(bytes.size()),
++                                       &width, &height, &channels, STBI_rgb_alpha);
++    } else {
++        int channels = 0;
++        pixels = stbi_load(path.c_str(), &width, &height, &channels, STBI_rgb_alpha);
++    }
++    if (!pixels || width <= 0 || height <= 0) {
++        if (error) {
++            const char* reason = stbi_failure_reason();
++            *error = "failed to decode image '" + path + "': " +
++                     (reason ? reason : "unknown error");
++        }
++        if (pixels) stbi_image_free(pixels);
++        return false;
++    }
++    rgba.assign(pixels, pixels + size_t(width) * size_t(height) * 4);
++    stbi_image_free(pixels);
++    return true;
++}
++
++bool writeKmgRgba(const std::filesystem::path& kmgPath,
++                  const uint8_t* pixels,
++                  int width,
++                  int height,
++                  bool srgb,
++                  std::string* error) {
++    static const uint8_t kKmgMagic[12] = {
++        0xAB, 0x4B, 0x49, 0x4D, 0x20, 0x31, 0x31, 0xBB,
++        0x0D, 0x0A, 0x1A, 0x0A};
++    std::vector<uint8_t> data;
++    const size_t pixelBytes = size_t(width) * size_t(height) * 4;
++    data.reserve(sizeof(kKmgMagic) + 16 * sizeof(uint32_t) + pixelBytes);
++    data.insert(data.end(), std::begin(kKmgMagic), std::end(kKmgMagic));
++    appendU32(data, 0x04030201u); // Endianness
++    appendU32(data, static_cast<uint32_t>(srgb
++                      ? gli::FORMAT_RGBA8_SRGB_PACK8
++                      : gli::FORMAT_RGBA8_UNORM_PACK8));
++    appendU32(data, static_cast<uint32_t>(gli::TARGET_2D));
++    appendU32(data, static_cast<uint32_t>(gli::SWIZZLE_RED));
++    appendU32(data, static_cast<uint32_t>(gli::SWIZZLE_GREEN));
++    appendU32(data, static_cast<uint32_t>(gli::SWIZZLE_BLUE));
++    appendU32(data, static_cast<uint32_t>(gli::SWIZZLE_ALPHA));
++    appendU32(data, static_cast<uint32_t>(width));
++    appendU32(data, static_cast<uint32_t>(height));
++    appendU32(data, 1u); // PixelDepth
++    appendU32(data, 1u); // Layers
++    appendU32(data, 1u); // Levels
++    appendU32(data, 1u); // Faces
++    appendU32(data, 0u); // GenerateMipmaps
++    appendU32(data, 0u); // BaseLevel
++    appendU32(data, 0u); // MaxLevel
++    data.insert(data.end(), pixels, pixels + pixelBytes);
++
++    const std::filesystem::path tmpPath = kmgPath.string() + ".tmp";
++    {
++        std::ofstream file(tmpPath, std::ios::binary | std::ios::trunc);
++        if (!file) {
++            if (error) *error = "cannot write texture cache file: " + tmpPath.string();
++            return false;
++        }
++        file.write(reinterpret_cast<const char*>(data.data()),
++                   static_cast<std::streamsize>(data.size()));
++        if (!file) {
++            if (error) *error = "failed to write texture cache file: " + tmpPath.string();
++            return false;
++        }
++    }
++    std::error_code ec;
++    std::filesystem::rename(tmpPath, kmgPath, ec);
++    if (ec) {
++        std::filesystem::remove(tmpPath, ec);
++        if (error) *error = "failed to finalize texture cache file: " + kmgPath.string();
++        return false;
++    }
++    return true;
++}
++
++// UsdPreviewSurface opacity can come from a separate texture and/or an opacity
++// constant. Remix samples opacity from the albedo alpha channel and (for
++// textured surfaces) does not multiply by opacityConstant, so bake the
++// effective alpha into a cached RGBA KMG albedo copy when needed.
++bool composeAlbedoTextureAlpha(const std::string& albedoPath,
++                               const std::string& opacityPath,
++                               float opacityConstant,
++                               bool srgb,
++                               std::string& outPath,
++                               std::string* error) {
++    const std::string albedoExt = lowercaseExtension(std::filesystem::path(albedoPath));
++    if (isRemixNativeTextureExtension(albedoExt)) {
++        return false;
++    }
++    const bool sameOpacityTexture =
++        !opacityPath.empty() && opacityPath == albedoPath;
++    const bool useOpacityTexture = !opacityPath.empty() && !sameOpacityTexture;
++    if (!useOpacityTexture && opacityConstant >= 0.9999f) {
++        return false;
++    }
++    int albedoW = 0, albedoH = 0;
++    std::vector<uint8_t> albedoPixels;
++    if (!readRasterImage(albedoPath, albedoW, albedoH, albedoPixels, error)) {
++        return false;
++    }
++    std::vector<uint8_t> opacityPixels;
++    int opacityW = 0, opacityH = 0;
++    if (opacityPath.empty()) {
++        opacityPixels.assign(albedoPixels.size(), 255);
++        opacityW = albedoW;
++        opacityH = albedoH;
++    } else if (sameOpacityTexture) {
++        opacityPixels = albedoPixels;
++        opacityW = albedoW;
++        opacityH = albedoH;
++    } else {
++        if (!readRasterImage(opacityPath, opacityW, opacityH, opacityPixels, error)) {
++            return false;
++        }
++    }
++
++    std::string packagePath, memberPath;
++    const bool packageAsset = splitPackageAssetPath(albedoPath, packagePath, memberPath);
++    std::error_code ec;
++    const std::string statPath = packageAsset ? packagePath : albedoPath;
++    const auto writeTime = std::filesystem::last_write_time(statPath, ec);
++    const auto fileSize = std::filesystem::file_size(statPath, ec);
++    const uint64_t cacheKey = hashStrings(
++        {albedoPath, opacityPath,
++         std::to_string(static_cast<int64_t>(writeTime.time_since_epoch().count())),
++         std::to_string(fileSize),
++         std::to_string(opacityConstant),
++         srgb ? "srgb" : "linear", "compose_alpha"});
++    std::filesystem::path cacheDir =
++        std::filesystem::temp_directory_path(ec) / "hdremix_linux_textures";
++    std::filesystem::create_directories(cacheDir, ec);
++    const std::filesystem::path kmgPath =
++        cacheDir / (std::to_string(cacheKey) + ".kmg");
++    if (std::filesystem::is_regular_file(kmgPath, ec)) {
++        outPath = kmgPath.string();
++        return true;
++    }
++
++    const float constant = std::clamp(opacityConstant, 0.0f, 1.0f);
++    for (int y = 0; y < albedoH; ++y) {
++        const int oy = opacityH == albedoH ? y
++                                           : std::min(opacityH - 1, (y * opacityH) / albedoH);
++        for (int x = 0; x < albedoW; ++x) {
++            const int ox = opacityW == albedoW ? x
++                                               : std::min(opacityW - 1, (x * opacityW) / albedoW);
++            const size_t ai = (size_t(y) * albedoW + x) * 4;
++            const size_t oi = (size_t(oy) * opacityW + ox) * 4;
++            const float albedoAlpha = albedoPixels[ai + 3] / 255.0f;
++            // A separate opacity texture multiplies alpha; when opacity is
++            // sourced from the albedo texture's own alpha (or absent), the
++            // albedo alpha already carries it and must not be squared.
++            const float texAlpha =
++                useOpacityTexture ? opacityPixels[oi + 3] / 255.0f : 1.0f;
++            const float alpha = std::clamp(albedoAlpha * texAlpha * constant, 0.0f, 1.0f);
++            albedoPixels[ai + 3] = static_cast<uint8_t>(std::lround(alpha * 255.0f));
++        }
++    }
++    if (!writeKmgRgba(kmgPath, albedoPixels.data(), albedoW, albedoH, srgb, error)) {
++        return false;
++    }
++    outPath = kmgPath.string();
++    return true;
++}
++
++uint64_t materialTextureFingerprint(const MaterialData& data) {
++    std::string joined;
++    auto addPath = [&](const std::string& path, bool srgb) {
++        if (path.empty()) {
++            joined += "-\n";
++            return;
++        }
++        joined += path;
++        joined += srgb ? "|s|" : "|l|";
++        std::string packagePath, memberPath;
++        splitPackageAssetPath(path, packagePath, memberPath);
++        std::error_code ec;
++        const auto writeTime = std::filesystem::last_write_time(packagePath, ec);
++        if (ec) {
++            joined += "missing\n";
++            return;
++        }
++        const auto fileSize = std::filesystem::file_size(packagePath, ec);
++        joined += std::to_string(static_cast<int64_t>(writeTime.time_since_epoch().count()));
++        joined += ":";
++        joined += std::to_string(ec ? 0 : fileSize);
++        joined += "\n";
++    };
++    addPath(data.albedoTexture, true);
++    addPath(data.normalTexture, false);
++    addPath(data.roughnessTexture, false);
++    addPath(data.metallicTexture, false);
++    addPath(data.emissiveTexture, true);
++    addPath(data.opacityTexture, true);
++    return hashStrings({joined});
++}
++
+ std::string ensureWhiteDomeTextureFile() {
+     static std::mutex mutex;
+     static std::string cachedPath;
+@@ -318,6 +650,452 @@ Runtime::~Runtime() {
+     }
+ }
+ 
++bool Runtime::glContextCurrent() const {
++#ifndef _WIN32
++    using GlxGetCurrentContextFn = void* (*)();
++    static GlxGetCurrentContextFn getCurrent = nullptr;
++    if (getCurrent == nullptr) {
++        getCurrent = reinterpret_cast<GlxGetCurrentContextFn>(
++            dlsym(RTLD_DEFAULT, "glXGetCurrentContext"));
++    }
++    if (getCurrent != nullptr) {
++        return getCurrent() != nullptr;
++    }
++    return GlfGLContext::GetCurrentGLContext() != nullptr;
++#else
++    return false;
++#endif
++}
++
++void Runtime::decideTransferMode() {
++    if (m_transferDecisionMade) {
++        return;
++    }
++    m_transferDecisionMade = true;
++    m_allowGpu = true;
++    m_requireGpu = false;
++    const char* env = std::getenv("RTX_HDREMIX_IMAGE_TRANSFER");
++    if (env == nullptr || *env == '\0') {
++        return;
++    }
++    std::string mode(env);
++    std::transform(mode.begin(), mode.end(), mode.begin(), [](unsigned char c) {
++        return static_cast<char>(std::tolower(c));
++    });
++    if (mode == "cpu" || mode == "readback") {
++        m_allowGpu = false;
++    } else if (mode == "gpu" || mode == "external" || mode == "shared") {
++        m_allowGpu = true;
++        m_requireGpu = true;
++    }
++}
++
++bool Runtime::tryEnableGpuInterop(std::string* error) {
++#ifndef _WIN32
++    if (m_transferDecisionMade) {
++        return m_useGpu;
++    }
++    decideTransferMode();
++    if (!m_allowGpu) {
++        m_transferDecisionMade = true;
++        return false;
++    }
++    auto fail = [&](const std::string& reason) -> bool {
++        if (m_requireGpu && error) {
++            *error = "GPU image sharing requested but unavailable: " + reason;
++        } else if (!m_gpuFailureLogged) {
++            m_gpuFailureLogged = true;
++            std::fprintf(stderr, "[HdRemix] GPU image sharing unavailable (%s); falling back to CPU readback\n",
++                         reason.c_str());
++        }
++        m_useGpu = false;
++        m_transferDecisionMade = true;
++        return false;
++    };
++
++    if (!glContextCurrent()) {
++        return fail("no current OpenGL context");
++    }
++    GarchGLApiLoad();
++    const char* glVersion = reinterpret_cast<const char*>(glGetString(GL_VERSION));
++    if (glVersion == nullptr) {
++        return fail("OpenGL context is not usable");
++    }
++    if (!GARCH_GLAPI_HAS(EXT_memory_object) ||
++        !GARCH_GLAPI_HAS(EXT_memory_object_fd) ||
++        !GARCH_GLAPI_HAS(EXT_semaphore) ||
++        !GARCH_GLAPI_HAS(EXT_semaphore_fd) ||
++        glCreateMemoryObjectsEXT == nullptr ||
++        glDeleteMemoryObjectsEXT == nullptr ||
++        glMemoryObjectParameterivEXT == nullptr ||
++        glImportMemoryFdEXT == nullptr ||
++        glTexStorageMem2DEXT == nullptr ||
++        glGenSemaphoresEXT == nullptr ||
++        glDeleteSemaphoresEXT == nullptr ||
++        glImportSemaphoreFdEXT == nullptr ||
++        glWaitSemaphoreEXT == nullptr ||
++        glSignalSemaphoreEXT == nullptr ||
++        glGetUnsignedBytevEXT == nullptr) {
++        return fail("GL_EXT_memory_object_fd / GL_EXT_semaphore_fd not fully supported");
++    }
++    if (m_device == nullptr || m_adapter == nullptr ||
++        !m_device->extensions().khrExternalMemory ||
++        !m_device->extensions().khrExternalMemoryFd ||
++        !m_device->extensions().khrExternalSemaphore ||
++        !m_device->extensions().khrExternalSemaphoreFd) {
++        return fail("Vulkan external memory/semaphore fd extensions unavailable");
++    }
++
++    // GL_EXT_memory_object requires both environments to use the same GPU.
++    GLint uuidCount = 0;
++    glGetIntegerv(GL_NUM_DEVICE_UUIDS_EXT, &uuidCount);
++    if (uuidCount != 1) {
++        return fail("expected exactly one OpenGL device UUID");
++    }
++    GLubyte glDeviceUuid[16] = {};
++    GLubyte glDriverUuid[16] = {};
++    glGetUnsignedBytevEXT(GL_DEVICE_UUID_EXT, glDeviceUuid);
++    glGetUnsignedBytevEXT(GL_DRIVER_UUID_EXT, glDriverUuid);
++    const VkPhysicalDeviceIDProperties& vkId =
++        m_adapter->devicePropertiesExt().coreDeviceId;
++    if (std::memcmp(glDeviceUuid, vkId.deviceUUID, VK_UUID_SIZE) != 0 ||
++        std::memcmp(glDriverUuid, vkId.driverUUID, VK_UUID_SIZE) != 0) {
++        return fail("OpenGL and Vulkan physical devices do not match");
++    }
++
++    GLint tilingCount = 0;
++    glGetInternalformativ(GL_TEXTURE_2D, GL_RGBA8, GL_NUM_TILING_TYPES_EXT, 1,
++                          &tilingCount);
++    if (tilingCount < 1) {
++        return fail("no supported GL external-memory tiling modes");
++    }
++    std::vector<GLint> tilingTypes(static_cast<size_t>(tilingCount));
++    glGetInternalformativ(GL_TEXTURE_2D, GL_RGBA8, GL_TILING_TYPES_EXT,
++                          tilingCount, tilingTypes.data());
++    if (tilingTypes[0] != GL_OPTIMAL_TILING_EXT) {
++        return fail("optimal tiling is not preferred by the OpenGL driver");
++    }
++
++    std::string semError;
++    if (!createExternalSemaphores(&semError)) {
++        return fail(semError);
++    }
++    m_useGpu = true;
++    m_transferDecisionMade = true;
++    std::fprintf(stderr,
++                 "[HdRemix] GPU image sharing enabled: VK_KHR_external_memory_fd + "
++                 "VK_KHR_external_semaphore_fd + GL_EXT_memory_object_fd + GL_EXT_semaphore_fd\n");
++    return true;
++#else
++    (void)error;
++    m_transferDecisionMade = true;
++    m_useGpu = false;
++    return false;
++#endif
++}
++
++bool Runtime::createExternalSemaphores(std::string* error) {
++#ifndef _WIN32
++    auto createOne = [&](VkSemaphore& vkSemaphore, uint32_t& glSemaphore,
++                         const char* name) -> bool {
++        VkExportSemaphoreCreateInfo exportInfo = {};
++        exportInfo.sType = VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO;
++        exportInfo.handleTypes = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT;
++        VkSemaphoreCreateInfo createInfo = {};
++        createInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
++        createInfo.pNext = &exportInfo;
++        if (m_device->vkd()->vkCreateSemaphore(m_device->vkd()->device(),
++                                                &createInfo, nullptr,
++                                                &vkSemaphore) != VK_SUCCESS) {
++            if (error) *error = std::string("failed to create Vulkan semaphore ") + name;
++            return false;
++        }
++        VkSemaphoreGetFdInfoKHR getInfo = {};
++        getInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR;
++        getInfo.semaphore = vkSemaphore;
++        getInfo.handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT;
++        int fd = -1;
++        if (m_device->vkd()->vkGetSemaphoreFdKHR == nullptr ||
++            m_device->vkd()->vkGetSemaphoreFdKHR(m_device->vkd()->device(),
++                                                  &getInfo, &fd) != VK_SUCCESS ||
++            fd < 0) {
++            m_device->vkd()->vkDestroySemaphore(m_device->vkd()->device(),
++                                                vkSemaphore, nullptr);
++            vkSemaphore = VK_NULL_HANDLE;
++            if (error) *error = std::string("failed to export semaphore fd ") + name;
++            return false;
++        }
++        GLuint glSem = 0;
++        glGenSemaphoresEXT(1, &glSem);
++        if (glSem == 0) {
++            close(fd);
++            m_device->vkd()->vkDestroySemaphore(m_device->vkd()->device(),
++                                                vkSemaphore, nullptr);
++            vkSemaphore = VK_NULL_HANDLE;
++            if (error) *error = std::string("failed to create GL semaphore ") + name;
++            return false;
++        }
++        while (glGetError() != GL_NO_ERROR) {}
++        glImportSemaphoreFdEXT(glSem, GL_HANDLE_TYPE_OPAQUE_FD_EXT, fd);
++        const GLenum importError = glGetError();
++        if (importError != GL_NO_ERROR) {
++            close(fd);
++            glDeleteSemaphoresEXT(1, &glSem);
++            m_device->vkd()->vkDestroySemaphore(m_device->vkd()->device(),
++                                                vkSemaphore, nullptr);
++            vkSemaphore = VK_NULL_HANDLE;
++            if (error) {
++                *error = std::string("glImportSemaphoreFdEXT failed for ") + name;
++            }
++            return false;
++        }
++        glSemaphore = static_cast<uint32_t>(glSem);
++        return true;
++    };
++
++    if (!createOne(m_vkRenderComplete, m_glRenderComplete, "renderComplete") ||
++        !createOne(m_vkGlComplete, m_glGlComplete, "glComplete")) {
++        destroyExternalSemaphores();
++        return false;
++    }
++    return true;
++#else
++    (void)error;
++    return false;
++#endif
++}
++
++void Runtime::destroyExternalSemaphores() {
++#ifndef _WIN32
++    if (glContextCurrent()) {
++        if (m_glRenderComplete || m_glGlComplete) {
++            glFinish();
++            if (m_glRenderComplete) glDeleteSemaphoresEXT(1, &m_glRenderComplete);
++            if (m_glGlComplete) glDeleteSemaphoresEXT(1, &m_glGlComplete);
++        }
++    }
++    m_glRenderComplete = 0;
++    m_glGlComplete = 0;
++#endif
++    if (m_device != nullptr) {
++        if (m_vkRenderComplete != VK_NULL_HANDLE) {
++            m_device->vkd()->vkDestroySemaphore(m_device->vkd()->device(),
++                                                m_vkRenderComplete, nullptr);
++        }
++        if (m_vkGlComplete != VK_NULL_HANDLE) {
++            m_device->vkd()->vkDestroySemaphore(m_device->vkd()->device(),
++                                                m_vkGlComplete, nullptr);
++        }
++    }
++    m_vkRenderComplete = VK_NULL_HANDLE;
++    m_vkGlComplete = VK_NULL_HANDLE;
++}
++
++bool Runtime::importTargetToGL(std::string* error) {
++#ifndef _WIN32
++    if (m_target == nullptr || m_device == nullptr) {
++        if (error) *error = "viewport target is not ready";
++        return false;
++    }
++    const int fd = m_target->sharedHandleFd();
++    if (fd < 0) {
++        if (error) *error = "failed to export Vulkan image memory fd";
++        return false;
++    }
++    const VkDeviceSize memorySize = m_target->sharedMemorySize();
++    const VkDeviceSize memoryOffset = m_target->sharedMemoryOffset();
++    if (memoryOffset != 0) {
++        close(fd);
++        if (error) *error = "exported image memory has non-zero offset";
++        return false;
++    }
++    while (glGetError() != GL_NO_ERROR) {}
++    GLuint memoryObject = 0;
++    glCreateMemoryObjectsEXT(1, &memoryObject);
++    if (memoryObject == 0) {
++        close(fd);
++        if (error) *error = "glCreateMemoryObjectsEXT failed";
++        return false;
++    }
++    GLint dedicated = 1;
++    glMemoryObjectParameterivEXT(memoryObject, GL_DEDICATED_MEMORY_OBJECT_EXT,
++                                 &dedicated);
++    glImportMemoryFdEXT(memoryObject, memorySize,
++                        GL_HANDLE_TYPE_OPAQUE_FD_EXT, fd);
++    if (glGetError() != GL_NO_ERROR) {
++        close(fd);
++        glDeleteMemoryObjectsEXT(1, &memoryObject);
++        if (error) *error = "glImportMemoryFdEXT failed";
++        return false;
++    }
++    GLuint texture = 0;
++    glGenTextures(1, &texture);
++    if (texture == 0) {
++        glDeleteMemoryObjectsEXT(1, &memoryObject);
++        if (error) *error = "glGenTextures failed";
++        return false;
++    }
++    glBindTexture(GL_TEXTURE_2D, texture);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_TILING_EXT,
++                    GL_OPTIMAL_TILING_EXT);
++    glTexStorageMem2DEXT(GL_TEXTURE_2D, 1, GL_RGBA8,
++                         static_cast<GLsizei>(m_width),
++                         static_cast<GLsizei>(m_height),
++                         memoryObject, memoryOffset);
++    if (glGetError() != GL_NO_ERROR) {
++        glBindTexture(GL_TEXTURE_2D, 0);
++        glDeleteTextures(1, &texture);
++        glDeleteMemoryObjectsEXT(1, &memoryObject);
++        if (error) *error = "glTexStorageMem2DEXT failed";
++        return false;
++    }
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++    glBindTexture(GL_TEXTURE_2D, 0);
++    if (glGetError() != GL_NO_ERROR) {
++        glDeleteTextures(1, &texture);
++        glDeleteMemoryObjectsEXT(1, &memoryObject);
++        if (error) *error = "failed to configure imported GL texture";
++        return false;
++    }
++
++    // Presentation texture (GPU-side flip). OpenGL samples row 0 at the
++    // bottom while the shared Vulkan image has row 0 at the top. Copy the
++    // imported image into a regular GL texture with a flipped blit so HgiGL
++    // (including HdxColorCorrectionTask) receives the upright display texture.
++    GLuint displayTexture = 0;
++    glGenTextures(1, &displayTexture);
++    if (displayTexture == 0) {
++        glDeleteTextures(1, &texture);
++        glDeleteMemoryObjectsEXT(1, &memoryObject);
++        if (error) *error = "glGenTextures failed for display texture";
++        return false;
++    }
++    glBindTexture(GL_TEXTURE_2D, displayTexture);
++    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8,
++                   static_cast<GLsizei>(m_width),
++                   static_cast<GLsizei>(m_height));
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_BLUE);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_G, GL_GREEN);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_RED);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ALPHA);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++    glBindTexture(GL_TEXTURE_2D, 0);
++
++    GLuint readFbo = 0;
++    GLuint drawFbo = 0;
++    glGenFramebuffers(1, &readFbo);
++    glGenFramebuffers(1, &drawFbo);
++    if (readFbo != 0) {
++        glBindFramebuffer(GL_READ_FRAMEBUFFER, readFbo);
++        glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
++                               GL_TEXTURE_2D, texture, 0);
++    }
++    if (drawFbo != 0) {
++        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, drawFbo);
++        glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
++                               GL_TEXTURE_2D, displayTexture, 0);
++    }
++    glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
++    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
++    if (glGetError() != GL_NO_ERROR || readFbo == 0 || drawFbo == 0) {
++        if (readFbo) glDeleteFramebuffers(1, &readFbo);
++        if (drawFbo) glDeleteFramebuffers(1, &drawFbo);
++        glDeleteTextures(1, &displayTexture);
++        glDeleteTextures(1, &texture);
++        glDeleteMemoryObjectsEXT(1, &memoryObject);
++        if (error) *error = "failed to create GL display targets";
++        return false;
++    }
++    m_glTexture = static_cast<uint32_t>(texture);
++    m_glMemoryObject = static_cast<uint32_t>(memoryObject);
++    m_glDisplayTexture = static_cast<uint32_t>(displayTexture);
++    m_glReadFbo = static_cast<uint32_t>(readFbo);
++    m_glDrawFbo = static_cast<uint32_t>(drawFbo);
++    return true;
++#else
++    (void)error;
++    return false;
++#endif
++}
++
++void Runtime::destroyTargetGLResources() {
++#ifndef _WIN32
++    if (!m_glTexture && !m_glMemoryObject && !m_glDisplayTexture &&
++        !m_glReadFbo && !m_glDrawFbo) {
++        return;
++    }
++    if (glContextCurrent()) {
++        glFinish();
++        if (m_glReadFbo) {
++            GLuint fbo = static_cast<GLuint>(m_glReadFbo);
++            glDeleteFramebuffers(1, &fbo);
++        }
++        if (m_glDrawFbo) {
++            GLuint fbo = static_cast<GLuint>(m_glDrawFbo);
++            glDeleteFramebuffers(1, &fbo);
++        }
++        if (m_glDisplayTexture) {
++            GLuint tex = static_cast<GLuint>(m_glDisplayTexture);
++            glDeleteTextures(1, &tex);
++        }
++        if (m_glTexture) {
++            GLuint tex = static_cast<GLuint>(m_glTexture);
++            glDeleteTextures(1, &tex);
++        }
++        if (m_glMemoryObject) {
++            GLuint mem = static_cast<GLuint>(m_glMemoryObject);
++            glDeleteMemoryObjectsEXT(1, &mem);
++        }
++    }
++#endif
++    m_glReadFbo = 0;
++    m_glDrawFbo = 0;
++    m_glDisplayTexture = 0;
++    m_glTexture = 0;
++    m_glMemoryObject = 0;
++    m_gpuTextureActive = false;
++}
++
++bool Runtime::blitImportedToDisplay(std::string* error) {
++#ifndef _WIN32
++    if (!m_glReadFbo || !m_glDrawFbo || !m_glTexture ||
++        !m_glDisplayTexture || m_width == 0 || m_height == 0) {
++        if (error) *error = "GPU display targets are not ready";
++        return false;
++    }
++    GLint restoreReadFbo = 0;
++    GLint restoreDrawFbo = 0;
++    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &restoreReadFbo);
++    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &restoreDrawFbo);
++    glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(m_glReadFbo));
++    glReadBuffer(GL_COLOR_ATTACHMENT0);
++    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, static_cast<GLuint>(m_glDrawFbo));
++    glDrawBuffer(GL_COLOR_ATTACHMENT0);
++    glBlitFramebuffer(0, 0,
++                      static_cast<GLint>(m_width),
++                      static_cast<GLint>(m_height),
++                      0, static_cast<GLint>(m_height),
++                      static_cast<GLint>(m_width), 0,
++                      GL_COLOR_BUFFER_BIT, GL_NEAREST);
++    glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(restoreReadFbo));
++    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, static_cast<GLuint>(restoreDrawFbo));
++    if (glGetError() != GL_NO_ERROR) {
++        if (error) *error = "glBlitFramebuffer failed for display flip";
++        return false;
++    }
++    return true;
++#else
++    (void)error;
++    return false;
++#endif
++}
++
+ bool Runtime::initialize(std::string* error) {
+     if (m_initialized) {
+         return true;
+@@ -427,6 +1205,10 @@ bool Runtime::initialize(std::string* error) {
+ 
+ void Runtime::shutdown() {
+     if (m_initialized || m_device != nullptr || m_context != nullptr) {
++        // Drop OpenGL views of shared resources while the Vulkan device and
++        // the GL context still exist.
++        destroyTargetGLResources();
++        destroyExternalSemaphores();
+         // Release API objects while the device and context are still alive.
+         if (m_api.DestroyMesh || m_api.DestroyMaterial || m_api.DestroyLight || m_api.DestroyTexture) {
+             for (auto& entry : m_meshes) {
+@@ -482,73 +1264,157 @@ void Runtime::shutdown() {
+     m_frame = 0;
+     m_initialized = false;
+     m_initError.clear();
++    m_useGpu = false;
++    m_gpuTextureActive = false;
++    m_transferDecisionMade = false;
++    m_requireGpu = false;
++    m_allowGpu = true;
+ }
+ 
+ bool Runtime::ensureTarget(uint32_t width, uint32_t height, std::string* error) {
+     if (width == 0 || height == 0) {
+         return false;
+     }
+-    if (m_target != nullptr && m_readback != nullptr &&
+-        m_width == width && m_height == height) {
++    if (!m_transferDecisionMade) {
++        tryEnableGpuInterop(nullptr);
++    }
++    if (m_useGpu) {
++        if (m_target != nullptr && m_gpuTextureActive &&
++            m_width == width && m_height == height) {
++            return true;
++        }
++    } else if (m_target != nullptr && m_readback != nullptr &&
++               m_width == width && m_height == height) {
+         return true;
+     }
+ 
+     m_device->waitForIdle();
++    destroyTargetGLResources();
+     m_readback = dxvk::Rc<dxvk::DxvkBuffer>();
+     m_target = dxvk::Rc<dxvk::DxvkImage>();
++    m_gpuTextureActive = false;
++    m_width = width;
++    m_height = height;
+ 
+-    dxvk::DxvkImageCreateInfo imageInfo{};
+-    imageInfo.type = VK_IMAGE_TYPE_2D;
+-    imageInfo.format = VK_FORMAT_B8G8R8A8_SRGB;
+-    imageInfo.flags = 0;
+-    imageInfo.sampleCount = VK_SAMPLE_COUNT_1_BIT;
+-    imageInfo.extent = {width, height, 1};
+-    imageInfo.numLayers = 1;
+-    imageInfo.mipLevels = 1;
+-    imageInfo.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+-                      VK_IMAGE_USAGE_SAMPLED_BIT |
+-                      VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+-                      VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+-    imageInfo.stages = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+-                       VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+-                       VK_PIPELINE_STAGE_TRANSFER_BIT;
+-    imageInfo.access = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+-                       VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+-                       VK_ACCESS_SHADER_READ_BIT |
+-                       VK_ACCESS_TRANSFER_READ_BIT |
+-                       VK_ACCESS_TRANSFER_WRITE_BIT;
+-    imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+-    imageInfo.layout = VK_IMAGE_LAYOUT_UNDEFINED;
+-
+-    m_target = m_device->createImage(
+-        imageInfo, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+-        dxvk::DxvkMemoryStats::Category::RTXBuffer, "HdRemix Viewport Target");
++    auto createTargetImage = [&](bool external) -> dxvk::Rc<dxvk::DxvkImage> {
++        dxvk::DxvkImageCreateInfo imageInfo{};
++        imageInfo.type = VK_IMAGE_TYPE_2D;
++        imageInfo.format = VK_FORMAT_B8G8R8A8_SRGB;
++        imageInfo.flags = 0;
++        imageInfo.sampleCount = VK_SAMPLE_COUNT_1_BIT;
++        imageInfo.extent = {width, height, 1};
++        imageInfo.numLayers = 1;
++        imageInfo.mipLevels = 1;
++        imageInfo.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
++                          VK_IMAGE_USAGE_SAMPLED_BIT |
++                          VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
++                          VK_IMAGE_USAGE_TRANSFER_DST_BIT;
++        imageInfo.stages = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
++                           VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
++                           VK_PIPELINE_STAGE_TRANSFER_BIT;
++        imageInfo.access = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
++                           VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
++                           VK_ACCESS_SHADER_READ_BIT |
++                           VK_ACCESS_TRANSFER_READ_BIT |
++                           VK_ACCESS_TRANSFER_WRITE_BIT;
++        imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
++        imageInfo.layout = VK_IMAGE_LAYOUT_UNDEFINED;
++#ifndef _WIN32
++        if (external) {
++            imageInfo.sharing.mode = dxvk::DxvkSharedHandleMode::Export;
++            imageInfo.sharing.type = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
++        }
++#else
++        (void)external;
++#endif
++        return m_device->createImage(
++            imageInfo, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
++            dxvk::DxvkMemoryStats::Category::RTXBuffer,
++            external ? "HdRemix Viewport Target (External)"
++                     : "HdRemix Viewport Target");
++    };
++
++    const bool gpuRequested = m_useGpu;
++    m_target = createTargetImage(gpuRequested);
+     if (m_target == nullptr) {
+         if (error) *error = "failed to create viewport target image";
+         return false;
+     }
+-    m_context->changeImageLayout(m_target, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
++    if (gpuRequested) {
++        std::string importError;
++        if (!importTargetToGL(&importError)) {
++            if (m_requireGpu) {
++                if (error) *error = "failed to share viewport target with OpenGL: " + importError;
++                m_device->waitForIdle();
++                m_target = dxvk::Rc<dxvk::DxvkImage>();
++                return false;
++            }
++            if (!m_gpuFailureLogged) {
++                m_gpuFailureLogged = true;
++                std::fprintf(stderr, "[HdRemix] GL import of Vulkan target failed (%s); falling back to CPU readback\n",
++                             importError.c_str());
++            }
++            m_useGpu = false;
++            m_device->waitForIdle();
++            m_target = dxvk::Rc<dxvk::DxvkImage>();
++            m_target = createTargetImage(false);
++            if (m_target == nullptr) {
++                if (error) *error = "failed to create fallback viewport target image";
++                return false;
++            }
++        }
++    }
+ 
+-    const VkDeviceSize rowPitch = VkDeviceSize(width) * 4;
+-    const VkDeviceSize slicePitch = rowPitch * height;
+-    dxvk::DxvkBufferCreateInfo bufferInfo{};
+-    bufferInfo.size = slicePitch;
+-    bufferInfo.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+-    bufferInfo.stages = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_HOST_BIT;
+-    bufferInfo.access = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_HOST_READ_BIT;
+-    m_readback = m_device->createBuffer(
+-        bufferInfo,
+-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+-        VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
+-        VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
+-        dxvk::DxvkMemoryStats::Category::RTXBuffer, "HdRemix Viewport Readback");
+-    if (m_readback == nullptr) {
+-        if (error) *error = "failed to create viewport readback buffer";
+-        return false;
++    if (m_useGpu) {
++        if (m_vkRenderComplete == VK_NULL_HANDLE ||
++            m_vkGlComplete == VK_NULL_HANDLE) {
++            std::string semError;
++            if (!createExternalSemaphores(&semError)) {
++                if (m_requireGpu) {
++                    if (error) *error = semError;
++                    m_device->waitForIdle();
++                    m_target = dxvk::Rc<dxvk::DxvkImage>();
++                    return false;
++                }
++                m_useGpu = false;
++                m_device->waitForIdle();
++                m_target = dxvk::Rc<dxvk::DxvkImage>();
++                m_target = createTargetImage(false);
++                if (m_target == nullptr) {
++                    if (error) *error = "failed to create fallback viewport target image";
++                    return false;
++                }
++            } else {
++                m_gpuTextureActive = true;
++            }
++        } else {
++            m_gpuTextureActive = true;
++        }
+     }
+ 
+-    m_width = width;
+-    m_height = height;
++    if (!m_useGpu) {
++        const VkDeviceSize rowPitch = VkDeviceSize(width) * 4;
++        const VkDeviceSize slicePitch = rowPitch * height;
++        dxvk::DxvkBufferCreateInfo bufferInfo{};
++        bufferInfo.size = slicePitch;
++        bufferInfo.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
++        bufferInfo.stages = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_HOST_BIT;
++        bufferInfo.access = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_HOST_READ_BIT;
++        m_readback = m_device->createBuffer(
++            bufferInfo,
++            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
++            VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
++            VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
++            dxvk::DxvkMemoryStats::Category::RTXBuffer,
++            "HdRemix Viewport Readback");
++        if (m_readback == nullptr) {
++            if (error) *error = "failed to create viewport readback buffer";
++            return false;
++        }
++        m_gpuTextureActive = false;
++    }
++
++    m_context->changeImageLayout(m_target, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+     m_context->resetScreenResolution({width, height, 1});
+     return true;
+ }
+@@ -600,9 +1466,12 @@ remixapi_MaterialHandle Runtime::createMaterial(
+     opaque.albedoConstant = toFloat3(data.diffuseColor);
+     opaque.roughnessConstant = data.roughness;
+     opaque.metallicConstant = data.metallic;
+-    opaque.opacityConstant = data.opacity;
+-    opaque.alphaTestType = 7; // VK_COMPARE_OP_ALWAYS
+-    opaque.alphaReferenceValue = 0;
++    opaque.opacityConstant = std::clamp(data.opacity, 0.0f, 1.0f);
++    opaque.alphaTestType = data.alphaTestEnabled ? data.alphaTestType : 7; // VK_COMPARE_OP_ALWAYS
++    opaque.alphaReferenceValue =
++        data.alphaTestEnabled ? data.alphaReferenceValue : 0;
++    opaque.blendType_hasvalue = data.blendEnabled ? 1u : 0u;
++    opaque.blendType_value = data.blendType;
+     opaque.displaceIn = 0.0f;
+     opaque.displaceOut = 0.0f;
+ 
+@@ -641,7 +1510,22 @@ remixapi_MaterialHandle Runtime::createMaterial(
+         return true;
+     };
+ 
+-    loadTexture(data.albedoTexture, true, info.albedoTexture);
++    std::string albedoTexturePath = data.albedoTexture;
++    if (!data.albedoTexture.empty()) {
++        std::string composedPath;
++        std::string composeError;
++        const bool needsAlphaBake =
++            !data.opacityTexture.empty() ||
++            data.opacity < 0.9999f ||
++            data.alphaTestEnabled;
++        if (needsAlphaBake &&
++            composeAlbedoTextureAlpha(data.albedoTexture, data.opacityTexture,
++                                      data.opacity, true, composedPath,
++                                       &composeError)) {
++            albedoTexturePath = composedPath;
++        }
++    }
++    loadTexture(albedoTexturePath, true, info.albedoTexture);
+     loadTexture(data.normalTexture, false, info.normalTexture);
+     loadTexture(data.roughnessTexture, false, opaque.roughnessTexture);
+     loadTexture(data.metallicTexture, false, opaque.metallicTexture);
+@@ -827,8 +1711,10 @@ void Runtime::syncScene(const SceneSnapshot& scene, std::string* error) {
+             continue;
+         }
+         auto it = m_materials.find(path);
++        const uint64_t fingerprint = materialTextureFingerprint(*data);
+         if (it == m_materials.end() ||
+-            it->second.revision != data->revision) {
++            it->second.revision != data->revision ||
++            it->second.textureFingerprint != fingerprint) {
+             changedMaterials.push_back(path);
+         }
+     }
+@@ -862,6 +1748,7 @@ void Runtime::syncScene(const SceneSnapshot& scene, std::string* error) {
+         const auto& data = scene.materials.at(path);
+         RuntimeMaterial runtimeMaterial;
+         runtimeMaterial.revision = data->revision;
++        runtimeMaterial.textureFingerprint = materialTextureFingerprint(*data);
+         std::string matError;
+         runtimeMaterial.handle = createMaterial(*data, runtimeMaterial.textures, &matError);
+         if (runtimeMaterial.handle == nullptr) {
+@@ -1023,11 +1910,144 @@ void Runtime::renderInstances(const SceneSnapshot& scene) {
+         }
+         instance.mesh = meshIt->second.handle;
+         instance.doubleSided = data->doubleSided ? 1u : 0u;
++        instance.categoryFlags = data->categoryFlags;
+ 
+         remixapi_InstanceInfoObjectPickingEXT picking{};
+         picking.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_OBJECT_PICKING_EXT;
+         picking.pNext = nullptr;
+-        picking.objectPickingValue = data->pickingValue ? data->pickingValue : 1u;
++        const uint32_t pickingValue =
++            data->pickingValue ? data->pickingValue : 1u;
++        picking.objectPickingValue = pickingValue;
++
++        // Particle system extension chain (valid for the duration of the
++        // DrawInstance calls below).
++        remixapi_InstanceInfoParticleSystemEXT particleExt{};
++        remixapi_InstanceInfoParticleSpawnDistributionEXT particleDist{};
++        remixapi_InstanceInfoParticleScreenSizeEXT particleScreen{};
++        remixapi_InstanceInfoParticleSpawnMaskEXT particleMask{};
++        remixapi_InstanceInfoParticleObjectPickingEXT particlePicking{};
++        std::vector<remixapi_Float4D> minColorData, maxColorData;
++        std::vector<float> minRotData, maxRotData;
++        std::vector<remixapi_Float2D> minSizeData, maxSizeData;
++        std::vector<remixapi_Float3D> maxVelocityData;
++        if (data->particles.enabled) {
++            const ParticleSystemData& p = data->particles;
++            particleExt.sType =
++                REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_PARTICLE_SYSTEM_EXT;
++            particleExt.pNext = nullptr;
++            particleExt.maxNumParticles = static_cast<uint32_t>(
++                std::max(1, p.maxNumParticles));
++            particleExt.useTurbulence = p.useTurbulence ? 1u : 0u;
++            particleExt.alignParticlesToVelocity =
++                p.alignParticlesToVelocity ? 1u : 0u;
++            particleExt.useSpawnTexcoords = p.useSpawnTexcoords ? 1u : 0u;
++            particleExt.enableCollisionDetection =
++                p.enableCollisionDetection ? 1u : 0u;
++            particleExt.enableMotionTrail = p.enableMotionTrail ? 1u : 0u;
++            particleExt.hideEmitter = p.hideEmitter ? 1u : 0u;
++            particleExt.restrictVelocityX = p.restrictVelocityX ? 1u : 0u;
++            particleExt.restrictVelocityY = p.restrictVelocityY ? 1u : 0u;
++            particleExt.restrictVelocityZ = p.restrictVelocityZ ? 1u : 0u;
++
++            auto fillVec4 = [](const std::vector<GfVec4f>& src,
++                               std::vector<remixapi_Float4D>& dst) {
++                dst.reserve(src.size());
++                for (const GfVec4f& v : src) {
++                    remixapi_Float4D out{};
++                    out.x = v[0]; out.y = v[1]; out.z = v[2]; out.w = v[3];
++                    dst.push_back(out);
++                }
++            };
++            fillVec4(p.minColor, minColorData);
++            fillVec4(p.maxColor, maxColorData);
++            minRotData = p.minRotationSpeed;
++            maxRotData = p.maxRotationSpeed;
++            auto fillVec2 = [](const std::vector<GfVec2f>& src,
++                               std::vector<remixapi_Float2D>& dst) {
++                dst.reserve(src.size());
++                for (const GfVec2f& v : src) {
++                    remixapi_Float2D out{};
++                    out.x = v[0]; out.y = v[1];
++                    dst.push_back(out);
++                }
++            };
++            fillVec2(p.minSize, minSizeData);
++            fillVec2(p.maxSize, maxSizeData);
++            maxVelocityData.reserve(p.maxVelocity.size());
++            for (const GfVec3f& v : p.maxVelocity) {
++                maxVelocityData.push_back(toFloat3(v));
++            }
++            auto setAnimated = [](auto& anim, auto& storage) {
++                anim.pData = storage.empty() ? nullptr : storage.data();
++                anim.numberElements = static_cast<uint32_t>(storage.size());
++            };
++            setAnimated(particleExt.minColor, minColorData);
++            setAnimated(particleExt.maxColor, maxColorData);
++            setAnimated(particleExt.minRotationSpeed, minRotData);
++            setAnimated(particleExt.maxRotationSpeed, maxRotData);
++            setAnimated(particleExt.minSize, minSizeData);
++            setAnimated(particleExt.maxSize, maxSizeData);
++            setAnimated(particleExt.maxVelocity, maxVelocityData);
++            particleExt.attractorPosition = toFloat3(p.attractorPosition);
++            particleExt.minTimeToLive = p.minTimeToLive;
++            particleExt.maxTimeToLive = p.maxTimeToLive;
++            particleExt.initialVelocityFromNormal = p.initialVelocityFromNormal;
++            particleExt.initialVelocityConeAngleDegrees =
++                p.initialVelocityConeAngleDegrees;
++            particleExt.dragCoefficient = p.dragCoefficient;
++            particleExt.initialRotationDeviationDegrees =
++                p.initialRotationDeviationDegrees;
++            particleExt.gravityForce = p.gravityForce;
++            particleExt.turbulenceFrequency = p.turbulenceFrequency;
++            particleExt.turbulenceForce = p.turbulenceForce;
++            particleExt.spawnRatePerSecond = p.spawnRatePerSecond;
++            particleExt.collisionThickness = p.collisionThickness;
++            particleExt.collisionRestitution = p.collisionRestitution;
++            particleExt.motionTrailMultiplier = p.motionTrailMultiplier;
++            particleExt.initialVelocityFromMotion = p.initialVelocityFromMotion;
++            particleExt.spawnBurstDuration = p.spawnBurstDuration;
++            particleExt.attractorRadius = p.attractorRadius;
++            particleExt.attractorForce = p.attractorForce;
++            particleExt.billboardType = p.billboardType;
++            particleExt.spriteSheetMode = p.spriteSheetMode;
++            particleExt.collisionMode = p.collisionMode;
++            particleExt.randomFlipAxis = p.randomFlipAxis;
++
++            particleDist.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_PARTICLE_SPAWN_DISTRIBUTION_EXT;
++            particleDist.pNext = nullptr;
++            particleDist.spawnDistribution =
++                p.spawnDistribution == 1
++                    ? REMIXAPI_PARTICLE_SPAWN_DISTRIBUTION_BY_SURFACE_AREA
++                    : REMIXAPI_PARTICLE_SPAWN_DISTRIBUTION_BY_TRIANGLE;
++
++            particleScreen.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_PARTICLE_SCREEN_SIZE_EXT;
++            particleScreen.pNext = nullptr;
++            particleScreen.minScreenSize = p.minScreenSize;
++            particleScreen.maxScreenSize = p.maxScreenSize;
++            particleScreen.screenSizeCoverage =
++                std::clamp(p.screenSizeCoverage, 0.0f, 1.0f);
++
++            particleMask.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_PARTICLE_SPAWN_MASK_EXT;
++            particleMask.pNext = nullptr;
++            particleMask.maskSource = static_cast<remixapi_ParticleSpawnMaskSource>(
++                std::clamp(p.spawnMaskSource, 0, 3));
++            particleMask.maskResponse = static_cast<remixapi_ParticleSpawnMaskResponse>(
++                std::clamp(p.spawnMaskResponse, 0, 1));
++            particleMask.maskThreshold = std::clamp(p.spawnMaskThreshold, 0.0f, 1.0f);
++
++            particlePicking.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_PARTICLE_OBJECT_PICKING_EXT;
++            particlePicking.pNext = nullptr;
++            particlePicking.objectPickingValue = pickingValue;
++
++            picking.pNext = &particleExt;
++            particleExt.pNext = &particleDist;
++            particleDist.pNext = &particleScreen;
++            particleScreen.pNext = &particleMask;
++            particleMask.pNext = &particlePicking;
++            particlePicking.pNext = nullptr;
++        } else {
++            picking.pNext = nullptr;
++        }
+         instance.pNext = &picking;
+ 
+         const auto& transforms = data->transforms;
+@@ -1083,6 +2103,7 @@ bool Runtime::highlightObjects(const uint32_t* values, uint32_t count,
+ }
+ 
+ bool Runtime::readbackTarget(std::vector<uint8_t>& rgbaBottomUp,
++                             double* syncWaitMs, double* transferMs,
+                              std::string* error) {
+     if (m_target == nullptr || m_readback == nullptr ||
+         m_context == nullptr || m_device == nullptr) {
+@@ -1098,6 +2119,7 @@ bool Runtime::readbackTarget(std::vector<uint8_t>& rgbaBottomUp,
+     subresource.baseArrayLayer = 0;
+     subresource.layerCount = 1;
+ 
++    const auto waitStart = std::chrono::steady_clock::now();
+     m_context->copyImageToBuffer(
+         m_readback, 0, rowPitch, slicePitch, m_target, subresource,
+         VkOffset3D{0, 0, 0}, VkExtent3D{m_width, m_height, 1});
+@@ -1106,6 +2128,10 @@ bool Runtime::readbackTarget(std::vector<uint8_t>& rgbaBottomUp,
+         VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+     m_context->flushCommandList();
+     m_device->waitForIdle();
++    const auto waitEnd = std::chrono::steady_clock::now();
++    if (syncWaitMs) {
++        *syncWaitMs += elapsedMs(waitStart, waitEnd);
++    }
+ 
+     const uint8_t* pixels =
+         static_cast<const uint8_t*>(m_readback->mapPtr(0));
+@@ -1128,6 +2154,9 @@ bool Runtime::readbackTarget(std::vector<uint8_t>& rgbaBottomUp,
+             dst[3] = 255;    // A
+         }
+     }
++    if (transferMs) {
++        *transferMs += elapsedMs(waitEnd, std::chrono::steady_clock::now());
++    }
+     return true;
+ }
+ 
+@@ -1136,6 +2165,8 @@ bool Runtime::renderFrame(const SceneSnapshot& scene,
+                           std::vector<uint8_t>& rgbaBottomUp,
+                           std::string* error) {
+     std::lock_guard<std::mutex> lock(m_apiMutex);
++    const auto frameStart = std::chrono::steady_clock::now();
++    m_timings = {};
+     if (!m_initialized) {
+         if (error) *error = m_initError.empty() ? "runtime not initialized" : m_initError;
+         return false;
+@@ -1143,10 +2174,20 @@ bool Runtime::renderFrame(const SceneSnapshot& scene,
+     if (camera.width <= 0 || camera.height <= 0) {
+         return false;
+     }
++    if (!m_transferDecisionMade) {
++        std::string transferError;
++        if (!tryEnableGpuInterop(&transferError) && m_requireGpu) {
++            if (error) *error = transferError;
++            return false;
++        }
++    }
+     if (!ensureTarget(static_cast<uint32_t>(camera.width),
+                       static_cast<uint32_t>(camera.height), error)) {
+         return false;
+     }
++    const auto afterTarget = std::chrono::steady_clock::now();
++    m_timings.targetMs = elapsedMs(frameStart, afterTarget);
++    m_timings.gpuInterop = m_useGpu && m_gpuTextureActive;
+ 
+     std::string syncError;
+     syncScene(scene, &syncError);
+@@ -1172,15 +2213,66 @@ bool Runtime::renderFrame(const SceneSnapshot& scene,
+         return false;
+     }
+ 
++#ifndef _WIN32
++    if (m_useGpu && m_gpuTextureActive) {
++        // Signal that all previously submitted GL commands (including the
++        // previous frame's presentation draw) are finished before Vulkan
++        // overwrites the shared viewport image.
++        glSignalSemaphoreEXT(static_cast<GLuint>(m_glGlComplete),
++                             0, nullptr, 0, nullptr, nullptr);
++        glFlush();
++    }
++#endif
++
+     renderLights(scene);
+     renderInstances(scene);
+ 
+     m_context->endFrame(frameId, m_target, true);
++
++#ifndef _WIN32
++    if (m_useGpu && m_gpuTextureActive) {
++        // Expose the rendered image in GL_LAYOUT_GENERAL_EXT and submit the
++        // Vulkan command list with external-memory semaphore synchronization.
++        m_context->changeImageLayout(m_target, VK_IMAGE_LAYOUT_GENERAL);
++        dxvk::Rc<dxvk::DxvkCommandList> cmd = m_context->getCommandList();
++        if (cmd != nullptr) {
++            cmd->addWaitSemaphore(m_vkGlComplete);
++            cmd->addSignalSemaphore(m_vkRenderComplete);
++        }
++        m_context->flushCommandList();
++        const auto afterSubmit = std::chrono::steady_clock::now();
++        m_timings.renderMs = elapsedMs(afterTarget, afterSubmit);
++
++        GLuint glTex = static_cast<GLuint>(m_glTexture);
++        GLenum glLayout = GL_LAYOUT_GENERAL_EXT;
++        const auto waitStart = std::chrono::steady_clock::now();
++        glWaitSemaphoreEXT(static_cast<GLuint>(m_glRenderComplete),
++                           0, nullptr, 1, &glTex, &glLayout);
++        const auto waitEnd = std::chrono::steady_clock::now();
++        m_timings.syncWaitMs = elapsedMs(waitStart, waitEnd);
++
++        std::string blitError;
++        const auto blitStart = std::chrono::steady_clock::now();
++        if (!blitImportedToDisplay(&blitError)) {
++            if (error) *error = blitError;
++            return false;
++        }
++        m_timings.transferMs = elapsedMs(blitStart, std::chrono::steady_clock::now());
++        ++m_frame;
++        return true;
++    }
++#endif
++
++    const auto flushStart = std::chrono::steady_clock::now();
+     m_context->flushCommandList();
+     m_device->waitForIdle();
++    const auto flushEnd = std::chrono::steady_clock::now();
++    m_timings.renderMs = elapsedMs(afterTarget, flushStart);
++    m_timings.syncWaitMs = elapsedMs(flushStart, flushEnd);
+     ++m_frame;
+ 
+-    return readbackTarget(rgbaBottomUp, error);
++    return readbackTarget(rgbaBottomUp, &m_timings.syncWaitMs,
++                          &m_timings.transferMs, error);
+ }
+ 
+ bool Runtime::readWorldPosition(int x, int y,
+diff --git a/src/hdremix-linux/hdremixRuntime.h b/src/hdremix-linux/hdremixRuntime.h
+index 40710d1..23d04ab 100644
+--- a/src/hdremix-linux/hdremixRuntime.h
++++ b/src/hdremix-linux/hdremixRuntime.h
+@@ -47,6 +47,22 @@ public:
+                           uint8_t r, uint8_t g, uint8_t b);
+     bool readWorldPosition(int x, int y, float& wx, float& wy, float& wz);
+ 
++    struct FrameTimings {
++        double targetMs = 0.0;
++        double renderMs = 0.0;
++        double syncWaitMs = 0.0;
++        double transferMs = 0.0;
++        bool gpuInterop = false;
++    };
++    const FrameTimings& lastFrameTimings() const { return m_timings; }
++
++    bool gpuTextureActive() const { return m_gpuTextureActive; }
++    uint32_t gpuTextureId() const { return m_glDisplayTexture ? m_glDisplayTexture : m_glTexture; }
++    uint32_t gpuSourceTextureId() const { return m_glTexture; }
++    uint32_t gpuTextureWidth() const { return m_width; }
++    uint32_t gpuTextureHeight() const { return m_height; }
++    bool usingGpuInterop() const { return m_useGpu; }
++
+ private:
+     struct TextureSlot {
+         std::string path;
+@@ -55,6 +71,7 @@ private:
+ 
+     struct RuntimeMaterial {
+         uint64_t revision = 0;
++        uint64_t textureFingerprint = 0;
+         remixapi_MaterialHandle handle = nullptr;
+         std::vector<TextureSlot> textures;
+     };
+@@ -73,6 +90,14 @@ private:
+     };
+ 
+     bool ensureTarget(uint32_t width, uint32_t height, std::string* error);
++    bool tryEnableGpuInterop(std::string* error);
++    bool createExternalSemaphores(std::string* error);
++    void destroyExternalSemaphores();
++    bool importTargetToGL(std::string* error);
++    void destroyTargetGLResources();
++    bool blitImportedToDisplay(std::string* error);
++    void decideTransferMode();
++    bool glContextCurrent() const;
+     remixapi_TextureHandle createTexture(const std::string& path,
+                                          bool srgb,
+                                          std::string* error);
+@@ -90,7 +115,9 @@ private:
+     void syncScene(const SceneSnapshot& scene, std::string* error);
+     void renderInstances(const SceneSnapshot& scene);
+     void renderLights(const SceneSnapshot& scene);
+-    bool readbackTarget(std::vector<uint8_t>& rgbaBottomUp, std::string* error);
++    bool readbackTarget(std::vector<uint8_t>& rgbaBottomUp,
++                        double* syncWaitMs, double* transferMs,
++                        std::string* error);
+     const MaterialData* findMaterial(const SceneSnapshot& scene,
+                                      const std::string& path) const;
+ 
+@@ -113,6 +140,25 @@ private:
+ 
+     remixapi_MaterialHandle m_fallbackMaterial = nullptr;
+ 
++    // Image transfer mode: GPU external-memory interop or CPU readback fallback.
++    bool m_transferDecisionMade = false;
++    bool m_allowGpu = true;
++    bool m_requireGpu = false;
++    bool m_useGpu = false;
++    bool m_gpuTextureActive = false;
++    bool m_gpuFailureLogged = false;
++    uint32_t m_glTexture = 0;
++    uint32_t m_glMemoryObject = 0;
++    uint32_t m_glDisplayTexture = 0;
++    uint32_t m_glReadFbo = 0;
++    uint32_t m_glDrawFbo = 0;
++    uint32_t m_glRenderComplete = 0;
++    uint32_t m_glGlComplete = 0;
++    uint32_t m_glLayout = 0;
++    FrameTimings m_timings;
++    VkSemaphore m_vkRenderComplete = VK_NULL_HANDLE;
++    VkSemaphore m_vkGlComplete = VK_NULL_HANDLE;
++
+     std::map<std::string, RuntimeMaterial> m_materials;
+     std::map<std::string, RuntimeMesh> m_meshes;
+     std::map<std::string, RuntimeLight> m_lights;
+diff --git a/src/hdremix-linux/hdremixTypes.h b/src/hdremix-linux/hdremixTypes.h
+index 766ab00..0b317d2 100644
+--- a/src/hdremix-linux/hdremixTypes.h
++++ b/src/hdremix-linux/hdremixTypes.h
+@@ -41,11 +41,69 @@ struct MaterialData {
+     std::string metallicTexture;
+     std::string emissiveTexture;
+ 
++    // UsdPreviewSurface alpha handling mapped to Remix material alpha state.
++    bool alphaTestEnabled = false;
++    int alphaTestType = 7; // VK_COMPARE_OP_ALWAYS
++    uint8_t alphaReferenceValue = 0;
++    bool blendEnabled = false;
++    int blendType = 0; // BlendType::kAlpha
++    std::string opacityTexture;
++
+     int filterMode = 1; // linear
+     int wrapModeU = 1;  // repeat
+     int wrapModeV = 1;
+ };
+ 
++struct ParticleSystemData {
++    bool enabled = false;
++    int maxNumParticles = 10000;
++    bool useTurbulence = false;
++    bool alignParticlesToVelocity = false;
++    bool useSpawnTexcoords = false;
++    bool enableCollisionDetection = false;
++    bool enableMotionTrail = false;
++    bool hideEmitter = false;
++    bool restrictVelocityX = false;
++    bool restrictVelocityY = false;
++    bool restrictVelocityZ = false;
++    std::vector<GfVec4f> minColor;
++    std::vector<GfVec4f> maxColor;
++    std::vector<float> minRotationSpeed;
++    std::vector<float> maxRotationSpeed;
++    std::vector<GfVec2f> minSize;
++    std::vector<GfVec2f> maxSize;
++    std::vector<GfVec3f> maxVelocity;
++    GfVec3f attractorPosition{0.0f, 0.0f, 0.0f};
++    float minTimeToLive = 1.0f;
++    float maxTimeToLive = 1.0f;
++    float initialVelocityFromNormal = 0.0f;
++    float initialVelocityConeAngleDegrees = 0.0f;
++    float dragCoefficient = 0.0f;
++    float initialRotationDeviationDegrees = 0.0f;
++    float gravityForce = 0.0f;
++    float turbulenceFrequency = 0.05f;
++    float turbulenceForce = 5.0f;
++    float spawnRatePerSecond = 0.0f;
++    float collisionThickness = 5.0f;
++    float collisionRestitution = 0.5f;
++    float motionTrailMultiplier = 1.0f;
++    float initialVelocityFromMotion = 0.0f;
++    float spawnBurstDuration = 0.0f;
++    float attractorRadius = 0.0f;
++    float attractorForce = 0.0f;
++    uint8_t billboardType = 0;
++    uint8_t spriteSheetMode = 0;
++    uint8_t collisionMode = 0;
++    uint8_t randomFlipAxis = 0;
++    int spawnDistribution = 0;
++    float minScreenSize = 0.0f;
++    float maxScreenSize = 0.0f;
++    float screenSizeCoverage = 1.0f;
++    int spawnMaskSource = 0;
++    int spawnMaskResponse = 0;
++    float spawnMaskThreshold = 0.5f;
++};
++
+ struct MeshData {
+     std::string path;
+     std::string scenePath;
+@@ -59,6 +117,8 @@ struct MeshData {
+     std::vector<uint32_t> indices;
+     std::vector<GfMatrix4d> transforms;
+     bool doubleSided = false;
++    uint32_t categoryFlags = 0;
++    ParticleSystemData particles;
+ };
+ 
+ struct LightData {
+diff --git a/src/vulkan/vulkan_loader.h b/src/vulkan/vulkan_loader.h
+index f657194..a410e02 100644
+--- a/src/vulkan/vulkan_loader.h
++++ b/src/vulkan/vulkan_loader.h
+@@ -496,6 +496,11 @@ namespace dxvk::vk {
+     VULKAN_FN(vkGetSemaphoreWin32HandleKHR);
+     #endif
+ 
++#ifndef _WIN32
++    VULKAN_FN(vkGetMemoryFdKHR);
++    VULKAN_FN(vkGetSemaphoreFdKHR);
++#endif
++
+   };
+   
+ }

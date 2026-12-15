@@ -1,0 +1,624 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RTX Remix Linux port <port@localhost>
+Date: Sat, 12 Dec 2026 19:38:37 +0100
+Subject: [PATCH 02/11] Linux port: enable Omniverse RTX renderer and renderer
+ selection UI
+
+- Pull omni.hydra.rtx, omni.hydra.usdrt_delegate and usdrt.scenegraph from the public Kit registry on Linux.
+- Apply the RTX profile after the engine registers, set /app/vulkan, and skip HdRemix config calls on non-Remix backends.
+- Add a renderer selection window with availability reasons, persisted choice and restart notice.
+- Translate the new renderer UI strings.
+---
+ source/apps/lightspeed.app.trex.base.kit      |   6 +
+ .../lightspeed/hydra/remix/core/backend.py    |  39 +++++-
+ .../lightspeed/hydra/remix/core/catalog_ui.py |  70 ++++++++++
+ .../lightspeed/hydra/remix/core/extension.py  |  73 ++++++++++-
+ .../lightspeed/hydra/remix/core/extern.py     |  21 +++
+ .../hydra/remix/core/renderer_ui.py           | 120 ++++++++++++++++++
+ .../remix/core/tests/unit/test_backend.py     |   2 +
+ .../lightspeed.l10n/data/l10n/pl.json         |  13 ++
+ 8 files changed, 342 insertions(+), 2 deletions(-)
+ create mode 100644 source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/catalog_ui.py
+ create mode 100644 source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/renderer_ui.py
+
+diff --git a/source/apps/lightspeed.app.trex.base.kit b/source/apps/lightspeed.app.trex.base.kit
+index 52c2ba0..b399583 100644
+--- a/source/apps/lightspeed.app.trex.base.kit
++++ b/source/apps/lightspeed.app.trex.base.kit
+@@ -40,6 +40,12 @@ This base experience regroup all extensions shared between all NVIDIA RTX Remix
+ "lightspeed.trex.service.core" = {}
+ "lightspeed.trex.mcp.core" = {}
+ 
++[dependencies."filter:os".linux]
++# Natywny renderer Omniverse RTX dostępny w publicznym rejestrze Kitu.
++"omni.hydra.rtx" = {}
++"omni.hydra.usdrt_delegate" = {}
++"usdrt.scenegraph" = {}
++
+ [settings]
+ # Splash Setup
+ ################################
+diff --git a/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/backend.py b/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/backend.py
+index 2716bb0..83d2f8d 100644
+--- a/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/backend.py
++++ b/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/backend.py
+@@ -26,10 +26,12 @@ from __future__ import annotations
+ __all__ = [
+     "BACKEND_SETTING",
+     "BACKEND_ENV_VAR",
++    "BackendStatus",
+     "RenderBackend",
+     "RenderBackendProfile",
+     "apply_backend_settings",
+     "get_backend_profile",
++    "get_backend_statuses",
+     "get_requested_backend",
+     "is_backend_available",
+     "resolve_backend",
+@@ -44,6 +46,7 @@ import carb
+ import carb.settings
+ 
+ BACKEND_SETTING = "/app/renderer/backend"
++PERSISTED_BACKEND_SETTING = "/persist/app/renderer/backend"
+ BACKEND_ENV_VAR = "RTX_REMIX_RENDER_BACKEND"
+ HYDRA_ENGINE_NAME = "pxr"
+ REMIX_RENDER_MODE = "HdRemixRendererPlugin"
+@@ -74,6 +77,7 @@ class RenderBackendProfile:
+     render_mode: str
+     renderers_setting: str
+     activates_remix: bool
++    extra_settings: dict[str, object] | None = None
+ 
+ 
+ _PROFILES = {
+@@ -97,6 +101,7 @@ _PROFILES = {
+         render_mode=STORM_RENDER_MODE,
+         renderers_setting=STORM_RENDERERS_SETTING,
+         activates_remix=False,
++        extra_settings={"/app/vulkan": True},
+     ),
+ }
+ 
+@@ -117,7 +122,8 @@ def get_requested_backend() -> RenderBackend:
+         if parsed is not None:
+             return parsed
+ 
+-    setting_value = carb.settings.get_settings().get(BACKEND_SETTING)
++    settings = carb.settings.get_settings()
++    setting_value = settings.get(PERSISTED_BACKEND_SETTING) or settings.get(BACKEND_SETTING)
+     if isinstance(setting_value, str):
+         parsed = _parse_backend(setting_value)
+         if parsed is not None:
+@@ -151,6 +157,34 @@ def resolve_backend() -> RenderBackend:
+     return RenderBackend.STORM
+ 
+ 
++@dataclass(frozen=True)
++class BackendStatus:
++    """Dostępność backendu i powód ewentualnej niedostępności."""
++
++    backend: RenderBackend
++    available: bool
++    reason: str
++
++
++def get_backend_statuses() -> list[BackendStatus]:
++    """Zwraca listę backendów wraz z informacją, czy są dostępne i dlaczego nie."""
++    import os
++    import sys
++
++    statuses: list[BackendStatus] = []
++
++    remix_available = sys.platform == "win32"
++    remix_reason = "" if remix_available else "Requires the HdRemix library, which is available only on Windows."
++    statuses.append(BackendStatus(RenderBackend.REMIX, remix_available, remix_reason))
++
++    rtx_available = is_backend_available(RenderBackend.RTX)
++    rtx_reason = "" if rtx_available else "Requires the omni.hydra.rtx extension, which is not installed."
++    statuses.append(BackendStatus(RenderBackend.RTX, rtx_available, rtx_reason))
++
++    statuses.append(BackendStatus(RenderBackend.STORM, True, ""))
++    return statuses
++
++
+ def get_backend_profile(backend: RenderBackend | None = None) -> RenderBackendProfile:
+     """Zwraca profil ustawień dla podanego lub aktywnego backendu."""
+     return _PROFILES[backend if backend is not None else resolve_backend()]
+@@ -162,11 +196,14 @@ def apply_backend_settings(backend: RenderBackend | None = None) -> RenderBacken
+     settings = carb.settings.get_settings()
+     settings.set(RESOLVED_BACKEND_SETTING, profile.backend.value)
+     for setting_path, value in (
++        ("/app/renderer/enabled", profile.hydra_engine),
++        ("/app/renderer/active", profile.hydra_engine),
+         ("/renderer/enabled", profile.hydra_engine),
+         ("/renderer/active", profile.hydra_engine),
+         ("/pxr/rendermode", profile.render_mode),
+         ("/pxr/renderers", profile.renderers_setting),
+         (REMIX_ACTIVATION_SETTING, profile.activates_remix),
++        *((profile.extra_settings or {}).items()),
+     ):
+         if settings.get(setting_path) != value:
+             settings.set(setting_path, value)
+diff --git a/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/catalog_ui.py b/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/catalog_ui.py
+new file mode 100644
+index 0000000..5000411
+--- /dev/null
++++ b/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/catalog_ui.py
+@@ -0,0 +1,70 @@
++"""
++* SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
++* SPDX-License-Identifier: Apache-2.0
++*
++* Licensed under the Apache License, Version 2.0 (the "License");
++* you may not use this file except in compliance with the License.
++* You may obtain a copy of the License at
++*
++* https://www.apache.org/licenses/LICENSE-2.0
++*
++* Unless required by applicable law or agreed to in writing, software
++* distributed under the License is distributed on an "AS IS" BASIS,
++* WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++* See the License for the specific language governing permissions and
++* limitations under the License.
++
++Teksty interfejsu wyboru renderera w języku angielskim (klucze katalogu l10n).
++"""
++
++from __future__ import annotations
++
++__all__ = ["TEXTS", "backend_label", "backend_reason", "ui_text"]
++
++from .backend import BackendStatus, RenderBackend
++
++TEXTS = {
++    "title": "Rendering backend",
++    "help": (
++        "Choose the 3D viewport renderer. The change takes effect after restarting the application. "
++        "When a backend is unavailable, the application falls back to Pixar Storm."
++    ),
++    "available": "Available",
++    "close": "Cancel",
++    "apply": "Apply and restart",
++    "restart_title": "Rendering backend change",
++    "restart_body": "The 3D viewport will render with: {renderer}. Restart the application to apply.",
++    "later": "Later",
++    "quit": "Quit application",
++    "remix": "HdRemix (RTX Remix)",
++    "rtx": "Omniverse RTX",
++    "storm": "Pixar Storm",
++    "reason_remix": "Requires the HdRemix library, which is available only on Windows.",
++    "reason_rtx": "Requires the omni.hydra.rtx extension, which is not installed.",
++}
++
++
++def _tr(text: str) -> str:
++    try:
++        from lightspeed.l10n import tr as translate  # noqa: PLC0415
++
++        return translate(text)
++    except ImportError:
++        return text
++
++
++def ui_text(key: str) -> str:
++    """Zwraca przetłumaczony tekst interfejsu renderera."""
++    return _tr(TEXTS.get(key, key))
++
++
++def backend_label(backend: RenderBackend) -> str:
++    """Zwraca nazwę backendu do wyświetlenia."""
++    return ui_text(backend.value)
++
++
++def backend_reason(status: BackendStatus) -> str:
++    """Zwraca przetłumaczony powód niedostępności backendu."""
++    if status.available:
++        return ui_text("available")
++    return ui_text(f"reason_{status.backend.value}")
+diff --git a/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/extension.py b/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/extension.py
+index 654ab9e..8d8d59a 100644
+--- a/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/extension.py
++++ b/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/extension.py
+@@ -15,6 +15,7 @@
+ * limitations under the License.
+ """
+ 
++import asyncio
+ import os
+ import sys
+ 
+@@ -25,7 +26,8 @@ import omni.kit.app
+ import omni.usd
+ from pxr import Plug
+ 
+-from .backend import RenderBackend, apply_backend_settings, resolve_backend
++from .backend import RenderBackend, apply_backend_settings, get_requested_backend, resolve_backend
++from .renderer_ui import RendererMenu
+ 
+ 
+ class HdRemixFinalizer(omni.ext.IExt):
+@@ -34,11 +36,20 @@ class HdRemixFinalizer(omni.ext.IExt):
+     def __init__(self):
+         super().__init__()
+         self._hdremix_dll_dir_tokens = None
++        self._backend_task = None
++        self._renderer_menu = None
++        self._renderer_menu_task = None
+ 
+     def on_startup(self, ext_id):
+         carb.log_info("[lightspeed.hydra.remix.core] Startup")
+         backend = resolve_backend()
++        if get_requested_backend() is RenderBackend.RTX:
++            # Rozszerzenia RTX startują później niż to rozszerzenie — dostępność
++            # sprawdzamy w zadaniu odroczonym.
++            backend = RenderBackend.RTX
+         apply_backend_settings(backend)
++        self._backend_task = asyncio.ensure_future(self._reapply_backend_after_startup(backend))
++        self._renderer_menu_task = asyncio.ensure_future(self._build_renderer_menu())
+         carb.log_info(f"[lightspeed.hydra.remix.core] Render backend: {backend.value}")
+         if backend is not RenderBackend.REMIX:
+             carb.log_info(
+@@ -50,6 +61,57 @@ class HdRemixFinalizer(omni.ext.IExt):
+             "[lightspeed.hydra.remix.core] Deferring HdRemix support polling until a real viewport requests it."
+         )
+ 
++    async def _build_renderer_menu(self) -> None:
++        """Dodaje menu wyboru mechanizmu renderowania."""
++        app = omni.kit.app.get_app()
++        for _ in range(12):
++            await app.next_update_async()
++        try:
++            from omni.kit.menu.utils import MenuItemDescription, add_menu_items
++
++            from .catalog_ui import TEXTS
++
++            self._renderer_menu = RendererMenu()
++            items = [
++                MenuItemDescription(
++                    name=TEXTS["title"],
++                    onclick_fn=lambda: self._renderer_menu.show(),
++                )
++            ]
++            add_menu_items(items, TEXTS["title"])
++        except Exception as exc:  # noqa: BLE001 - menu jest dodatkiem, nie może blokować startu
++            carb.log_warn(f"[lightspeed.hydra.remix.core] Cannot create the renderer menu: {exc}")
++
++    async def _reapply_backend_after_startup(self, backend):
++        """Ponownie ustawia profil backendu po zastosowaniu ustawień rozszerzeń.
++
++        Ustawienia z `config/extension.toml` (m.in. `renderer.active`) są aplikowane
++        po `on_startup`, więc pierwszy zapis profilu zostałby nadpisany.
++        """
++        app = omni.kit.app.get_app()
++        ext_manager = app.get_extension_manager()
++        if backend is RenderBackend.RTX:
++            # Silnik RTX rejestruje się dopiero po starcie omni.hydra.rtx.
++            available = False
++            for _ in range(240):
++                if ext_manager.get_enabled_extension_id("omni.hydra.rtx"):
++                    available = True
++                    break
++                await app.next_update_async()
++            if not available:
++                carb.log_warn(
++                    "[lightspeed.hydra.remix.core] omni.hydra.rtx is unavailable; falling back to Pixar Storm."
++                )
++                backend = RenderBackend.STORM
++        for _ in range(3):
++            await app.next_update_async()
++        apply_backend_settings(backend)
++        settings = carb.settings.get_settings()
++        carb.log_info(
++            "[lightspeed.hydra.remix.core] Applied render backend after startup: "
++            f"{backend.value}, active={settings.get('/app/renderer/active')}"
++        )
++
+     def _preload_hdremix_dll(self, ext_id):
+         """Register HdRemix.dll's directory for Python ctypes DLL resolution.
+ 
+@@ -112,6 +174,15 @@ class HdRemixFinalizer(omni.ext.IExt):
+ 
+     def on_shutdown(self):
+         carb.log_info("[lightspeed.hydra.remix.core] Shutdown")
++        if self._backend_task is not None:
++            self._backend_task.cancel()
++            self._backend_task = None
++        if self._renderer_menu_task is not None:
++            self._renderer_menu_task.cancel()
++            self._renderer_menu_task = None
++        if self._renderer_menu is not None:
++            self._renderer_menu.destroy()
++            self._renderer_menu = None
+         extern.remix_extern_destroy()
+         if self._hdremix_dll_dir_tokens:
+             for token in self._hdremix_dll_dir_tokens:
+diff --git a/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/extern.py b/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/extern.py
+index c655244..beed28b 100644
+--- a/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/extern.py
++++ b/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/extern.py
+@@ -513,6 +513,21 @@ def remix_extern_destroy():
+     RemixExtern.clear_hdremix_dll_handle()
+ 
+ 
++def _remix_features_active() -> bool:
++    """Sprawdza, czy aktywny backend rzeczywiście korzysta z HdRemix."""
++    from .backend import RenderBackend, resolve_backend  # noqa: PLC0415
++
++    return resolve_backend() is RenderBackend.REMIX
++
++
++def _skip_remix_call(name: str) -> bool:
++    """Pomija wywołania API Remix, gdy działa inny backend."""
++    if _remix_features_active():
++        return False
++    carb.log_info(f"[lightspeed.hydra.remix.core] Skipping {name}: active backend does not use HdRemix.")
++    return True
++
++
+ def _require_remix_extern() -> RemixExtern:
+     if _instance:
+         return _instance
+@@ -586,6 +601,8 @@ def hdremix_objectpicking_request(x0: int, y0: int, x1: int, y1: int, callback:
+ 
+ 
+ def hdremix_highlight_paths(paths: list[str]) -> None:
++    if _skip_remix_call("highlight_paths"):
++        return
+     safe_remix_extern().highlight_paths(paths)
+ 
+ 
+@@ -594,10 +611,14 @@ def hdremix_highlight_paths(paths: list[str]) -> None:
+ # For the list of available options, see:
+ # https://github.com/NVIDIAGameWorks/dxvk-remix/blob/main/RtxOptions.md
+ def hdremix_set_configvar(key: str, value: str) -> None:
++    if _skip_remix_call("set_configvar"):
++        return
+     safe_remix_extern().set_configvar(key, value)
+ 
+ 
+ async def hdremix_set_configvar_async(key: str, value: str) -> None:
++    if _skip_remix_call("set_configvar"):
++        return
+     (await safe_remix_extern_async()).set_configvar(key, value)
+ 
+ 
+diff --git a/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/renderer_ui.py b/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/renderer_ui.py
+new file mode 100644
+index 0000000..b9675bf
+--- /dev/null
++++ b/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/renderer_ui.py
+@@ -0,0 +1,120 @@
++"""
++* SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
++* SPDX-License-Identifier: Apache-2.0
++*
++* Licensed under the Apache License, Version 2.0 (the "License");
++* you may not use this file except in compliance with the License.
++* You may obtain a copy of the License at
++*
++* https://www.apache.org/licenses/LICENSE-2.0
++*
++* Unless required by applicable law or agreed to in writing, software
++* distributed under the License is distributed on an "AS IS" BASIS,
++* WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++* See the License for the specific language governing permissions and
++* limitations under the License.
++
++UI wyboru mechanizmu renderowania: lista backendów, dostępność i restart.
++"""
++
++from __future__ import annotations
++
++__all__ = ["RendererMenu"]
++
++import carb
++import carb.settings
++import omni.kit.app
++import omni.ui as ui
++
++from .backend import RenderBackend, get_backend_statuses, resolve_backend
++from .catalog_ui import backend_label, backend_reason, ui_text
++
++BACKEND_SETTING = "/persist/app/renderer/backend"
++
++
++class RendererMenu:
++    """Okno wyboru backendu renderowania wraz z informacją o dostępności."""
++
++    def __init__(self):
++        self._window = None
++        self._selected = resolve_backend()
++        self._restart_notice = None
++
++    def show(self) -> None:
++        """Otwiera okno wyboru renderera."""
++        if self._window is not None:
++            self._window.visible = True
++            return
++
++        window = ui.Window(ui_text("renderer_title"), width=620, height=0)
++        self._window = window
++        with window.frame:
++            with ui.VStack(spacing=10, height=0):
++                ui.Spacer(height=8)
++                ui.Label(ui_text("renderer_help"), word_wrap=True, height=0)
++                for status in get_backend_statuses():
++                    with ui.HStack(spacing=8, height=0):
++                        radio = ui.RadioButton(
++                            backend_label(status.backend),
++                            width=220,
++                            enabled=status.available,
++                            clicked_fn=lambda b=status.backend: self._select(b),
++                        )
++                        radio.model.set_value(self._selected is status.backend)
++                        reason = backend_reason(status) if not status.available else ui_text("renderer_available")
++                        ui.Label(reason, word_wrap=True, height=0, enabled=status.available)
++                ui.Spacer(height=6)
++                with ui.HStack(spacing=8, height=32):
++                    ui.Spacer()
++                    ui.Button(ui_text("renderer_close"), clicked_fn=self._close, width=120, height=28)
++                    apply_button = ui.Button(
++                        ui_text("renderer_apply"), clicked_fn=self._apply, width=200, height=28
++                    )
++                    apply_button.enabled = True
++                ui.Spacer(height=8)
++
++    def _select(self, backend: RenderBackend) -> None:
++        """Zapamiętuje wybór w oknie."""
++        self._selected = backend
++
++    def _apply(self) -> None:
++        """Zapisuje wybór i informuje o konieczności restartu."""
++        carb.settings.get_settings().set(BACKEND_SETTING, self._selected.value)
++        carb.log_info(f"[lightspeed.hydra.remix.core] Renderer selected: {self._selected.value}")
++        self._close()
++        self._show_restart_notice(backend_label(self._selected))
++
++    def _show_restart_notice(self, label: str) -> None:
++        """Pokazuje okno z informacją o restarcie."""
++        if self._restart_notice is not None:
++            self._restart_notice.visible = False
++        window = ui.Window(ui_text("renderer_restart_title"), width=520, height=0)
++        self._restart_notice = window
++        with window.frame:
++            with ui.VStack(spacing=8, height=0):
++                ui.Spacer(height=6)
++                ui.Label(ui_text("renderer_restart_body").format(renderer=label), word_wrap=True, height=0)
++                ui.Spacer(height=6)
++                with ui.HStack(spacing=8, height=32):
++                    ui.Spacer()
++                    ui.Button(ui_text("renderer_later"), clicked_fn=self._close_restart, width=140, height=28)
++                    ui.Button(ui_text("renderer_quit"), clicked_fn=self._quit, width=200, height=28)
++                ui.Spacer(height=6)
++
++    def _close_restart(self) -> None:
++        if self._restart_notice is not None:
++            self._restart_notice.visible = False
++            self._restart_notice = None
++
++    def _quit(self) -> None:
++        omni.kit.app.get_app().post_quit(0)
++
++    def _close(self) -> None:
++        if self._window is not None:
++            self._window.visible = False
++            self._window = None
++
++    def destroy(self) -> None:
++        """Zwalnia okna."""
++        self._close()
++        self._close_restart()
+diff --git a/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/tests/unit/test_backend.py b/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/tests/unit/test_backend.py
+index 83401b1..ed0d683 100644
+--- a/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/tests/unit/test_backend.py
++++ b/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/tests/unit/test_backend.py
+@@ -158,6 +158,7 @@ class TestRenderBackend(omni.kit.test.AsyncTestCase):
+ 
+         # Assert
+         self.assertEqual(_backend.RTX_HYDRA_ENGINE_NAME, profile.hydra_engine)
++        self.assertEqual(_backend.RTX_HYDRA_ENGINE_NAME, settings["/app/renderer/active"])
+         self.assertEqual(_backend.RTX_HYDRA_ENGINE_NAME, settings["/renderer/active"])
+         self.assertFalse(settings[_backend.REMIX_ACTIVATION_SETTING])
+ 
+@@ -173,6 +174,7 @@ class TestRenderBackend(omni.kit.test.AsyncTestCase):
+         self.assertEqual(_backend.STORM_RENDER_MODE, profile.render_mode)
+         self.assertEqual(_backend.STORM_RENDER_MODE, settings["/pxr/rendermode"])
+         self.assertEqual(_backend.STORM_RENDERERS_SETTING, settings["/pxr/renderers"])
++        self.assertEqual("pxr", settings["/app/renderer/active"])
+         self.assertEqual("pxr", settings["/renderer/active"])
+         self.assertFalse(settings[_backend.REMIX_ACTIVATION_SETTING])
+ 
+diff --git a/source/extensions/lightspeed.l10n/data/l10n/pl.json b/source/extensions/lightspeed.l10n/data/l10n/pl.json
+index 83e6e90..b3b0644 100644
+--- a/source/extensions/lightspeed.l10n/data/l10n/pl.json
++++ b/source/extensions/lightspeed.l10n/data/l10n/pl.json
+@@ -238,6 +238,7 @@
+     "Applied!": "Zastosowano!",
+     "Apply": "Zastosuj",
+     "Apply a preset to pre-fill workflow inputs": "Zastosuj ustawienie wstępne, aby wypełnić dane wejściowe przepływu pracy",
++    "Apply and restart": "Zastosuj i uruchom ponownie",
+     "Apply inertia to other camera movements or only WASD navigation": "Stosuj bezwładność do pozostałych ruchów kamery albo tylko do nawigacji WASD",
+     "Apply or reapply matching results from top to bottom": "Zastosuj lub ponownie zastosuj dopasowania od góry do dołu",
+     "Apply the actions to the unresolved assets and retry packaging the mod": "Zastosuj działania do nierozwiązanych zasobów i ponów pakowanie moda",
+@@ -269,6 +270,7 @@
+     "Auto Remap Joints": "Automatyczne przypisanie stawów",
+     "Auto framing mode": "Tryb automatycznego kadrowania",
+     "Auto-stash before pull": "Automatyczne odłożenie zmian przed pobraniem",
++    "Available": "Dostępny",
+     "Available Mods": "Dostępne mody",
+     "Available Tags": "Dostępne znaczniki",
+     "Available in the Python variable omni.graph.core.DEBUG_DATA - (RMB to copy contents to clipboard)": "Dostępne w zmiennej Pythona omni.graph.core.DEBUG_DATA — kliknij prawym przyciskiem, aby skopiować zawartość do schowka",
+@@ -330,6 +332,7 @@
+     "Choose Folder": "Wybierz katalog",
+     "Choose a capture from the list if applicable.": "Jeśli to możliwe, wybierz przechwycenie z listy.",
+     "Choose how this output changes the current project.": "Wybierz, jak ten wynik zmieni bieżący projekt.",
++    "Choose the 3D viewport renderer. The change takes effect after restarting the application. When a backend is unavailable, the application falls back to Pixar Storm.": "Wybierz mechanizm renderowania widoku 3D. Zmiana zostanie zastosowana po ponownym uruchomieniu aplikacji. Przy niedostępnym mechanizmie aplikacja automatycznie użyje Pixar Storm.",
+     "Choose the best joint match for the captured joint on the replacement skeleton": "Wybierz najlepsze dopasowanie stawu z przechwycenia w szkielecie zamiennika",
+     "Choose the game's \"{}\" directory.": "Wybierz katalog gry „{}”.",
+     "Choose the type used to process this texture output.": "Wybierz typ przetwarzania tego wyniku tekstury.",
+@@ -790,6 +793,7 @@
+     "HSSC Client": "Klient HSSC",
+     "HTTP(S) server": "Serwer HTTP(S)",
+     "Handshake error: {}": "Błąd uzgadniania połączenia: {}",
++    "HdRemix (RTX Remix)": "HdRemix (RTX Remix)",
+     "HdRemix Test Environment": "Środowisko testowe HdRemix",
+     "Header Navigator for App": "Nawigator nagłówka aplikacji",
+     "Height": "Wysokość",
+@@ -857,6 +861,7 @@
+     "Language": "Język",
+     "Last Modified": "Ostatnia zmiana",
+     "Last Run": "Ostatnie uruchomienie",
++    "Later": "Później",
+     "Launch Tracy": "Uruchom Tracy",
+     "Launch Tracy and Connect": "Uruchom Tracy i połącz",
+     "Launch and Connect": "Uruchom i połącz",
+@@ -1132,6 +1137,7 @@
+     "Omniverse Kit Graph Widget which defines the common API for graph model, delegate and view.": "Widżet grafu Omniverse Kit definiujący wspólne API modelu, delegata i widoku grafu.",
+     "Omniverse Kit Hydra Texture": "Tekstura Hydra Omniverse Kit",
+     "Omniverse Kit Stage Window": "Okno sceny Omniverse Kit",
++    "Omniverse RTX": "Omniverse RTX",
+     "On": "Wł.",
+     "Only When Object Hit": "  Tylko po trafieniu w obiekt",
+     "Only adjust center of interest when double clicking on an object.": "Dostosowuj punkt zainteresowania tylko po dwukrotnym kliknięciu obiektu.",
+@@ -1198,6 +1204,7 @@
+     "Pip archive of omni.flux": "Archiwum pip omni.flux",
+     "Pivot Placement": "Położenie punktu obrotu",
+     "Pixar Hydra Engine": "Silnik Pixar Hydra",
++    "Pixar Storm": "Pixar Storm",
+     "Please enter a string value:": "Podaj wartość tekstową:",
+     "Please enter values for the following fields:": "Podaj wartości następujących pól:",
+     "Please go to": "Przejdź do ",
+@@ -1271,6 +1278,7 @@
+     "Quick Save": "Szybki zapis",
+     "Quick Start Guide": "Skrócony przewodnik",
+     "Quit": "Zakończ",
++    "Quit application": "Zamknij aplikację",
+     "RESTART APP": "URUCHOM PONOWNIE",
+     "RTX IO Core": "Rdzeń RTX IO",
+     "RTX Raycast Query": "Zapytanie raycast RTX",
+@@ -1356,6 +1364,8 @@
+     "Rendering Imgui": "Renderowanie ImGui",
+     "Rendering Mode": "Tryb renderowania",
+     "Rendering Settings": "Ustawienia renderowania",
++    "Rendering backend": "Mechanizm renderowania",
++    "Rendering backend change": "Zmiana mechanizmu renderowania",
+     "Repair Complete": "Poprawianie zakończone",
+     "Repair Scale": "Skala poprawki",
+     "Repair oversized skinned replacement scale for the Toolkit viewport": "Popraw zbyt dużą skalę zamiennika szkieletowego w widoku 3D Toolkit",
+@@ -1364,6 +1374,8 @@
+     "Reports the services that are available from a Nucleus server.": "Raportuje usługi dostępne na serwerze Nucleus.",
+     "Request timed out": "Przekroczono limit czasu żądania",
+     "Required": "Wymagane",
++    "Requires the HdRemix library, which is available only on Windows.": "Wymaga biblioteki HdRemix, dostępnej tylko w systemie Windows.",
++    "Requires the omni.hydra.rtx extension, which is not installed.": "Wymaga rozszerzenia omni.hydra.rtx, które nie jest zainstalowane.",
+     "Reset": "Resetuj",
+     "Reset All": "Resetuj wszystko",
+     "Reset Settings": "Resetuj ustawienia",
+@@ -1559,6 +1571,7 @@
+     "Texture optimization": "Optymalizacja tekstur",
+     "Textures": "Tekstury",
+     "The \"deps\" folder in this project is not a valid symlink and must be rebuilt before the project can finish opening.\n\nThe existing \"deps\" folder will be deleted and all contents will be lost.\n\nSelect \"Reveal in Explorer\" to inspect it, or select \"Rebuild\" to choose an RTX Remix directory and rebuild \"deps\".": "Katalog „deps” w tym projekcie nie jest prawidłowym dowiązaniem i musi zostać odbudowany, zanim projekt się otworzy.\n\nIstniejący katalog „deps” zostanie usunięty wraz z całą zawartością.\n\nWybierz „Pokaż w menedżerze plików”, aby go sprawdzić, albo „Odbuduj”, aby wskazać katalog RTX Remix i odbudować „deps”.",
++    "The 3D viewport will render with: {renderer}. Restart the application to apply.": "Widok 3D będzie renderowany przez: {renderer}. Uruchom aplikację ponownie, aby zmiana zadziałała.",
+     "The :meth:`.Selectable.replace_selectable` method is deprecated, and will be removed in a future release.  Similar functionality is available via the sqlalchemy.sql.visitors module.": "Metoda :meth:`.Selectable.replace_selectable` jest przestarzała i zostanie usunięta w przyszłym wydaniu. Podobna funkcjonalność jest dostępna w module sqlalchemy.sql.visitors.",
+     "The ClassManager.deferred_scalar_loader attribute is now named expired_attribute_loader": "Atrybut ClassManager.deferred_scalar_loader nazywa się teraz expired_attribute_loader",
+     "The ComfyUI connection changed before this job could be updated. No changes were made.": "Połączenie z ComfyUI zmieniło się przed aktualizacją zadania. Nie wprowadzono zmian.",

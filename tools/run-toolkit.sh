@@ -15,9 +15,17 @@ _SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 source "$_SCRIPT_DIR/env.sh"
 
 # Poprawki przenośności pakietów Packman muszą być naniesione przed startem.
-python3 "$RTX_REMIX_ROOT/tools/patches/apply_packman_patches.py" --quiet || true
+# Blad poprawek nie moze przejsc bez sladu (audyt W10): bez nich skrypty Kitu
+# nie startuja ze sciezki ze spacjami.
+if ! python3 "$RTX_REMIX_ROOT/tools/patches/apply_packman_patches.py" --quiet; then
+    echo "BLAD: nie udalo sie nalozyc poprawek Packman (tools/patches/apply_packman_patches.py)" >&2
+    exit 1
+fi
 # Czcionki z polskimi glifami powstają lokalnie (nie są częścią repozytorium).
-python3 "$RTX_REMIX_ROOT/tools/l10n/patch_fonts.py" >/dev/null 2>&1 || true
+# Ich brak nie blokuje startu (interfejs EN dziala), ale jest zglaszany.
+if ! python3 "$RTX_REMIX_ROOT/tools/l10n/patch_fonts.py" >/dev/null; then
+    echo "OSTRZEZENIE: nie przygotowano czcionek PL (tools/l10n/patch_fonts.py)" >&2
+fi
 
 _APP_SH="$RTX_REMIX_BUILD_DIR/linux-x86_64/release/lightspeed.app.trex.sh"
 if [[ ! -x "$_APP_SH" ]]; then
@@ -47,6 +55,12 @@ _FONT_ARG=()
 _L10N_FONT="$RTX_REMIX_L10N_FONT_DIR/NVIDIASans_A_Rg.ttf"
 if [[ -f "$_L10N_FONT" ]]; then
     _FONT_ARG=(--/app/font/file="$_L10N_FONT")
+fi
+
+# Natywne narzędzia RTX IO (pakowanie/rozpakowanie mod.pkg) dla
+# lightspeed.trex.rtxio.core; budowane przez tools/native/build_rtxio_tools.sh.
+if [[ -z "${RTX_REMIX_RTXIO_TOOLS_DIR:-}" && -x "$RTX_REMIX_DATA_DIR/native/rtxio-tools/bin/RtxIoResourcePackager" ]]; then
+    export RTX_REMIX_RTXIO_TOOLS_DIR="$RTX_REMIX_DATA_DIR/native/rtxio-tools/bin"
 fi
 
 # Tryb headless zamyka aplikację jedną klatką po starcie, chyba że uruchamiamy skrypt

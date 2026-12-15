@@ -8,6 +8,8 @@
 set -euo pipefail
 
 _SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+# shellcheck source=/dev/null
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/native_flags.sh"
 ROOT="$(cd "$_SCRIPT_DIR/../.." && pwd -P)"
 SRC="$ROOT/sources/dxvk-remix"
 OUT="${NATIVE_BUILD_DIR:-$ROOT/.data/native/dxvk-core}"
@@ -50,15 +52,34 @@ INC=(
   -I"$ROOT/.data/src/OpenUSD-25.11"
   -I"$ROOT/.data/src/oneTBB-2021.13.0/include"
   -I"$ROOT/sources/nrd/Include"
-  -I/tmp/usdinc
+  -I"$USD_CONFIG_INC"
   -I"$OUT"
   -I"$SHADERS"
   -I"$ROOT/.data/native/dxvk-fonts"
   -I"$ROOT/.data/native/dxvk-mdl"
 )
 DEFS=(-DNOMINMAX -D_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR -DNDEBUG)
-SIMD=(-mavx2 -mavx512f -mavx512bw -mavx512vl -msse3 -mssse3 -msse4.1 -mbmi -mbmi2 -mlzcnt -mpopcnt)
+SIMD=("${NATIVE_ARCH_FLAGS[@]}")
+
+# RTX IO na Linuksie: dekompresja paczek .pkg (GDeflate 1.0) na CPU przez
+# rtx_io_gdeflate_linux.cpp + libdeflate (fork NVIDIA z GDEFLATE). Obiekty
+# libdeflate trafiaja do archiwum, wiec linkowanie odbiorcow sie nie zmienia.
+GDEFLATE_OUT="$ROOT/.data/native/gdeflate"
+if [[ ! -f "$GDEFLATE_OUT/libgdeflate.a" ]]; then
+  "$_SCRIPT_DIR/build_gdeflate.sh"
+fi
+INC+=(-I"$ROOT/.data/src/DirectStorage/GDeflate/3rdparty/libdeflate")
+DEFS+=(-DWITH_GDEFLATE_CPU)
 CXXFLAGS=(-std=c++17 -fPIC -O2 -g -w -Wno-changes-meaning "${SAN_FLAGS[@]}" -include "$SRC/src/util/platform/win32_compat.h" "${INC[@]}" "${DEFS[@]}" "${SIMD[@]}")
+# Kod portu (pliki *_linux*, posix, inotify, hdremix-linux) jest kompilowany z
+# ostrzezeniami (audyt W6); kod upstream pisany pod MSVC zostaje z -w.
+CXXFLAGS_PORT=(-std=c++17 -fPIC -O2 -g "${NATIVE_PORT_WARN_FLAGS[@]}" -Wno-changes-meaning "${SAN_FLAGS[@]}" -include "$SRC/src/util/platform/win32_compat.h" "${INC[@]}" "${DEFS[@]}" "${SIMD[@]}")
+is_port_file() {
+  case "$1" in
+    *_linux.cpp|*_linux.h|*linux*/*|*util_posix_*|*util_inotify_*|*_unavailable.cpp|*rtx_small_linux_backends.cpp) return 0 ;;
+  esac
+  return 1
+}
 
 # version.h generowany przez meson.
 cat > "$OUT/version.h" <<'EOF'
@@ -90,10 +111,6 @@ EXCLUDED=(
   "src/util/util_luid.cpp"                           # LUID (Windows)
   "src/util/util_messagechannel.cpp"                 # okna Win32
   "src/util/util_monitor.cpp"                        # monitory Win32 (zastapione przez util_monitor_linux.cpp)
-  "src/dxvk/rtx_render/rtx_system_info.cpp"           # rejestr/Windows (zastapione przez wersje Linux)
-  "src/dxvk/rtx_render/rtx_gpu_profile.cpp"           # NVAPI (zastapione przez wersje Linux)
-  "src/dxvk/rtx_render/rtx_reflex.cpp"                # Reflex/NvLowLatency (zastapione)
-  "src/dxvk/rtx_render/rtx_visible_set_exporter.cpp"  # komunikaty Windows (zastapione)
   "src/util/util_sentry.cpp"                         # Sentry (Windows)
   "src/util/util_shared_res.cpp"                     # D3D11 shared resources
   "src/util/util_window.cpp"                         # okna Win32
@@ -169,11 +186,18 @@ compile_one_job() {
   local compiler
   if [[ "$file" == *.c ]]; then
     compiler=(gcc -std=c11 -fPIC -O2 -w "${SAN_FLAGS[@]}" "${INC[@]}")
+  elif is_port_file "$file"; then
+    compiler=(g++ "${CXXFLAGS_PORT[@]}")
   else
     compiler=(g++ "${CXXFLAGS[@]}")
   fi
   if "${compiler[@]}" -c "$file" -o "$obj" 2> "$errfile"; then
-    echo "OK   $file" > "$result"
+    local warns; warns="$(grep -c 'warning:' "$errfile" || true)"
+    if [[ "${warns:-0}" -gt 0 ]]; then
+      echo "OK   $file (ostrzezenia: $warns)" > "$result"
+    else
+      echo "OK   $file" > "$result"
+    fi
   else
     {
       echo "FAIL $file"
@@ -220,11 +244,19 @@ done
   echo "skompilowane: $ok"
   echo "bledy:        $fail"
   echo "pominiete:    $skip (funkcje Windows-only)"
+  # Licza sie tylko ostrzezenia wskazujace pliki portu; ostrzezenia z
+  # dolaczanych naglowkow upstream (pisanych pod MSVC) sa pomijane.
+  echo "ostrzezenia w kodzie portu: $(cat "$RESULTS"/*.err 2>/dev/null | grep 'warning:' | grep -cE '(_linux\.(cpp|h)|/hdremix-linux/|util_posix_|util_inotify_|_unavailable\.cpp|rtx_small_linux_backends)' || true)"
+  echo "ostrzezenia z naglowkow upstream: $(cat "$RESULTS"/*.err 2>/dev/null | grep 'warning:' | grep -vcE '(_linux\.(cpp|h)|/hdremix-linux/|util_posix_|util_inotify_|_unavailable\.cpp|rtx_small_linux_backends)' || true)"
 } >> "$OUT/raport.txt"
 
 rm -f "$OUT/libdxvk_native.a"
 if (( ${#objects[@]} > 0 )); then
   ar rcs "$OUT/libdxvk_native.a" "${objects[@]}"
+  # libdeflate (GDEFLATE + CRC-32) dla rtx_io_gdeflate_linux.cpp.
+  mkdir -p "$OUT/obj-libdeflate"
+  ( cd "$OUT/obj-libdeflate" && rm -f ./*.o && ar x "$GDEFLATE_OUT/libgdeflate.a" && rm -f GDeflate*.o )
+  ar rs "$OUT/libdxvk_native.a" "$OUT"/obj-libdeflate/*.o
 fi
 
 echo "Skompilowane: $ok, bledy: $fail, pominiete: $skip"

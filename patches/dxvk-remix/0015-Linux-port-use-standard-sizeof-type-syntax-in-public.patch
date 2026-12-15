@@ -1,0 +1,181 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Mon, 14 Dec 2026 23:26:53 +0100
+Subject: [PATCH 15/30] Linux port: use standard sizeof(type) syntax in public
+ API and Bridge (upstream patch 0010)
+
+---
+ bridge/src/util/util_remixapi.cpp | 48 +++++++++++++++----------------
+ public/include/remix/remix.h      |  2 +-
+ 2 files changed, 25 insertions(+), 25 deletions(-)
+
+diff --git a/bridge/src/util/util_remixapi.cpp b/bridge/src/util/util_remixapi.cpp
+index 2be65ea..18d26fe 100644
+--- a/bridge/src/util/util_remixapi.cpp
++++ b/bridge/src/util/util_remixapi.cpp
+@@ -281,8 +281,8 @@ REMIX_API_HANDLE_FUNCS(remixapi_TextureHandle)
+ // MaterialInfo //
+ //////////////////
+ 
+-static_assert(sizeof(void*) != 8 || sizeof remixapi_MaterialInfo == 80, "recheck Bridge member list here");
+-static_assert(sizeof(void*) != 4 || sizeof remixapi_MaterialInfo == 56, "recheck Bridge member list here");
++static_assert(sizeof(void*) != 8 || sizeof(remixapi_MaterialInfo) == 80, "recheck Bridge member list here");
++static_assert(sizeof(void*) != 4 || sizeof(remixapi_MaterialInfo) == 56, "recheck Bridge member list here");
+ #define MaterialInfoVars sType, \
+                          hash, \
+                          albedoTexture, \
+@@ -315,8 +315,8 @@ void MaterialInfo::_dtor() {
+ }
+ 
+ 
+-static_assert(sizeof(void*) != 8 || sizeof remixapi_MaterialInfoOpaqueEXT == 160, "recheck Bridge member list here");
+-static_assert(sizeof(void*) != 4 || sizeof remixapi_MaterialInfoOpaqueEXT == 140, "recheck Bridge member list here");
++static_assert(sizeof(void*) != 8 || sizeof(remixapi_MaterialInfoOpaqueEXT) == 160, "recheck Bridge member list here");
++static_assert(sizeof(void*) != 4 || sizeof(remixapi_MaterialInfoOpaqueEXT) == 140, "recheck Bridge member list here");
+ #define MaterialInfoOpaqueVars sType, \
+                                roughnessTexture, \
+                                metallicTexture, \
+@@ -364,8 +364,8 @@ void MaterialInfoOpaque::_dtor() {
+ }
+ 
+ 
+-static_assert(sizeof(void*) != 8 || sizeof remixapi_MaterialInfoOpaqueSubsurfaceEXT == 104, "recheck Bridge member list here");
+-static_assert(sizeof(void*) != 4 || sizeof remixapi_MaterialInfoOpaqueSubsurfaceEXT == 80, "recheck Bridge member list here");
++static_assert(sizeof(void*) != 8 || sizeof(remixapi_MaterialInfoOpaqueSubsurfaceEXT) == 104, "recheck Bridge member list here");
++static_assert(sizeof(void*) != 4 || sizeof(remixapi_MaterialInfoOpaqueSubsurfaceEXT) == 80, "recheck Bridge member list here");
+ #define MaterialInfoOpaqueSubsurfaceVars sType, \
+                                          subsurfaceTransmittanceTexture, \
+                                          subsurfaceThicknessTexture, \
+@@ -391,8 +391,8 @@ void MaterialInfoOpaqueSubsurface::_dtor() {
+ }
+ 
+ 
+-static_assert(sizeof(void*) != 8 || sizeof remixapi_MaterialInfoTranslucentEXT == 88, "recheck Bridge member list here");
+-static_assert(sizeof(void*) != 4 || sizeof remixapi_MaterialInfoTranslucentEXT == 76, "recheck Bridge member list here");
++static_assert(sizeof(void*) != 8 || sizeof(remixapi_MaterialInfoTranslucentEXT) == 88, "recheck Bridge member list here");
++static_assert(sizeof(void*) != 4 || sizeof(remixapi_MaterialInfoTranslucentEXT) == 76, "recheck Bridge member list here");
+ #define MaterialInfoTranslucentVars sType, \
+                                     transmittanceTexture, \
+                                     refractiveIndex, \
+@@ -422,8 +422,8 @@ void MaterialInfoTranslucent::_dtor() {
+ }
+ 
+ 
+-static_assert(sizeof(void*) != 8 || sizeof remixapi_MaterialInfoPortalEXT == 24, "recheck Bridge member list here");
+-static_assert(sizeof(void*) != 4 || sizeof remixapi_MaterialInfoPortalEXT == 16, "recheck Bridge member list here");
++static_assert(sizeof(void*) != 8 || sizeof(remixapi_MaterialInfoPortalEXT) == 24, "recheck Bridge member list here");
++static_assert(sizeof(void*) != 4 || sizeof(remixapi_MaterialInfoPortalEXT) == 16, "recheck Bridge member list here");
+ #define MaterialInfoPortalVars sType, \
+                                rayPortalIndex, \
+                                rotationSpeed
+@@ -444,10 +444,10 @@ void MaterialInfoPortal::_dtor() {
+ // MeshInfo //
+ //////////////
+ 
+-static_assert(sizeof(void*) != 8 || sizeof remixapi_MeshInfo == 40, "recheck Bridge member list here");
+-static_assert(sizeof(void*) != 4 || sizeof remixapi_MeshInfo == 24, "recheck Bridge member list here");
+-static_assert(sizeof(void*) != 8 || sizeof remixapi_MeshInfoSurfaceTriangles == 104, "recheck Bridge member list here");
+-static_assert(sizeof(void*) != 4 || sizeof remixapi_MeshInfoSurfaceTriangles == 72, "recheck Bridge member list here");
++static_assert(sizeof(void*) != 8 || sizeof(remixapi_MeshInfo) == 40, "recheck Bridge member list here");
++static_assert(sizeof(void*) != 4 || sizeof(remixapi_MeshInfo) == 24, "recheck Bridge member list here");
++static_assert(sizeof(void*) != 8 || sizeof(remixapi_MeshInfoSurfaceTriangles) == 104, "recheck Bridge member list here");
++static_assert(sizeof(void*) != 4 || sizeof(remixapi_MeshInfoSurfaceTriangles) == 72, "recheck Bridge member list here");
+ 
+ uint32_t MeshInfo::_calcSize() const;
+ static inline uint64_t sizeOfSurface(const remixapi_MeshInfoSurfaceTriangles& surface);
+@@ -828,7 +828,7 @@ void InstanceInfoGpuInstancing::_dtor() {
+ // LightInfo //
+ ///////////////
+ 
+-static_assert(sizeof(void*) != 8 || sizeof remixapi_LightInfo == 40, "recheck Bridge member list here");
++static_assert(sizeof(void*) != 8 || sizeof(remixapi_LightInfo) == 40, "recheck Bridge member list here");
+ #define LightInfoVars sType, \
+                       hash, \
+                       radiance
+@@ -846,7 +846,7 @@ void LightInfo::_dtor() {
+ }
+ 
+ 
+-static_assert(sizeof(void*) != 8 || sizeof remixapi_LightInfoLightShaping == 24, "recheck Bridge member list here");
++static_assert(sizeof(void*) != 8 || sizeof(remixapi_LightInfoLightShaping) == 24, "recheck Bridge member list here");
+ #define LightShapingVars shaping.direction, \
+                          shaping.coneAngleDegrees, \
+                          shaping.coneSoftness, \
+@@ -865,7 +865,7 @@ void deserialize(void*& pDeserialize, remixapi_LightInfoLightShaping& shaping) {
+ }
+ 
+ 
+-static_assert(sizeof(void*) != 8 || sizeof remixapi_LightInfoSphereEXT == 64, "recheck Bridge member list here");
++static_assert(sizeof(void*) != 8 || sizeof(remixapi_LightInfoSphereEXT) == 64, "recheck Bridge member list here");
+ #define LightInfoSphereVars sType, \
+                             position, \
+                             radius, \
+@@ -886,7 +886,7 @@ void LightInfoSphere::_dtor() {
+ }
+ 
+ 
+-static_assert(sizeof(void*) != 8 || sizeof remixapi_LightInfoRectEXT == 104, "recheck Bridge member list here");
++static_assert(sizeof(void*) != 8 || sizeof(remixapi_LightInfoRectEXT) == 104, "recheck Bridge member list here");
+ #define LightInfoRectVars sType, \
+                           position, \
+                           xAxis, \
+@@ -911,7 +911,7 @@ void LightInfoRect::_dtor() {
+ }
+ 
+ 
+-static_assert(sizeof(void*) != 8 || sizeof remixapi_LightInfoDiskEXT == 104, "recheck Bridge member list here");
++static_assert(sizeof(void*) != 8 || sizeof(remixapi_LightInfoDiskEXT) == 104, "recheck Bridge member list here");
+ #define LightInfoDiskVars sType, \
+                           position, \
+                           xAxis, \
+@@ -936,7 +936,7 @@ void LightInfoDisk::_dtor() {
+ }
+ 
+ 
+-static_assert(sizeof(void*) != 8 || sizeof remixapi_LightInfoCylinderEXT == 56, "recheck Bridge member list here");
++static_assert(sizeof(void*) != 8 || sizeof(remixapi_LightInfoCylinderEXT) == 56, "recheck Bridge member list here");
+ #define LightInfoCylinderVars sType, \
+                               position, \
+                               radius, \
+@@ -957,7 +957,7 @@ void LightInfoCylinder::_dtor() {
+ }
+ 
+ 
+-static_assert(sizeof(void*) != 8 || sizeof remixapi_LightInfoDistantEXT == 40, "recheck Bridge member list here");
++static_assert(sizeof(void*) != 8 || sizeof(remixapi_LightInfoDistantEXT) == 40, "recheck Bridge member list here");
+ #define LightInfoDistantVars sType, \
+                              direction, \
+                              angularDiameterDegrees, \
+@@ -977,8 +977,8 @@ void LightInfoDistant::_dtor() {
+ 
+ 
+ 
+-static_assert(sizeof(void*) != 8 || sizeof remixapi_LightInfoDomeEXT == 80, "recheck Bridge member list here");
+-static_assert(sizeof(void*) != 4 || sizeof remixapi_LightInfoDomeEXT == 68, "recheck Bridge member list here");
++static_assert(sizeof(void*) != 8 || sizeof(remixapi_LightInfoDomeEXT) == 80, "recheck Bridge member list here");
++static_assert(sizeof(void*) != 4 || sizeof(remixapi_LightInfoDomeEXT) == 68, "recheck Bridge member list here");
+ #define LightInfoDomeVars sType, \
+                           transform, \
+                           colorTexture, \
+@@ -999,7 +999,7 @@ void LightInfoDome::_dtor() {
+ }
+ 
+ 
+-static_assert(sizeof(void*) != 8 || sizeof remixapi_LightInfoUSDEXT == 184, "recheck Bridge member list here");
++static_assert(sizeof(void*) != 8 || sizeof(remixapi_LightInfoUSDEXT) == 184, "recheck Bridge member list here");
+ // remixapi_LightInfoUSDEXT uses a pattern wherein optional members
+ // are determined by whether a given pointer is NULL or not, therefore
+ // we have defined some helpers in an anonymous namespace to operate on
+diff --git a/public/include/remix/remix.h b/public/include/remix/remix.h
+index 9112d83..b4c8208 100644
+--- a/public/include/remix/remix.h
++++ b/public/include/remix/remix.h
+@@ -728,7 +728,7 @@ namespace remix {
+       pNext = nullptr;
+       instanceTransforms_values = nullptr;
+       instanceTransforms_count = 0;
+-      static_assert(sizeof remixapi_InstanceInfoGpuInstancingEXT == 32);
++      static_assert(sizeof(remixapi_InstanceInfoGpuInstancingEXT) == 32);
+     }
+   };
+ 

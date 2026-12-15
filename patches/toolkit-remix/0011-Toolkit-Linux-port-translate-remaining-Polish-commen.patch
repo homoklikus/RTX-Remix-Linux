@@ -1,0 +1,814 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RTX Remix Linux port <port@localhost>
+Date: Wed, 16 Dec 2026 00:14:43 +0100
+Subject: [PATCH 11/11] Toolkit Linux port: translate remaining Polish comments
+ and docstrings to English
+
+Docstrings and comments in the port changes are English (audit W11); the
+remaining Polish text is localisation data and the tests that check it.
+---
+ source/apps/lightspeed.app.trex.base.kit      |  2 +-
+ .../hdremix/renderer_settings/ai_settings.py  |  4 +-
+ .../lightspeed/hydra/remix/core/backend.py    | 52 +++++++++----------
+ .../lightspeed/hydra/remix/core/catalog_ui.py |  8 +--
+ .../lightspeed/hydra/remix/core/extern.py     | 16 +++---
+ .../hydra/remix/core/renderer_ui.py           | 12 ++---
+ .../lightspeed.l10n/config/extension.toml     |  2 +-
+ .../lightspeed/l10n/catalog.py                | 36 ++++++-------
+ .../lightspeed/l10n/extension.py              | 21 ++++----
+ .../lightspeed.l10n/lightspeed/l10n/fonts.py  | 34 ++++++------
+ .../lightspeed.l10n/lightspeed/l10n/menu.py   | 10 ++--
+ .../lightspeed/l10n/menu_texts.py             |  4 +-
+ .../l10n/tests/unit/test_catalog.py           |  2 +-
+ .../shared/widget/tests/unit/test_setup_ui.py |  2 +-
+ .../omni/flux/nvtt/core/library.py            |  2 +-
+ 15 files changed, 104 insertions(+), 103 deletions(-)
+
+diff --git a/source/apps/lightspeed.app.trex.base.kit b/source/apps/lightspeed.app.trex.base.kit
+index b399583..66a7901 100644
+--- a/source/apps/lightspeed.app.trex.base.kit
++++ b/source/apps/lightspeed.app.trex.base.kit
+@@ -41,7 +41,7 @@ This base experience regroup all extensions shared between all NVIDIA RTX Remix
+ "lightspeed.trex.mcp.core" = {}
+ 
+ [dependencies."filter:os".linux]
+-# Natywny renderer Omniverse RTX dostępny w publicznym rejestrze Kitu.
++# Native Omniverse RTX renderer available from the public Kit registry.
+ "omni.hydra.rtx" = {}
+ "omni.hydra.usdrt_delegate" = {}
+ "usdrt.scenegraph" = {}
+diff --git a/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py b/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py
+index 93ab688..dda6af4 100644
+--- a/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py
++++ b/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py
+@@ -354,8 +354,8 @@ def _search_dirs() -> list[pathlib.Path]:
+         dirs += [data / "hdremix", data / "dxvk-core", data / "textures"]
+     if sys.platform != "win32":
+         dirs.append(pathlib.Path("/usr/lib/x86_64-linux-gnu"))
+-    # HdRemix.so w pakiecie deps/hdremix jest dowiazaniem do .data/native/hdremix;
+-    # biblioteki natywne (NRD/NGX/rtx_texconv) leza obok celu dowiazania.
++    # HdRemix.so in the deps/hdremix package is a symlink to .data/native/hdremix;
++    # the native libraries (NRD/NGX/rtx_texconv) live next to the link target.
+     expanded: list[pathlib.Path] = []
+     for directory in dirs:
+         expanded.append(directory)
+diff --git a/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/backend.py b/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/backend.py
+index f80fe74..e0b5cab 100644
+--- a/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/backend.py
++++ b/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/backend.py
+@@ -14,11 +14,11 @@
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ 
+-Wybór backendu renderującego dla viewportów RTX Remix Toolkit.
++Render backend selection for RTX Remix Toolkit viewports.
+ 
+-HdRemix jest domyślnym backendem na Windows. Na platformach bez natywnej
+-biblioteki HdRemix aplikacja może korzystać z delegata Pixar Storm dostępnego
+-w `omni.hydra.pxr`, co pozwala uruchomić interfejs i oglądać sceny USD.
++HdRemix is the default backend. On platforms without a native HdRemix
++library the application can use the Pixar Storm delegate from
++`omni.hydra.pxr`, which still allows running the UI and viewing USD scenes.
+ """
+ 
+ from __future__ import annotations
+@@ -66,7 +66,7 @@ RESOLVED_BACKEND_SETTING = "/app/renderer/resolvedBackend"
+ 
+ 
+ class RenderBackend(Enum):
+-    """Backend renderujący wybierany dla viewportu."""
++    """Render backend selected for the viewport."""
+ 
+     AUTO = "auto"
+     REMIX = "remix"
+@@ -76,7 +76,7 @@ class RenderBackend(Enum):
+ 
+ @dataclass(frozen=True)
+ class RenderBackendProfile:
+-    """Ustawienia Hydry odpowiadające wybranemu backendowi."""
++    """Hydra settings that correspond to the selected backend."""
+ 
+     backend: RenderBackend
+     hydra_engine: str
+@@ -113,7 +113,7 @@ _PROFILES = {
+ 
+ 
+ def _parse_backend(value: str) -> RenderBackend | None:
+-    """Zamienia tekst na wartość enuma, zwraca None dla nieznanej nazwy."""
++    """Converts text to an enum value; returns None for an unknown name."""
+     try:
+         return RenderBackend(value.strip().lower())
+     except ValueError:
+@@ -121,7 +121,7 @@ def _parse_backend(value: str) -> RenderBackend | None:
+ 
+ 
+ def get_requested_backend() -> RenderBackend:
+-    """Zwraca backend wskazany przez zmienną środowiskową lub ustawienie Kitu."""
++    """Returns the backend requested by the environment variable or the Kit setting."""
+     env_value = os.environ.get(BACKEND_ENV_VAR, "")
+     if env_value:
+         parsed = _parse_backend(env_value)
+@@ -139,11 +139,11 @@ def get_requested_backend() -> RenderBackend:
+ 
+ 
+ def get_hdremix_plugin_dir(extension_id: str | None = None) -> str:
+-    """Zwraca katalog z natywnym pluginem HdRemix.
++    """Returns the directory with the native HdRemix plugin.
+ 
+-    Na Linuksie można go nadpisać zmienną `RTX_REMIX_HDREMIX_DIR`. Domyślnie
+-    używany jest katalog `deps/hdremix` rozszerzenia, spójny z konfiguracją
+-    `PXR_PLUGINPATH_NAME` w `extension.toml`.
++    On Linux it can be overridden with `RTX_REMIX_HDREMIX_DIR`. By default the
++    extension's `deps/hdremix` directory is used, consistent with the
++    `PXR_PLUGINPATH_NAME` setting in `extension.toml`.
+     """
+     override = os.environ.get(HDREMIX_PLUGIN_DIR_ENV, "").strip()
+     if override:
+@@ -163,13 +163,13 @@ def get_hdremix_plugin_dir(extension_id: str | None = None) -> str:
+                 extension_path = extension_manager.get_extension_path(enabled_id)
+         if extension_path:
+             return os.path.normpath(os.path.join(extension_path, "deps", "hdremix"))
+-    except Exception:  # noqa: BLE001 - brak środowiska Kitu w testach jednostkowych
++    except Exception:  # noqa: BLE001 - no Kit environment in unit tests
+         return ""
+     return ""
+ 
+ 
+ def get_hdremix_library_path() -> str:
+-    """Zwraca ścieżkę do biblioteki natywnego delegata HdRemix."""
++    """Returns the path of the native HdRemix delegate library."""
+     plugin_dir = get_hdremix_plugin_dir()
+     if not plugin_dir:
+         return ""
+@@ -182,7 +182,7 @@ def _is_linux_hdremix_available() -> bool:
+ 
+ 
+ def is_backend_available(backend: RenderBackend) -> bool:
+-    """Sprawdza, czy rozszerzenia wymagane przez backend są dostępne."""
++    """Checks whether the extensions required by the backend are available."""
+     if backend is RenderBackend.RTX:
+         import omni.kit.app
+ 
+@@ -196,9 +196,9 @@ def is_backend_available(backend: RenderBackend) -> bool:
+ 
+ 
+ def resolve_backend() -> RenderBackend:
+-    """Rozwiązuje wartość `auto` na konkretny backend dostępny na platformie.
++    """Resolves `auto` to a concrete backend available on the platform.
+ 
+-    Backend RTX wymaga rozszerzenia `omni.hydra.rtx`; jeśli go brak, wybierany jest Storm.
++    The RTX backend requires the `omni.hydra.rtx` extension; Storm is used when it is missing.
+     """
+     requested = get_requested_backend()
+     if requested is not RenderBackend.AUTO:
+@@ -212,7 +212,7 @@ def resolve_backend() -> RenderBackend:
+ 
+ @dataclass(frozen=True)
+ class BackendStatus:
+-    """Dostępność backendu i powód ewentualnej niedostępności."""
++    """Backend availability and the reason when it is unavailable."""
+ 
+     backend: RenderBackend
+     available: bool
+@@ -220,7 +220,7 @@ class BackendStatus:
+ 
+ 
+ def get_backend_statuses() -> list[BackendStatus]:
+-    """Zwraca listę backendów wraz z informacją, czy są dostępne i dlaczego nie."""
++    """Returns the backends with their availability and the reason when unavailable."""
+     import os
+     import sys
+ 
+@@ -244,17 +244,17 @@ def get_backend_statuses() -> list[BackendStatus]:
+ 
+ 
+ def get_backend_profile(backend: RenderBackend | None = None) -> RenderBackendProfile:
+-    """Zwraca profil ustawień dla podanego lub aktywnego backendu."""
++    """Returns the settings profile for the given or the active backend."""
+     return _PROFILES[backend if backend is not None else resolve_backend()]
+ 
+ 
+ def apply_pxr_render_mode(render_mode: str) -> None:
+-    """Ustawia tryb renderowania ``omni.hydra.pxr`` i wymusza powiadomienie o zmianie.
++    """Sets the ``omni.hydra.pxr`` render mode and forces a change notification.
+ 
+-    ``PxrHydraEngine`` tworzy początkowy delegat z domyślnego Storm, jeśli
+-    ``/pxr/rendermode`` zostało ustawione przed utworzeniem silnika. Zapisanie
+-    tej samej wartości przez ``set_string`` wysyła zdarzenie zmiany, dzięki
+-    czemu silnik przełącza się na wybrany delegat (np. HdRemix).
++    ``PxrHydraEngine`` creates its initial delegate from the default Storm when
++    ``/pxr/rendermode`` was set before the engine existed. Writing the same
++    value again with ``set_string`` emits a change event, which makes the
++    engine switch to the selected delegate (e.g. HdRemix).
+     """
+     settings = carb.settings.get_settings()
+     set_string = getattr(settings, "set_string", None)
+@@ -265,7 +265,7 @@ def apply_pxr_render_mode(render_mode: str) -> None:
+ 
+ 
+ def apply_backend_settings(backend: RenderBackend | None = None) -> RenderBackendProfile:
+-    """Zapisuje w ustawieniach Kitu profil wybranego backendu i go zwraca."""
++    """Writes the selected backend profile to the Kit settings and returns it."""
+     profile = get_backend_profile(backend)
+     settings = carb.settings.get_settings()
+     settings.set(RESOLVED_BACKEND_SETTING, profile.backend.value)
+diff --git a/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/catalog_ui.py b/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/catalog_ui.py
+index c00b0a4..8630905 100644
+--- a/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/catalog_ui.py
++++ b/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/catalog_ui.py
+@@ -14,7 +14,7 @@
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ 
+-Teksty interfejsu wyboru renderera w języku angielskim (klucze katalogu l10n).
++English texts of the renderer selection UI (keys of the l10n catalog).
+ """
+ 
+ from __future__ import annotations
+@@ -55,17 +55,17 @@ def _tr(text: str) -> str:
+ 
+ 
+ def ui_text(key: str) -> str:
+-    """Zwraca przetłumaczony tekst interfejsu renderera."""
++    """Returns a translated renderer UI text."""
+     return _tr(TEXTS.get(key, key))
+ 
+ 
+ def backend_label(backend: RenderBackend) -> str:
+-    """Zwraca nazwę backendu do wyświetlenia."""
++    """Returns the backend display name."""
+     return ui_text(backend.value)
+ 
+ 
+ def backend_reason(status: BackendStatus) -> str:
+-    """Zwraca przetłumaczony powód niedostępności backendu."""
++    """Returns the translated reason why a backend is unavailable."""
+     import sys
+ 
+     if status.available:
+diff --git a/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/extern.py b/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/extern.py
+index daa9f2c..36c90b3 100644
+--- a/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/extern.py
++++ b/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/extern.py
+@@ -165,8 +165,8 @@ class RemixExtern:
+     @classmethod
+     def preload_hdremix_dll(cls, path: str) -> tuple[bool, str]:
+         cls._hdremix_dll_path = path
+-        # Normalizuj separator ścieżki, aby komunikaty były spójne na Linuksie
+-        # także wtedy, gdy ścieżka pochodzi z systemu Windows.
++        # Normalize the path separator so messages are consistent on Linux
++        # even when the path comes from Windows.
+         library_name = os.path.basename(path.replace("\\", "/")) or path
+         try:
+             cls.__load_hdremix_library()
+@@ -358,8 +358,8 @@ class RemixExtern:
+                 "or couldn't find 'findworldposition_request' function in it"
+             )
+             return
+-        # Zapisz callback przed wywołaniem natywnym: implementacje mogą
+-        # dokończyć żądanie synchronicznie (np. odczyt AOV na Linuksie).
++        # Store the callback before the native call: implementations may
++        # complete the request synchronously (e.g. the AOV readback on Linux).
+         request_dict_push(self.__requestdict_findworldposition, request_id, callback)
+         self.__c_findworldposition_request(request_id, pix_x, pix_y)
+ 
+@@ -380,8 +380,8 @@ class RemixExtern:
+                 "or couldn't find 'objectpicking_request' function in it"
+             )
+             return
+-        # Zapisz callback przed wywołaniem natywnym, aby obsłużyć również
+-        # synchroniczne dokończenie żądania przez natywny delegat.
++        # Store the callback before the native call so that a synchronous
++        # completion by the native delegate is handled as well.
+         request_dict_push(self.__requestdict_objectpicking, request_id, callback)
+         self.__c_objectpicking_request(x0, y0, x1, y1)
+ 
+@@ -523,14 +523,14 @@ def remix_extern_destroy():
+ 
+ 
+ def _remix_features_active() -> bool:
+-    """Sprawdza, czy aktywny backend rzeczywiście korzysta z HdRemix."""
++    """Checks whether the active backend actually uses HdRemix."""
+     from .backend import RenderBackend, resolve_backend  # noqa: PLC0415
+ 
+     return resolve_backend() is RenderBackend.REMIX
+ 
+ 
+ def _skip_remix_call(name: str) -> bool:
+-    """Pomija wywołania API Remix, gdy działa inny backend."""
++    """Skips Remix API calls while another backend is active."""
+     if _remix_features_active():
+         return False
+     carb.log_info(f"[lightspeed.hydra.remix.core] Skipping {name}: active backend does not use HdRemix.")
+diff --git a/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/renderer_ui.py b/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/renderer_ui.py
+index b9675bf..41f7dce 100644
+--- a/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/renderer_ui.py
++++ b/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/renderer_ui.py
+@@ -14,7 +14,7 @@
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ 
+-UI wyboru mechanizmu renderowania: lista backendów, dostępność i restart.
++Render backend selection UI: backend list, availability and restart.
+ """
+ 
+ from __future__ import annotations
+@@ -33,7 +33,7 @@ BACKEND_SETTING = "/persist/app/renderer/backend"
+ 
+ 
+ class RendererMenu:
+-    """Okno wyboru backendu renderowania wraz z informacją o dostępności."""
++    """Render backend selection window with availability information."""
+ 
+     def __init__(self):
+         self._window = None
+@@ -41,7 +41,7 @@ class RendererMenu:
+         self._restart_notice = None
+ 
+     def show(self) -> None:
+-        """Otwiera okno wyboru renderera."""
++        """Opens the renderer selection window."""
+         if self._window is not None:
+             self._window.visible = True
+             return
+@@ -74,18 +74,18 @@ class RendererMenu:
+                 ui.Spacer(height=8)
+ 
+     def _select(self, backend: RenderBackend) -> None:
+-        """Zapamiętuje wybór w oknie."""
++        """Remembers the selection in the window."""
+         self._selected = backend
+ 
+     def _apply(self) -> None:
+-        """Zapisuje wybór i informuje o konieczności restartu."""
++        """Saves the selection and reports that a restart is required."""
+         carb.settings.get_settings().set(BACKEND_SETTING, self._selected.value)
+         carb.log_info(f"[lightspeed.hydra.remix.core] Renderer selected: {self._selected.value}")
+         self._close()
+         self._show_restart_notice(backend_label(self._selected))
+ 
+     def _show_restart_notice(self, label: str) -> None:
+-        """Pokazuje okno z informacją o restarcie."""
++        """Shows the restart notice window."""
+         if self._restart_notice is not None:
+             self._restart_notice.visible = False
+         window = ui.Window(ui_text("renderer_restart_title"), width=520, height=0)
+diff --git a/source/extensions/lightspeed.l10n/config/extension.toml b/source/extensions/lightspeed.l10n/config/extension.toml
+index 58c4f14..38af7e2 100644
+--- a/source/extensions/lightspeed.l10n/config/extension.toml
++++ b/source/extensions/lightspeed.l10n/config/extension.toml
+@@ -20,7 +20,7 @@ readme = "docs/README.md"
+ name = "lightspeed.l10n"
+ 
+ [settings]
+-# "auto" wykrywa język systemowy przy pierwszym uruchomieniu.
++# "auto" detects the system language on first start.
+ app.l10n.language = "auto"
+ 
+ [settings.persistent.app.l10n]
+diff --git a/source/extensions/lightspeed.l10n/lightspeed/l10n/catalog.py b/source/extensions/lightspeed.l10n/lightspeed/l10n/catalog.py
+index 7b33bfc..4891f4d 100644
+--- a/source/extensions/lightspeed.l10n/lightspeed/l10n/catalog.py
++++ b/source/extensions/lightspeed.l10n/lightspeed/l10n/catalog.py
+@@ -14,7 +14,7 @@
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ 
+-Silnik katalogów tłumaczeń i polskich form liczebników."""
++Translation catalog engine with plural forms (e.g. Polish one/few/many)."""
+ 
+ from __future__ import annotations
+ 
+@@ -43,7 +43,7 @@ _ENV_LOCALE_KEYS = ("LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE")
+ 
+ @dataclass(frozen=True)
+ class Language:
+-    """Język dostępny w interfejsie."""
++    """A language available in the UI."""
+ 
+     code: str
+     name: str
+@@ -52,7 +52,7 @@ class Language:
+ 
+ 
+ def _load_languages() -> tuple[Language, ...]:
+-    """Wczytuje listę języków z data/l10n/languages.json."""
++    """Loads the language list from data/l10n/languages.json."""
+     path = pathlib.Path(__file__).resolve().parents[2] / "data" / "l10n" / "languages.json"
+     fallback = (
+         Language(code="en", name="English", name_en="English", locale="en_US"),
+@@ -81,7 +81,7 @@ AVAILABLE_LANGUAGES: tuple[Language, ...] = _load_languages()
+ 
+ 
+ class Catalog:
+-    """Załadowany katalog tłumaczeń jednego języka."""
++    """Loaded translation catalog of a single language."""
+ 
+     def __init__(self, language: str, entries: dict[str, str], plurals: list[dict]):
+         self.language = language
+@@ -91,13 +91,13 @@ class Catalog:
+ 
+     @staticmethod
+     def _compile_plural(entry: dict):
+-        """Buduje wyrażenie regularne dopasowujące angielską formę mnogą z liczbą."""
++        """Builds a regular expression matching the English plural form with a number."""
+         other = entry.get("en_other", "")
+         pattern = re.escape(other).replace(re.escape("{n}"), r"(\d+)")
+         return re.compile(f"^{pattern}$")
+ 
+     def translate(self, text: str) -> str:
+-        """Zwraca tłumaczenie tekstu lub tekst źródłowy, jeśli go brak."""
++        """Returns the translation, or the source text when there is none."""
+         if not text:
+             return text
+         cached = self._cache.get(text)
+@@ -115,7 +115,7 @@ class Catalog:
+         return result
+ 
+     def _translate_plural(self, text: str) -> str | None:
+-        """Tłumaczy tekst z liczbą, używając właściwej polskiej formy."""
++        """Translates a text with a number using the right plural form."""
+         for pattern, entry in self.plurals:
+             match = pattern.match(text)
+             if not match:
+@@ -135,12 +135,12 @@ _ENGLISH_CATALOG: Catalog | None = None
+ 
+ 
+ def data_dir() -> pathlib.Path:
+-    """Zwraca katalog z plikami tłumaczeń."""
++    """Returns the directory with the translation files."""
+     return pathlib.Path(__file__).resolve().parents[2] / "data" / "l10n"
+ 
+ 
+ def detect_system_language() -> str:
+-    """Wykrywa język systemowy na podstawie zmiennych locale."""
++    """Detects the system language from the locale variables."""
+     candidates = []
+     for key in _ENV_LOCALE_KEYS:
+         value = os.environ.get(key)
+@@ -165,7 +165,7 @@ def detect_system_language() -> str:
+ 
+ 
+ def get_language_meta(language: str) -> dict:
+-    """Zwraca metadane języka z pliku katalogu (np. plik regionów glifów)."""
++    """Returns language metadata from the catalog file (e.g. the glyph region file)."""
+     path = data_dir() / f"{language}.json"
+     if not path.is_file():
+         return {}
+@@ -176,7 +176,7 @@ def get_language_meta(language: str) -> dict:
+ 
+ 
+ def _load_catalog(language: str) -> Catalog:
+-    """Ładuje plik JSON z tłumaczeniami języka (pusty katalog, gdy pliku brak)."""
++    """Loads the language JSON catalog (an empty catalog when the file is missing)."""
+     path = data_dir() / f"{language}.json"
+     if not path.is_file():
+         return Catalog(language, {}, [])
+@@ -185,7 +185,7 @@ def _load_catalog(language: str) -> Catalog:
+ 
+ 
+ def _get_english_catalog() -> Catalog:
+-    """Zwraca katalog źródłowy (angielski)."""
++    """Returns the source (English) catalog."""
+     global _ENGLISH_CATALOG
+     if _ENGLISH_CATALOG is None:
+         _ENGLISH_CATALOG = _load_catalog("en")
+@@ -193,7 +193,7 @@ def _get_english_catalog() -> Catalog:
+ 
+ 
+ def set_active_language(language: str) -> None:
+-    """Ustawia język aktywny i ładuje jego katalog."""
++    """Sets the active language and loads its catalog."""
+     global _ACTIVE_LANGUAGE, _ACTIVE_CATALOG
+     supported = {entry.code for entry in AVAILABLE_LANGUAGES}
+     _ACTIVE_LANGUAGE = language if language in supported else "en"
+@@ -201,12 +201,12 @@ def set_active_language(language: str) -> None:
+ 
+ 
+ def get_active_language() -> str:
+-    """Zwraca kod aktywnego języka."""
++    """Returns the active language code."""
+     return _ACTIVE_LANGUAGE
+ 
+ 
+ def get_catalog() -> Catalog:
+-    """Zwraca katalog aktywnego języka (dla angielskiego pusty)."""
++    """Returns the active language catalog (empty for English)."""
+     global _ACTIVE_CATALOG
+     if _ACTIVE_CATALOG is None:
+         _ACTIVE_CATALOG = _load_catalog(_ACTIVE_LANGUAGE)
+@@ -214,7 +214,7 @@ def get_catalog() -> Catalog:
+ 
+ 
+ def plural_index(number: int) -> str:
+-    """Zwraca kategorię polskiej odmiany dla liczby (one/few/many)."""
++    """Returns the plural category of a number (one/few/many)."""
+     absolute = abs(number)
+     if absolute == 1:
+         return "one"
+@@ -226,13 +226,13 @@ def plural_index(number: int) -> str:
+ 
+ 
+ def tr(text: str) -> str:
+-    """Tłumaczy pojedynczy tekst interfejsu."""
++    """Translates a single UI text."""
+     if _ACTIVE_LANGUAGE == "en" or not text:
+         return text
+     return get_catalog().translate(text)
+ 
+ 
+ def ntr(one: str, few: str, many: str, number: int) -> str:
+-    """Zwraca formę tekstu zależną od liczebnika."""
++    """Returns the text form that depends on the number."""
+     form = {"one": one, "few": few, "many": many}[plural_index(number)]
+     return form.replace("{n}", str(number))
+diff --git a/source/extensions/lightspeed.l10n/lightspeed/l10n/extension.py b/source/extensions/lightspeed.l10n/lightspeed/l10n/extension.py
+index a3aa966..599dc62 100644
+--- a/source/extensions/lightspeed.l10n/lightspeed/l10n/extension.py
++++ b/source/extensions/lightspeed.l10n/lightspeed/l10n/extension.py
+@@ -42,13 +42,13 @@ from .ui_hook import install_ui_hooks, uninstall_ui_hooks
+ LANGUAGE_SETTING = "/persist/app/l10n/language"
+ AUTO_DETECT_SETTING = "/persist/app/l10n/autoDetect"
+ LANGUAGE_ENV_VAR = "RTX_REMIX_LANGUAGE"
+-# Stan menu języka — używany przez testy i diagnostykę.
++# Language menu state - used by tests and diagnostics.
+ MENU_STATE: dict[str, object] = {"created": False, "items": []}
+ CUSTOM_REGION_FILES_SETTING = "/app/font/customRegionFiles"
+ 
+ 
+ def apply_fonts(language: str) -> None:
+-    """Włącza czcionki z polskimi glifami i mapowanie znaków spoza Latin-1."""
++    """Enables fonts with the extra glyphs and the mapping of characters outside Latin-1."""
+     mapping = _fonts.activate(language)
+     font_path = _fonts.get_font_path("NVIDIASans_A_Rg") if mapping else None
+     if font_path:
+@@ -58,10 +58,11 @@ def apply_fonts(language: str) -> None:
+ 
+ 
+ def apply_font_regions(language: str) -> None:
+-    """Dodaje plik regionów glifów języka, aby czcionka miała wszystkie znaki diakrytyczne.
++    """Adds the language glyph region file so the font has all diacritics.
+ 
+-    ImGui buduje atlas glifów tylko dla zakresu Latin-1; znaki spoza niego (np. ą, ę, ł, ż)
+-    wymagają wpisu w `/app/font/customRegionFiles` przed utworzeniem atlasu.
++    ImGui builds the glyph atlas for the Latin-1 range only; characters outside it
++    (e.g. Polish diacritics) need an entry in `/app/font/customRegionFiles` before
++    the atlas is created.
+     """
+     region_relative = get_language_meta(language).get("glyph_region")
+     if not region_relative:
+@@ -80,7 +81,7 @@ def apply_font_regions(language: str) -> None:
+ 
+ 
+ def resolve_language() -> str:
+-    """Ustala język startowy: zapamiętany wybór, a przy pierwszym starcie język systemu."""
++    """Picks the startup language: the saved choice, or the system language on first start."""
+     env_language = os.environ.get(LANGUAGE_ENV_VAR, "")
+     supported_codes = {language.code for language in AVAILABLE_LANGUAGES}
+     if env_language in supported_codes:
+@@ -99,7 +100,7 @@ def resolve_language() -> str:
+ 
+ 
+ class L10nExtension(omni.ext.IExt):
+-    """Ładuje katalog języka i instaluje tłumaczenie widgetów."""
++    """Loads the language catalog and installs the widget translation hooks."""
+ 
+     def __init__(self):
+         super().__init__()
+@@ -116,18 +117,18 @@ class L10nExtension(omni.ext.IExt):
+         self._menu_task = asyncio.ensure_future(self._build_menu_deferred())
+ 
+     async def _build_menu_deferred(self) -> None:
+-        """Dodaje menu języka po zbudowaniu menu głównego aplikacji."""
++        """Adds the language menu once the application main menu exists."""
+         app = omni.kit.app.get_app()
+         for _ in range(10):
+             await app.next_update_async()
+         try:
+             self._language_menu = LanguageMenu()
+             self._add_menu_items()
+-        except Exception as exc:  # noqa: BLE001 - menu jest dodatkiem, nie może blokować startu
++        except Exception as exc:  # noqa: BLE001 - the menu is optional and must not block startup
+             carb.log_warn(f"[lightspeed.l10n] Cannot create the language menu: {exc}")
+ 
+     def _add_menu_items(self) -> None:
+-        """Rejestruje pozycje menu z dostępnymi językami."""
++        """Registers menu items for the available languages."""
+         from omni.kit.menu.utils import MenuItemDescription, add_menu_items
+ 
+         active = get_active_language()
+diff --git a/source/extensions/lightspeed.l10n/lightspeed/l10n/fonts.py b/source/extensions/lightspeed.l10n/lightspeed/l10n/fonts.py
+index 22b7a65..24dff93 100644
+--- a/source/extensions/lightspeed.l10n/lightspeed/l10n/fonts.py
++++ b/source/extensions/lightspeed.l10n/lightspeed/l10n/fonts.py
+@@ -14,12 +14,12 @@
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ 
+-Obsługa czcionek z polskimi znakami poza zakresem Latin-1.
++Font support for characters outside Latin-1 (e.g. Polish diacritics).
+ 
+-Atlas glifów Kit obejmuje 0x20–0xFF, dlatego znaki ą, ć, ę, ł, ń, ś, ź, ż są
+-rysowane jako „?”. Dołączone czcionki mają te znaki pod kodepunktami 0x80–0x8F
+-i tylko na czas rysowania tekst jest podmieniany; odczyt tekstu zwraca
+-oryginalne znaki.
++The Kit glyph atlas covers 0x20-0xFF, so characters such as the Polish
++diacritics are drawn as "?". The generated fonts carry them at code points
++0x80-0x8F and the text is remapped only for drawing; reading the text back
++returns the original characters.
+ """
+ 
+ from __future__ import annotations
+@@ -43,7 +43,7 @@ _FONTS = {
+ 
+ 
+ class FontMapping:
+-    """Mapowanie znaków spoza Latin-1 na kodepunkty obecne w atlasie glifów."""
++    """Mapping of characters outside Latin-1 to code points present in the glyph atlas."""
+ 
+     def __init__(self, mapping: dict[str, int]):
+         self._to_display = {char: chr(slot) for char, slot in mapping.items()}
+@@ -55,13 +55,13 @@ class FontMapping:
+         return bool(self._to_display)
+ 
+     def to_display(self, text):
+-        """Zamienia znaki na warianty obecne w atlasie glifów."""
++        """Replaces characters with the variants present in the glyph atlas."""
+         if not isinstance(text, str) or not self._to_display:
+             return text
+         return text.translate(self._translation_to)
+ 
+     def from_display(self, text):
+-        """Przywraca oryginalne znaki z wariantów rysowanych w atlasie."""
++        """Restores the original characters from the variants drawn in the atlas."""
+         if not isinstance(text, str) or not self._from_display:
+             return text
+         return text.translate(self._translation_from)
+@@ -71,15 +71,15 @@ _ACTIVE: FontMapping | None = None
+ 
+ 
+ def data_dir() -> pathlib.Path:
+-    """Zwraca katalog danych rozszerzenia."""
++    """Returns the extension data directory."""
+     return pathlib.Path(__file__).resolve().parents[2] / "data"
+ 
+ 
+ def font_dir() -> pathlib.Path | None:
+-    """Zwraca katalog z wygenerowanymi czcionkami (poza repozytorium).
++    """Returns the directory with the generated fonts (outside the repository).
+ 
+-    Czcionki NVIDIA Sans nie są redystrybuowane: kopie z dodatkowymi wpisami
+-    `cmap` powstają lokalnie w katalogu danych projektu.
++    NVIDIA Sans fonts are not redistributed: copies with the extra `cmap`
++    entries are generated locally in the project data directory.
+     """
+     override = os.environ.get(FONT_DIR_ENV_VAR)
+     if override:
+@@ -90,7 +90,7 @@ def font_dir() -> pathlib.Path | None:
+ 
+ 
+ def get_font_path(font_name: str) -> str | None:
+-    """Zwraca ścieżkę do wygenerowanej czcionki (lub None, gdy jej brak)."""
++    """Returns the path of a generated font (or None when it is missing)."""
+     if os.environ.get("RTX_REMIX_ORIGINAL_FONTS"):
+         return None
+     if _ACTIVE is None or not _ACTIVE:
+@@ -106,7 +106,7 @@ def get_font_path(font_name: str) -> str | None:
+ 
+ 
+ def get_font_mapping(language: str) -> FontMapping:
+-    """Wczytuje mapowanie glifów języka z jego katalogu."""
++    """Loads the language glyph mapping from its catalog."""
+     path = data_dir() / "l10n" / f"{language}.json"
+     if not path.is_file():
+         return FontMapping({})
+@@ -118,17 +118,17 @@ def get_font_mapping(language: str) -> FontMapping:
+ 
+ 
+ def to_display(text):
+-    """Zamienia znaki tekstu na warianty rysowane z dołączonej czcionki."""
++    """Replaces text characters with the variants drawn from the generated font."""
+     return _ACTIVE.to_display(text) if _ACTIVE is not None else text
+ 
+ 
+ def from_display(text):
+-    """Przywraca oryginalne znaki z wariantów rysowanych w atlasie."""
++    """Restores the original characters from the variants drawn in the atlas."""
+     return _ACTIVE.from_display(text) if _ACTIVE is not None else text
+ 
+ 
+ def activate(language: str) -> FontMapping:
+-    """Ustawia mapowanie glifów dla aktywnego języka."""
++    """Sets the glyph mapping for the active language."""
+     global _ACTIVE
+     if os.environ.get("RTX_REMIX_DISABLE_LOCALIZED_FONTS"):
+         _ACTIVE = FontMapping({})
+diff --git a/source/extensions/lightspeed.l10n/lightspeed/l10n/menu.py b/source/extensions/lightspeed.l10n/lightspeed/l10n/menu.py
+index 817c465..2e3681e 100644
+--- a/source/extensions/lightspeed.l10n/lightspeed/l10n/menu.py
++++ b/source/extensions/lightspeed.l10n/lightspeed/l10n/menu.py
+@@ -14,7 +14,7 @@
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ 
+-Menu wyboru języka i informacja o wymaganym ponownym uruchomieniu."""
++Language selection menu and the restart-required notice."""
+ 
+ from __future__ import annotations
+ 
+@@ -37,7 +37,7 @@ LANGUAGE_SETTING = "/persist/app/l10n/language"
+ 
+ 
+ class LanguageMenu:
+-    """Pozycja menu pozwalająca wybrać język interfejsu."""
++    """Menu item for choosing the UI language."""
+ 
+     def __init__(self):
+         self._menu_sub = None
+@@ -58,7 +58,7 @@ class LanguageMenu:
+         self._show_restart_notice(language.name)
+ 
+     def _show_restart_notice(self, language_name: str) -> None:
+-        """Pokazuje okno informujące o konieczności ponownego uruchomienia."""
++        """Shows the window that tells the user a restart is required."""
+         if self._window is not None:
+             self._window.visible = False
+             self._window = None
+@@ -87,7 +87,7 @@ class LanguageMenu:
+             self._window = None
+ 
+     def _restart(self) -> None:
+-        """Zamyka aplikację i uruchamia ją ponownie tą samą komendą."""
++        """Quits the application and starts it again with the same command."""
+         command = [sys.executable, *sys.argv[1:]]
+         try:
+             subprocess.Popen(
+@@ -104,6 +104,6 @@ class LanguageMenu:
+         threading.Timer(1.0, lambda: omni.kit.app.get_app().post_quit(0)).start()
+ 
+     def destroy(self) -> None:
+-        """Zwalnia okno i subskrypcję menu."""
++        """Releases the window and the menu subscription."""
+         self._close_notice()
+         self._menu_sub = None
+diff --git a/source/extensions/lightspeed.l10n/lightspeed/l10n/menu_texts.py b/source/extensions/lightspeed.l10n/lightspeed/l10n/menu_texts.py
+index 825817f..0399c38 100644
+--- a/source/extensions/lightspeed.l10n/lightspeed/l10n/menu_texts.py
++++ b/source/extensions/lightspeed.l10n/lightspeed/l10n/menu_texts.py
+@@ -14,7 +14,7 @@
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ 
+-Teksty własnego menu języka (niezależne od katalogu UI)."""
++Texts of the language menu itself (independent of the UI catalog)."""
+ 
+ from __future__ import annotations
+ 
+@@ -47,7 +47,7 @@ _TEXT = {
+ 
+ 
+ def menu_text(key: str) -> str:
+-    """Zwraca tekst menu w aktywnym języku (z angielskim jako zapasem)."""
++    """Returns a menu text in the active language (English as the fallback)."""
+     language = get_active_language()
+     table = _TEXT.get(language, _TEXT["en"])
+     return table.get(key, _TEXT["en"].get(key, key))
+diff --git a/source/extensions/lightspeed.l10n/lightspeed/l10n/tests/unit/test_catalog.py b/source/extensions/lightspeed.l10n/lightspeed/l10n/tests/unit/test_catalog.py
+index 10dbeff..c76debc 100644
+--- a/source/extensions/lightspeed.l10n/lightspeed/l10n/tests/unit/test_catalog.py
++++ b/source/extensions/lightspeed.l10n/lightspeed/l10n/tests/unit/test_catalog.py
+@@ -14,7 +14,7 @@
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ 
+-Testy jednostkowe katalogu tłumaczeń, liczebników i mapowania glifów.
++Unit tests of the translation catalog, plural forms and glyph mapping.
+ """
+ 
+ from unittest.mock import patch
+diff --git a/source/extensions/lightspeed.trex.viewports.shared.widget/lightspeed/trex/viewports/shared/widget/tests/unit/test_setup_ui.py b/source/extensions/lightspeed.trex.viewports.shared.widget/lightspeed/trex/viewports/shared/widget/tests/unit/test_setup_ui.py
+index 911cbb5..f8721b9 100644
+--- a/source/extensions/lightspeed.trex.viewports.shared.widget/lightspeed/trex/viewports/shared/widget/tests/unit/test_setup_ui.py
++++ b/source/extensions/lightspeed.trex.viewports.shared.widget/lightspeed/trex/viewports/shared/widget/tests/unit/test_setup_ui.py
+@@ -88,7 +88,7 @@ class _LiveViewport:
+ 
+ 
+ def _remix_profile():
+-    """Zwraca profil HdRemix niezależnie od platformy, na której działają testy."""
++    """Returns the HdRemix profile regardless of the platform running the tests."""
+     return _get_backend_profile(_RenderBackend.REMIX)
+ 
+ 
+diff --git a/source/extensions/omni.flux.nvtt.core/omni/flux/nvtt/core/library.py b/source/extensions/omni.flux.nvtt.core/omni/flux/nvtt/core/library.py
+index 1640371..419f984 100644
+--- a/source/extensions/omni.flux.nvtt.core/omni/flux/nvtt/core/library.py
++++ b/source/extensions/omni.flux.nvtt.core/omni/flux/nvtt/core/library.py
+@@ -140,7 +140,7 @@ _library: ctypes.CDLL | None = None
+ _load_error: str | None = None
+ _freeimage: ctypes.CDLL | None = None
+ # Linux: natywny konwerter rtx_texconv (BC4/BC5/BC7/DDS/KMG) zastepujacy
+-# biblioteke NVTT dostepna tylko jako Windows DLL.
++# the NVTT library that is available only as a Windows DLL.
+ _native_texconv: pathlib.Path | None = None
+ _native_texconv_checked = False
+ # None until a thread that has pinned its device asks. nvtt_lowlevel.h documents

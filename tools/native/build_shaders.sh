@@ -3,7 +3,12 @@
 #
 # Uzywa oryginalnego kompilatora Slang z pakietu NVIDIA (win64) uruchamianego
 # przez Wine w izolowanym prefiksie projektu oraz glslangValidator dla shaderow
-# bazowych DXVK.
+# bazowych DXVK. Wine jest potrzebne WYLACZNIE tutaj, podczas budowy: wersja
+# rtx-remix-slang (2025.10.4-39-g496fab196) to prywatny fork NVIDIA bez wydania
+# na Linuksa, a publiczny Slang (sprawdzone 2026.5 i 2026.24) konczy sie
+# SIGSEGV w SemanticsDeclBasesVisitor::visitStructDecl na shaderach wolumetrii
+# i czasteczek (z -zero-initialize) albo bledem E56003 (bez niej). Ten sam
+# kompilator co na Windows daje identyczny SPIR-V. Inny kompilator: SLANGC=...
 #
 # Wymagania:
 #   - pakiet rtx-remix-slang pobrany do .data/tools/slang-pkg
@@ -26,7 +31,7 @@ mkdir -p "$OUT/rtx_shaders"
 
 python3 "$SRC/scripts-common/compile_shaders.py" \
   -glslang "$(command -v glslangValidator)" \
-  -slangc "$_ROOT/tools/native/slangc-wine.sh" \
+  -slangc "${SLANGC:-$_ROOT/tools/native/slangc-wine.sh}" \
   -spirvval /bin/true \
   -input "$SRC/src/dxvk/shaders/rtx" \
   -include "$SRC/src/dxvk/shaders" \
@@ -47,4 +52,13 @@ for f in "$SRC"/src/dxvk/shaders/*.vert "$SRC"/src/dxvk/shaders/*.frag \
 done
 
 echo "Naglowki RTX: $(find "$OUT/rtx_shaders" -name '*.h' | wc -l)"
+
+# Walidacja SPIR-V (compile_shaders.py przyjmuje -spirvval, ale go nie uzywa).
+SPIRV_VAL="${SPIRV_VAL:-$_ROOT/.data/tools/spirv-tools/bin/spirv-val}"
+if [[ -x "$SPIRV_VAL" ]]; then
+  python3 "$_ROOT/tools/native/validate_shaders.py" "$SPIRV_VAL" "$OUT"
+else
+  echo "UWAGA: brak spirv-val ($SPIRV_VAL) - uruchom tools/native/fetch_build_deps.sh" >&2
+  exit 1
+fi
 echo "Naglowki bazowe: $(find "$OUT" -maxdepth 1 -name '*.h' | wc -l)"

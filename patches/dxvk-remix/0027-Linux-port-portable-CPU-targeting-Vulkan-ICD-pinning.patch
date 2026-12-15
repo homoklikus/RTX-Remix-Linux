@@ -1,0 +1,343 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Wed, 16 Dec 2026 00:14:10 +0100
+Subject: [PATCH 27/30] Linux port: portable CPU targeting, Vulkan ICD pinning
+ and build fixes
+
+- util_fastops: AVX2/AVX-512/BMI2 kernels get per-function target
+  attributes, so the library builds for a portable baseline (x86-64-v2) and
+  still dispatches the wide paths at run time; concurrency::parallel_for on
+  Linux runs on a worker pool instead of serially (audit W7).
+- dxvk_instance: keep one minimal Vulkan instance alive for the process.
+  glibc never returns static TLS, and every reload of the NVIDIA ICD took a
+  new block; after 24 instance create/destroy cycles libnvidia-tls failed
+  with 'cannot allocate memory in static TLS block'. 100/100 cycles pass now.
+- d3d9_linux_types: the D3D result codes replace the mingw definitions that
+  use MAKE_D3DHRESULT/__MSABI_LONG (#undef + literal values, no warnings).
+- compile_shaders.py: quote arguments for the host shell on Windows and
+  POSIX instead of always using shlex.quote (audit W3).
+---
+ scripts-common/compile_shaders.py | 29 +++++++++----
+ src/d3d9/d3d9_linux_types.h       | 20 ++++++---
+ src/dxvk/dxvk_instance.cpp        | 34 ++++++++++++++++
+ src/util/util_fastops.cpp         | 68 ++++++++++++++++++++++++++-----
+ 4 files changed, 128 insertions(+), 23 deletions(-)
+
+diff --git a/scripts-common/compile_shaders.py b/scripts-common/compile_shaders.py
+index c2a32fb..a7205a9 100644
+--- a/scripts-common/compile_shaders.py
++++ b/scripts-common/compile_shaders.py
+@@ -39,10 +39,25 @@ parser.add_argument('-no-zero-initialize', action='store_true', dest='noZeroInit
+                     help='Omit -zero-initialize (public Slang builds crash on some shaders with it).')
+ args = parser.parse_args()
+ 
++def _quote_arg(value):
++    """Quotes one command-line argument for the shell used by subprocess.
++
++    POSIX shells need shlex.quote (paths with spaces, e.g. "RTX Remix linux").
++    cmd.exe does not understand single quotes, so on Windows the original
++    behaviour is kept: plain arguments unchanged, double quotes only when the
++    argument contains whitespace.
++    """
++    value = str(value)
++    if os.name != 'nt':
++        return shlex.quote(value)
++    if value and not any(c.isspace() for c in value) and '"' not in value:
++        return value
++    return '"' + value.replace('"', '\\"') + '"'
++
+ # Set to True to generate Slang repro file when compiling shaders
+ generateSlangRepro = False
+ 
+-includePaths = ' '.join([f'-I{shlex.quote(path)}' for path in args.includes])
++includePaths = ' '.join([f'-I{_quote_arg(path)}' for path in args.includes])
+ slangDll = os.path.join(os.path.dirname(args.slangc), 'slang.dll')
+ if not os.path.exists(slangDll):
+     # Linux: the Slang compiler ships as libslang.so next to slangc.
+@@ -220,8 +235,8 @@ def createGlslangTask(inputFile):
+     task = createBasicTask(inputFile, destFile, destFile, depFile)
+     variableName = '' if args.binary else f'--vn {shaderName}'
+ 
+-    command = f'{shlex.quote(args.glslang)} {glslangFlags} {includePaths} -V {variableName} -o {shlex.quote(destFile)} ' \
+-            + f'--depfile {shlex.quote(depFile)} {shlex.quote(inputFile)}'
++    command = f'{_quote_arg(args.glslang)} {glslangFlags} {includePaths} -V {variableName} -o {_quote_arg(destFile)} ' \
++            + f'--depfile {_quote_arg(depFile)} {_quote_arg(inputFile)}'
+     task.commands = [command]
+     return task
+ 
+@@ -244,8 +259,8 @@ def createSlangTask(inputFile, variantSpec):
+         task.customName = f'{os.path.basename(inputFile)} ({variantName})'
+ 
+     zeroInitFlag = '' if args.noZeroInitialize else '-zero-initialize '
+-    command1 = f'{shlex.quote(args.slangc)} -entry main -target spirv {zeroInitFlag}-emit-spirv-directly -verbose-paths {includePaths} ' \
+-            + f'-depfile {shlex.quote(depFile)} {shlex.quote(inputFile)} -D__SLANG__ {variantDefines} ' \
++    command1 = f'{_quote_arg(args.slangc)} -entry main -target spirv {zeroInitFlag}-emit-spirv-directly -verbose-paths {includePaths} ' \
++            + f'-depfile {_quote_arg(depFile)} {_quote_arg(inputFile)} -D__SLANG__ {variantDefines} ' \
+             + f'-matrix-layout-column-major ' \
+             + f'-Wno-30081 ' \
+             + slangDebugFlags
+@@ -261,7 +276,7 @@ def createSlangTask(inputFile, variantSpec):
+       reproFile = os.path.join(args.output, variantName + ".slangRepro")
+       command1 += f'-dump-repro {reproFile}'
+ 
+-    command1 += f'-o {shlex.quote(destFile)}'
++    command1 += f'-o {_quote_arg(destFile)}'
+ 
+     # -binary switch just writes the SPV binary
+     if args.binary:
+@@ -273,7 +288,7 @@ def createSlangTask(inputFile, variantSpec):
+         # Command to convert SPV into c array header
+         script_dir = os.path.dirname(os.path.realpath(__file__))
+         shader_xxd = os.path.join(script_dir, 'shader_xxd.py')
+-        command2 = f'{shlex.quote(sys.executable)} {shlex.quote(shader_xxd)} -i {shlex.quote(destFile)} -o {shlex.quote(headerFile)}'
++        command2 = f'{_quote_arg(sys.executable)} {_quote_arg(shader_xxd)} -i {_quote_arg(destFile)} -o {_quote_arg(headerFile)}'
+ 
+         task.commands = [command1, command2]
+ 
+diff --git a/src/d3d9/d3d9_linux_types.h b/src/d3d9/d3d9_linux_types.h
+index 6336a9a..559869a 100644
+--- a/src/d3d9/d3d9_linux_types.h
++++ b/src/d3d9/d3d9_linux_types.h
+@@ -1,10 +1,10 @@
+ /*
+-* Podzbior typow D3D9 potrzebny modulom wspolnym (dxso, rtx_render) do
+-* kompilacji na Linuksie. Enumeracje i struktury pochodza z naglowkow
+-* mingw-w64 (identyczne z Windows SDK); interfejsy COM sa generowane z Wine.
++* Subset of the D3D9 types needed by shared modules (dxso, rtx_render) to
++* build on Linux. Enumerations and structures come from the mingw-w64
++* headers (identical to the Windows SDK); COM interfaces are generated from Wine.
+ *
+-* Nie jest to implementacja API D3D9 — interfejsy COM urzadzenia pozostaja
+-* w warstwie Windows.
++* This is not an implementation of the D3D9 API - the device COM interfaces
++* remain in the Windows layer.
+ */
+ #pragma once
+ 
+@@ -186,12 +186,22 @@ struct D3DKMT_DESTROYDCFROMMEMORY {
+ #define D3DCOLOR_RGBA(r, g, b, a) D3DCOLOR_ARGB(a, r, g, b)
+ #define D3DCOLOR_XRGB(r, g, b) D3DCOLOR_ARGB(0xff, r, g, b)
+ 
++// The generated mingw-w64 enums define these through MAKE_D3DHRESULT/S_OK/
++// __MSABI_LONG helpers that are not available here; replace them with the
++// literal values (identical numbers, 32-bit HRESULT).
++#undef D3D_OK
+ #define D3D_OK 0
++#undef D3DERR_INVALIDCALL
+ #define D3DERR_INVALIDCALL 0x8876086Cu
++#undef D3DERR_NOTFOUND
+ #define D3DERR_NOTFOUND 0x8876086Au
++#undef D3DERR_DEVICELOST
+ #define D3DERR_DEVICELOST 0x88760868u
++#undef D3DERR_DEVICENOTRESET
+ #define D3DERR_DEVICENOTRESET 0x88760869u
++#undef D3DERR_WASSTILLDRAWING
+ #define D3DERR_WASSTILLDRAWING 0x8876021Cu
++#undef D3DSPD_IUNKNOWN
+ #define D3DSPD_IUNKNOWN 0x00000001u
+ 
+ #define D3DDMAPSAMPLER 256
+diff --git a/src/dxvk/dxvk_instance.cpp b/src/dxvk/dxvk_instance.cpp
+index 8f61bdf..285f3cf 100644
+--- a/src/dxvk/dxvk_instance.cpp
++++ b/src/dxvk/dxvk_instance.cpp
+@@ -731,7 +731,41 @@ namespace dxvk {
+     return nullptr;
+   }
+ 
++#if !defined(_WIN32)
++  // NV-DXVK start: Linux port - keep the Vulkan ICDs resident.
++  // The Vulkan loader dlopen()s the ICD (for NVIDIA libGLX_nvidia.so.0, which
++  // pulls in libnvidia-tls.so with initial-exec TLS) on vkCreateInstance and
++  // dlclose()s it when the last instance is destroyed. glibc never returns
++  // static TLS space consumed by a dlopen()ed module, so a process that
++  // creates and destroys the runtime repeatedly (Toolkit viewport re-creation,
++  // lifecycle tests) eventually fails with "cannot allocate memory in static
++  // TLS block" and vkCreateInstance reports no drivers (seen after 24 cycles).
++  // On Windows the DLLs simply stay loaded. A minimal instance that lives for
++  // the rest of the process keeps the ICDs loaded exactly once.
++  static void pinVulkanDriversForProcess(const Rc<vk::LibraryFn>& vkl) {
++    static std::once_flag once;
++    std::call_once(once, [&vkl]() {
++      VkApplicationInfo appInfo = { VK_STRUCTURE_TYPE_APPLICATION_INFO };
++      appInfo.pApplicationName = "RTX Remix driver residency";
++      appInfo.apiVersion = VK_API_VERSION_1_3;
++      VkInstanceCreateInfo info = { VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO };
++      info.pApplicationInfo = &appInfo;
++      VkInstance pinned = VK_NULL_HANDLE;
++      if (vkl->vkCreateInstance(&info, nullptr, &pinned) == VK_SUCCESS) {
++        Logger::info("Vulkan ICDs kept resident for the process lifetime");
++        // Intentionally never destroyed.
++      } else {
++        Logger::warn("Could not create the Vulkan driver residency instance");
++      }
++    });
++  }
++  // NV-DXVK end
++#endif
++
+   VkInstance DxvkInstance::createInstance() {
++#if !defined(_WIN32)
++    pinVulkanDriversForProcess(m_vkl);
++#endif
+     const auto areValidationLayersEnabled = RtxOptions::areValidationLayersEnabled();
+     const auto enableValidationLayerExtendedValidation = RtxOptions::enableValidationLayerExtendedValidation();
+ 
+diff --git a/src/util/util_fastops.cpp b/src/util/util_fastops.cpp
+index ecc76ce..9dbd354 100644
+--- a/src/util/util_fastops.cpp
++++ b/src/util/util_fastops.cpp
+@@ -29,8 +29,11 @@
+ #include <intrin.h>
+ #include <ppl.h>
+ #else
++#include <atomic>
+ #include <climits>
+ #include <cpuid.h>
++#include <thread>
++#include <vector>
+ #include <emmintrin.h>
+ #include <smmintrin.h>
+ #include <immintrin.h>
+@@ -50,15 +53,58 @@ static inline void __cpuid(int result[4], int leaf) {
+ }
+ 
+ namespace concurrency {
++  // Linux replacement for PPL concurrency::parallel_for (audit W7). The only
++  // caller is parallel_memcpy, which splits large copies into independent
++  // chunks; the work is spread over up to hardware_concurrency() threads
++  // instead of running serially.
+   template <typename T, typename F>
+   void parallel_for(T first, T last, F&& func) {
+-    for (T i = first; i < last; ++i) {
+-      func(i);
++    if (last <= first) {
++      return;
++    }
++    const size_t count = static_cast<size_t>(last - first);
++    const size_t hw = std::max<size_t>(1, std::thread::hardware_concurrency());
++    const size_t workers = std::min(hw, count);
++    if (workers <= 1) {
++      for (T i = first; i < last; ++i) {
++        func(i);
++      }
++      return;
++    }
++    std::atomic<size_t> next{0};
++    auto worker = [&]() {
++      for (size_t idx = next.fetch_add(1, std::memory_order_relaxed); idx < count;
++           idx = next.fetch_add(1, std::memory_order_relaxed)) {
++        func(static_cast<T>(first + static_cast<T>(idx)));
++      }
++    };
++    std::vector<std::thread> threads;
++    threads.reserve(workers - 1);
++    for (size_t t = 1; t < workers; ++t) {
++      threads.emplace_back(worker);
++    }
++    worker();
++    for (auto& thread : threads) {
++      thread.join();
+     }
+   }
+ }
+ #endif
+ 
++// NV-DXVK start: Linux port - AVX2 paths are compiled with a per-function
++// target attribute so the translation unit itself only requires the baseline
++// ISA. The dispatch below selects them at runtime via g_simdSupportLevel.
++#if defined(_MSC_VER) && !defined(__clang__)
++#define DXVK_AVX2_FN __forceinline
++#define DXVK_AVX512_FN __forceinline
++#define DXVK_BMI2_FN __forceinline
++#else
++#define DXVK_AVX2_FN __attribute__((target("avx2"), noinline))
++#define DXVK_AVX512_FN __attribute__((target("avx512f,avx512bw"), noinline))
++#define DXVK_BMI2_FN __attribute__((target("bmi,bmi2"), noinline))
++#endif
++// NV-DXVK end
++
+ #define SSE_ENABLE ((fast::g_simdSupportLevel != fast::SIMD::None) && 1)
+ 
+ namespace fast {
+@@ -356,7 +402,7 @@ namespace fast {
+   }
+ 
+ #if !defined(NO_AVX)
+-  __forceinline void findMinMax16_AVX2(const uint32_t count, const uint16_t* data, uint32_t& minOut, uint32_t& maxOut) {
++  DXVK_AVX2_FN void findMinMax16_AVX2(const uint32_t count, const uint16_t* data, uint32_t& minOut, uint32_t& maxOut) {
+     const uint32_t numLanes = 16;
+     const uint32_t alignedCount = dxvk::alignDown(count, numLanes);
+     uint16_t minOut16 = data[0];
+@@ -402,7 +448,7 @@ namespace fast {
+   }
+ 
+ #if !defined(NO_AVX)
+-  __forceinline void findMinMaxWithsentinelValue16_AVX2(const uint32_t count, const uint16_t* data, uint32_t& minOut, uint32_t& maxOut, const uint16_t sentinelValue) {
++  DXVK_AVX2_FN void findMinMaxWithsentinelValue16_AVX2(const uint32_t count, const uint16_t* data, uint32_t& minOut, uint32_t& maxOut, const uint16_t sentinelValue) {
+     const uint32_t numLanes = 16;
+     const uint32_t alignedCount = dxvk::alignDown(count, numLanes);
+     uint16_t minOut16 = data[0];
+@@ -510,7 +556,7 @@ namespace fast {
+     }
+   }
+ #if !defined(NO_AVX)
+-  __forceinline void findMinMax32_AVX2(const uint32_t count, const uint32_t* data, uint32_t& minOut, uint32_t& maxOut) {
++  DXVK_AVX2_FN void findMinMax32_AVX2(const uint32_t count, const uint32_t* data, uint32_t& minOut, uint32_t& maxOut) {
+     const uint32_t numLanes = 8;
+     const uint32_t alignedCount = dxvk::alignDown(count, numLanes);
+ 
+@@ -549,7 +595,7 @@ namespace fast {
+     }
+   }
+ #if !defined(NO_AVX)
+-  __forceinline void findMinMaxWithsentinelValue32_AVX2(const uint32_t count, const uint32_t* data, uint32_t& minOut, uint32_t& maxOut, const uint32_t sentinelValue) {
++  DXVK_AVX2_FN void findMinMaxWithsentinelValue32_AVX2(const uint32_t count, const uint32_t* data, uint32_t& minOut, uint32_t& maxOut, const uint32_t sentinelValue) {
+     const uint32_t numLanes = 8;
+     const uint32_t alignedCount = dxvk::alignDown(count, numLanes);
+     minOut = data[0];
+@@ -778,7 +824,7 @@ namespace fast {
+     }
+   }
+ #if !defined(NO_AVX)
+-  __forceinline void copySubtract16_AVX2(uint16_t* dstData, const uint16_t* srcData, const uint32_t count, const uint16_t value, const bool ignoreSentinel, const uint16_t sentinelValue) {
++  DXVK_AVX2_FN void copySubtract16_AVX2(uint16_t* dstData, const uint16_t* srcData, const uint32_t count, const uint16_t value, const bool ignoreSentinel, const uint16_t sentinelValue) {
+     const uint32_t numLanes = 16;
+     const uint32_t alignedCount = dxvk::alignDown(count, numLanes);
+ 
+@@ -809,7 +855,7 @@ namespace fast {
+     }
+   }
+   
+-  __forceinline void copySubtract32_AVX2(uint32_t* dstData, const uint32_t* srcData, const uint32_t count, const uint32_t value, const bool ignoreSentinel, const uint32_t sentinelValue) {
++  DXVK_AVX2_FN void copySubtract32_AVX2(uint32_t* dstData, const uint32_t* srcData, const uint32_t count, const uint32_t value, const bool ignoreSentinel, const uint32_t sentinelValue) {
+     const uint32_t numLanes = 8;
+     const uint32_t alignedCount = dxvk::alignDown(count, numLanes);
+ 
+@@ -839,7 +885,7 @@ namespace fast {
+       dstData[i] = srcData[i] - ((ignoreSentinel && srcData[i] == sentinelValue) ? 0 : value);
+     }
+   }
+-  __forceinline void copySubtract16_AVX512(uint16_t* dstData, const uint16_t* srcData, const uint32_t count, const uint16_t value, const bool ignoreSentinel, const uint16_t sentinelValue) {
++  DXVK_AVX512_FN void copySubtract16_AVX512(uint16_t* dstData, const uint16_t* srcData, const uint32_t count, const uint16_t value, const bool ignoreSentinel, const uint16_t sentinelValue) {
+     const uint32_t numLanes = 32;
+     const uint32_t alignedCount = dxvk::alignDown(count, numLanes);
+ 
+@@ -868,7 +914,7 @@ namespace fast {
+       dstData[i] = srcData[i] - ((ignoreSentinel && srcData[i] == sentinelValue) ? 0 : value);
+     }
+   }
+-  __forceinline void copySubtract32_AVX512(uint32_t* dstData, const uint32_t* srcData, const uint32_t count, const uint32_t value, const bool ignoreSentinel, const uint32_t sentinelValue) {
++  DXVK_AVX512_FN void copySubtract32_AVX512(uint32_t* dstData, const uint32_t* srcData, const uint32_t count, const uint32_t value, const bool ignoreSentinel, const uint32_t sentinelValue) {
+     const uint32_t numLanes = 16;
+     const uint32_t alignedCount = dxvk::alignDown(count, numLanes);
+ 
+@@ -1009,7 +1055,7 @@ namespace fast {
+ 
+ #if !defined(NO_AVX)
+   template<typename T>
+-  __forceinline T findNthBit_BMI2(const T num, const T n) {
++  DXVK_BMI2_FN T findNthBit_BMI2(const T num, const T n) {
+     return _tzcnt_u32(_pdep_u32(1 << n, num));
+   }
+ #endif

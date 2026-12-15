@@ -1,0 +1,107 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Mon, 14 Dec 2026 23:27:14 +0100
+Subject: [PATCH 19/30] Linux port: enable ray tracing invocation reorder
+ feature via DxvkDeviceFeatures (upstream patch 0008)
+
+---
+ src/dxvk/dxvk_adapter.cpp   | 41 ++++++++++++-------------------------
+ src/dxvk/dxvk_device_info.h |  4 ++++
+ 2 files changed, 17 insertions(+), 28 deletions(-)
+
+diff --git a/src/dxvk/dxvk_adapter.cpp b/src/dxvk/dxvk_adapter.cpp
+index 02fd5fb..3cac244 100644
+--- a/src/dxvk/dxvk_adapter.cpp
++++ b/src/dxvk/dxvk_adapter.cpp
+@@ -508,6 +508,9 @@ namespace dxvk {
+     // NV-DXVK start: Indirect ray dispatch support
+     enabledFeatures.khrDeviceRayTracingPipelineFeatures.rayTracingPipelineTraceRaysIndirect = m_deviceFeatures.khrDeviceRayTracingPipelineFeatures.rayTracingPipelineTraceRaysIndirect;
+     // NV-DXVK end
++    // NV-DXVK start: shader execution reordering
++    enabledFeatures.nvRayTracingInvocationReorder.rayTracingInvocationReorder = m_deviceFeatures.nvRayTracingInvocationReorder.rayTracingInvocationReorder;
++    // NV-DXVK end
+     enabledFeatures.vulkan12Features.scalarBlockLayout = m_deviceFeatures.vulkan12Features.scalarBlockLayout;
+     enabledFeatures.vulkan12Features.uniformBufferStandardLayout = m_deviceFeatures.vulkan12Features.uniformBufferStandardLayout;
+     
+@@ -573,6 +576,11 @@ namespace dxvk {
+         enabledFeatures.khrDeviceRayTracingPipelineFeatures.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.khrDeviceRayTracingPipelineFeatures);
+     }
+ 
++    if (devExtensions.nvRayTracingInvocationReorder) {
++      enabledFeatures.nvRayTracingInvocationReorder.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_INVOCATION_REORDER_FEATURES_NV;
++      enabledFeatures.nvRayTracingInvocationReorder.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.nvRayTracingInvocationReorder);
++    }
++
+     if (devExtensions.ext4444Formats) {
+       enabledFeatures.ext4444Formats.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_4444_FORMATS_FEATURES_EXT;
+       enabledFeatures.ext4444Formats.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.ext4444Formats);
+@@ -836,29 +844,6 @@ namespace dxvk {
+     }
+     // NV-DXVK end
+ 
+-    // NV-DXVK start: shader execution reordering feature
+-    // Rozszerzenie VK_NV_ray_tracing_invocation_reorder bylo wlaczane, ale
+-    // bez dopiecia VkPhysicalDeviceRayTracingInvocationReorderFeaturesNV do
+-    // lancza pNext funkcja rayTracingInvocationReorder pozostawala wylaczona
+-    // (naruszenie specyfikacji Vulkan przy shaderach HitObject/ReorderThread).
+-    VkPhysicalDeviceRayTracingInvocationReorderFeaturesNV nvInvocationReorderFeatures;
+-    nvInvocationReorderFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_INVOCATION_REORDER_FEATURES_NV;
+-    nvInvocationReorderFeatures.pNext = nullptr;
+-    nvInvocationReorderFeatures.rayTracingInvocationReorder = VK_FALSE;
+-    bool enableInvocationReorder = false;
+-    if (devExtensions.nvRayTracingInvocationReorder) {
+-      VkPhysicalDeviceFeatures2 query;
+-      query.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+-      query.pNext = &nvInvocationReorderFeatures;
+-      query.features = {};
+-      m_vki->vkGetPhysicalDeviceFeatures2(m_handle, &query);
+-      enableInvocationReorder = nvInvocationReorderFeatures.rayTracingInvocationReorder == VK_TRUE;
+-      nvInvocationReorderFeatures.rayTracingInvocationReorder = enableInvocationReorder ? VK_TRUE : VK_FALSE;
+-      Logger::info(str::format("Shader Execution Reordering feature: ",
+-        enableInvocationReorder ? "supported" : "not supported"));
+-    }
+-    // NV-DXVK end
+-
+     VkDeviceCreateInfo info;
+     info.sType                      = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+     info.pNext                      = enabledFeatures.core.pNext;
+@@ -874,11 +859,6 @@ namespace dxvk {
+     if (devExtensions.amdMemoryOverallocationBehaviour)
+       overallocInfo.pNext = std::exchange(info.pNext, &overallocInfo);
+ 
+-    // NV-DXVK start: shader execution reordering feature
+-    if (enableInvocationReorder)
+-      nvInvocationReorderFeatures.pNext = const_cast<void*>(std::exchange(info.pNext, &nvInvocationReorderFeatures));
+-    // NV-DXVK end
+-
+     // NV-DXVK start: Integrate Aftermath
+     if (devExtensions.nvDeviceDiagnostics && instance->options().enableAftermath)
+       deviceDiag.pNext = std::exchange(info.pNext, &deviceDiag);
+@@ -1273,6 +1253,11 @@ namespace dxvk {
+       m_deviceFeatures.extShaderAtomicFloat.pNext = std::exchange(m_deviceFeatures.core.pNext, &m_deviceFeatures.extShaderAtomicFloat);
+     }
+ 
++    if (m_deviceExtensions.supports(VK_NV_RAY_TRACING_INVOCATION_REORDER_EXTENSION_NAME)) {
++      m_deviceFeatures.nvRayTracingInvocationReorder.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_INVOCATION_REORDER_FEATURES_NV;
++      m_deviceFeatures.nvRayTracingInvocationReorder.pNext = std::exchange(m_deviceFeatures.core.pNext, &m_deviceFeatures.nvRayTracingInvocationReorder);
++    }
++
+     m_vki->vkGetPhysicalDeviceFeatures2(m_handle, &m_deviceFeatures.core);
+   }
+ 
+diff --git a/src/dxvk/dxvk_device_info.h b/src/dxvk/dxvk_device_info.h
+index 5f9f381..85dac8b 100644
+--- a/src/dxvk/dxvk_device_info.h
++++ b/src/dxvk/dxvk_device_info.h
+@@ -61,6 +61,10 @@ namespace dxvk {
+     // NV-DXVK start: opacity micromap
+     VkPhysicalDeviceSynchronization2FeaturesKHR               khrSynchronization2;
+     // NV-DXVK end
++
++    // NV-DXVK start: shader execution reordering
++    VkPhysicalDeviceRayTracingInvocationReorderFeaturesNV     nvRayTracingInvocationReorder;
++    // NV-DXVK end
+   };
+ 
+ }
+\ No newline at end of file

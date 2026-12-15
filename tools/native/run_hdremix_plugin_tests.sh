@@ -5,6 +5,8 @@
 set -euo pipefail
 
 _ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+# shellcheck source=/dev/null
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/native_flags.sh"
 source "$_ROOT/tools/env.sh"
 
 SRC="$_ROOT/sources/dxvk-remix"
@@ -37,11 +39,11 @@ mkdir -p "$OUT_DIR"
 mapfile -t USD_ARR < <(ls "$USDLIB"/libusd_*.so)
 
 echo "== Budowa testu HdRemix: $BIN"
-g++ -std=c++17 -O2 -g -I"$_ROOT/.data/src/OpenUSD-25.11" -I"$_ROOT/.data/src/oneTBB-2021.13.0/include" -I/tmp/usdinc \
+g++ -std=c++17 -O2 -g -I"$_ROOT/.data/src/OpenUSD-25.11" -I"$_ROOT/.data/src/oneTBB-2021.13.0/include" -I"$USD_CONFIG_INC" \
   "$_ROOT/tools/native/tests/hdremix_plugin_test.cpp" \
-  -o "$BIN" "${USD_ARR[@]}" "$USDPKG" \
+  -o "$BIN" "${USD_ARR[@]}" -L"$(dirname "$USDPKG")" -l:usdg.so -Wl,-rpath,"$(native_rel_rpath "$(dirname "$BIN")" "$(dirname "$USDPKG")")" \
   -L"$USDLIB" -L"$PYPLUG" -lpython3.12 \
-  -Wl,-rpath,"$USDLIB" -Wl,-rpath,"$PYPLUG" \
+  -Wl,-rpath,"$(native_rel_rpath "$(dirname "$BIN")" "$USDLIB"):$(native_rel_rpath "$(dirname "$BIN")" "$PYPLUG")" \
   -ltbb -lz -ldl -lpthread
 
 export LD_LIBRARY_PATH="$USDLIB:$PYPLUG${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"

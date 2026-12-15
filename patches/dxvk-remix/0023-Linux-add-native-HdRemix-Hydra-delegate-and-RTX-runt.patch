@@ -1,0 +1,3310 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Tue, 15 Dec 2026 08:24:14 +0100
+Subject: [PATCH 23/30] Linux: add native HdRemix Hydra delegate and RTX
+ runtime API
+
+---
+ src/hdremix-linux/hdremixPlugin.cpp         |  156 +++
+ src/hdremix-linux/hdremixRenderDelegate.cpp | 1293 +++++++++++++++++++
+ src/hdremix-linux/hdremixRenderDelegate.h   |  195 +++
+ src/hdremix-linux/hdremixRuntime.cpp        | 1285 ++++++++++++++++++
+ src/hdremix-linux/hdremixRuntime.h          |  125 ++
+ src/hdremix-linux/hdremixTypes.h            |  166 +++
+ src/hdremix-linux/plugInfo.json             |   25 +
+ 7 files changed, 3245 insertions(+)
+ create mode 100644 src/hdremix-linux/hdremixPlugin.cpp
+ create mode 100644 src/hdremix-linux/hdremixRenderDelegate.cpp
+ create mode 100644 src/hdremix-linux/hdremixRenderDelegate.h
+ create mode 100644 src/hdremix-linux/hdremixRuntime.cpp
+ create mode 100644 src/hdremix-linux/hdremixRuntime.h
+ create mode 100644 src/hdremix-linux/hdremixTypes.h
+ create mode 100644 src/hdremix-linux/plugInfo.json
+
+diff --git a/src/hdremix-linux/hdremixPlugin.cpp b/src/hdremix-linux/hdremixPlugin.cpp
+new file mode 100644
+index 0000000..683433b
+--- /dev/null
++++ b/src/hdremix-linux/hdremixPlugin.cpp
+@@ -0,0 +1,156 @@
++// Native Linux HdRemix plugin entry points and toolkit compatibility C API.
++#include "hdremixRenderDelegate.h"
++#include "hdremixRuntime.h"
++
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <mutex>
++#include <string>
++#include <unordered_map>
++#include <vector>
++
++#include <pxr/imaging/hd/rendererPluginRegistry.h>
++
++PXR_NAMESPACE_USING_DIRECTIVE
++
++TF_REGISTRY_FUNCTION(TfType)
++{
++    HdRendererPluginRegistry::Define<HdRemixRendererPlugin>();
++}
++
++namespace {
++
++using ObjectPickingCallback = void (*)(const char* const* selectedPaths,
++                                       uint32_t count);
++using FindWorldPositionCallback = void (*)(int32_t requestId, int32_t pixX,
++                                           int32_t pixY, float worldX,
++                                           float worldY, float worldZ);
++
++std::mutex g_callbackMutex;
++ObjectPickingCallback g_objectPickingCallback = nullptr;
++FindWorldPositionCallback g_findWorldPositionCallback = nullptr;
++
++} // namespace
++
++namespace hdremix_linux {
++
++void hdremixPickingDispatch(const uint32_t* values, uint32_t count) {
++    ObjectPickingCallback callback = nullptr;
++    {
++        std::lock_guard<std::mutex> lock(g_callbackMutex);
++        callback = g_objectPickingCallback;
++    }
++    if (!callback) {
++        return;
++    }
++
++    std::vector<std::string> paths;
++    paths.reserve(count);
++    for (uint32_t i = 0; i < count; ++i) {
++        if (values == nullptr) break;
++        if (values[i] == 0) continue;
++        std::string path = lookupPickingPath(values[i]);
++        if (!path.empty()) {
++            paths.push_back(std::move(path));
++        }
++    }
++    std::vector<const char*> cstrs;
++    cstrs.reserve(paths.size());
++    for (const std::string& path : paths) {
++        cstrs.push_back(path.c_str());
++    }
++    callback(cstrs.empty() ? nullptr : cstrs.data(),
++             static_cast<uint32_t>(cstrs.size()));
++}
++
++} // namespace hdremix_linux
++
++extern "C" {
++
++int hdremix_issupported(void) {
++    return 1;
++}
++
++int hdremix_issupported_ex(const char** out_error_message,
++                           uint32_t* out_error_code) {
++    if (out_error_code) {
++        *out_error_code = 0;
++    }
++    if (out_error_message) {
++        *out_error_message = "Success";
++    }
++    return 1;
++}
++
++int hdremix_getdlssneuralrenderingstatus(void) {
++    // Native Linux runtime currently has no DLSS Neural Rendering backend.
++    return 0; // RemixSupport.NOT_SUPPORTED
++}
++
++void hdremix_setconfigvariable(const char* key, const char* value) {
++    hdremix_linux::queueConfigVariable(key, value);
++}
++
++void objectpicking_setcallback_oncomplete(ObjectPickingCallback callback) {
++    std::lock_guard<std::mutex> lock(g_callbackMutex);
++    g_objectPickingCallback = callback;
++}
++
++void objectpicking_setcallback_getcolor(void* /*callback*/) {
++    // Optional legacy callback; the toolkit does not install it on Linux.
++}
++
++void objectpicking_request(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1) {
++    hdremix_linux::Runtime* runtime = hdremix_linux::primaryRuntime();
++    if (!runtime) {
++        return;
++    }
++    runtime->requestObjectPicking(static_cast<int>(x0), static_cast<int>(y0),
++                                  static_cast<int>(x1), static_cast<int>(y1));
++}
++
++void objectpicking_highlight(const char** paths, uint32_t count) {
++    hdremix_linux::Runtime* runtime = hdremix_linux::primaryRuntime();
++    if (!runtime || !paths) {
++        return;
++    }
++    std::vector<uint32_t> values;
++    values.reserve(count);
++    for (uint32_t i = 0; i < count; ++i) {
++        if (!paths[i]) continue;
++        values.push_back(hdremix_linux::registerPickingPath(paths[i]));
++    }
++    if (values.empty()) {
++        return;
++    }
++    runtime->highlightObjects(values.data(),
++                              static_cast<uint32_t>(values.size()),
++                              255, 160, 0);
++}
++
++void findworldposition_setcallback(FindWorldPositionCallback callback) {
++    std::lock_guard<std::mutex> lock(g_callbackMutex);
++    g_findWorldPositionCallback = callback;
++}
++
++void findworldposition_request(int32_t request_id, int32_t pix_x, int32_t pix_y) {
++    hdremix_linux::Runtime* runtime = hdremix_linux::primaryRuntime();
++    if (!runtime) {
++        return;
++    }
++    float wx = 0.0f, wy = 0.0f, wz = 0.0f;
++    if (!runtime->readWorldPosition(pix_x, pix_y, wx, wy, wz)) {
++        return;
++    }
++    FindWorldPositionCallback callback = nullptr;
++    {
++        std::lock_guard<std::mutex> lock(g_callbackMutex);
++        callback = g_findWorldPositionCallback;
++    }
++    if (callback) {
++        callback(request_id, pix_x, pix_y, wx, wy, wz);
++    }
++}
++
++} // extern "C"
+diff --git a/src/hdremix-linux/hdremixRenderDelegate.cpp b/src/hdremix-linux/hdremixRenderDelegate.cpp
+new file mode 100644
+index 0000000..f4dae5c
+--- /dev/null
++++ b/src/hdremix-linux/hdremixRenderDelegate.cpp
+@@ -0,0 +1,1293 @@
++#include "hdremixRenderDelegate.h"
++
++#include <algorithm>
++#include <atomic>
++#include <cmath>
++#include <cstdio>
++#include <cstring>
++#include <map>
++#include <set>
++#include <sstream>
++#include <string>
++#include <utility>
++#include <vector>
++
++#include <pxr/base/gf/range1f.h>
++#include <pxr/base/gf/vec2f.h>
++#include <pxr/base/gf/vec3d.h>
++#include <pxr/base/gf/vec4d.h>
++#include <pxr/base/gf/vec4f.h>
++#include <pxr/base/tf/token.h>
++#include <pxr/base/vt/array.h>
++#include <pxr/base/vt/value.h>
++#include <pxr/imaging/glf/simpleLight.h>
++#include <pxr/imaging/hd/aov.h>
++#include <pxr/imaging/hd/camera.h>
++#include <pxr/imaging/hd/changeTracker.h>
++#include <pxr/imaging/hd/light.h>
++#include <pxr/imaging/hd/material.h>
++#include <pxr/imaging/hd/meshTopology.h>
++#include <pxr/imaging/hd/renderIndex.h>
++#include <pxr/imaging/hd/renderPassState.h>
++#include <pxr/imaging/hd/resourceRegistry.h>
++#include <pxr/imaging/hd/sceneDelegate.h>
++#include <pxr/imaging/hd/tokens.h>
++#include <pxr/imaging/hd/rendererPluginRegistry.h>
++#include <pxr/usd/sdf/assetPath.h>
++
++PXR_NAMESPACE_USING_DIRECTIVE
++
++namespace hdremix_linux {
++namespace {
++
++const double kPi = 3.14159265358979323846;
++
++float asFloat(const VtValue& value, float fallback) {
++    if (value.IsHolding<float>()) return value.UncheckedGet<float>();
++    if (value.IsHolding<double>()) return static_cast<float>(value.UncheckedGet<double>());
++    if (value.IsHolding<int>()) return static_cast<float>(value.UncheckedGet<int>());
++    if (value.IsHolding<unsigned int>()) return static_cast<float>(value.UncheckedGet<unsigned int>());
++    return fallback;
++}
++
++bool asBool(const VtValue& value, bool fallback) {
++    if (value.IsHolding<bool>()) return value.UncheckedGet<bool>();
++    if (value.IsHolding<int>()) return value.UncheckedGet<int>() != 0;
++    return fallback;
++}
++
++bool asVec3(const VtValue& value, GfVec3f& out) {
++    if (value.IsHolding<GfVec3f>()) {
++        out = value.UncheckedGet<GfVec3f>();
++        return true;
++    }
++    if (value.IsHolding<GfVec3d>()) {
++        const GfVec3d v = value.UncheckedGet<GfVec3d>();
++        out = GfVec3f(static_cast<float>(v[0]), static_cast<float>(v[1]), static_cast<float>(v[2]));
++        return true;
++    }
++    if (value.IsHolding<GfVec4f>()) {
++        const GfVec4f v = value.UncheckedGet<GfVec4f>();
++        out = GfVec3f(v[0], v[1], v[2]);
++        return true;
++    }
++    if (value.IsHolding<GfVec4d>()) {
++        const GfVec4d v = value.UncheckedGet<GfVec4d>();
++        out = GfVec3f(static_cast<float>(v[0]), static_cast<float>(v[1]), static_cast<float>(v[2]));
++        return true;
++    }
++    return false;
++}
++
++std::string assetPathToString(const VtValue& value) {
++    if (value.IsHolding<SdfAssetPath>()) {
++        const SdfAssetPath asset = value.UncheckedGet<SdfAssetPath>();
++        std::string path = asset.GetResolvedPath();
++        if (path.empty()) {
++            path = asset.GetAssetPath();
++        }
++        return path;
++    }
++    if (value.IsHolding<std::string>()) {
++        return value.UncheckedGet<std::string>();
++    }
++    if (value.IsHolding<TfToken>()) {
++        return value.UncheckedGet<TfToken>().GetString();
++    }
++    return {};
++}
++
++bool extractVec2Array(const VtValue& value, VtVec2fArray& out) {
++    if (value.IsHolding<VtVec2fArray>()) {
++        out = value.UncheckedGet<VtVec2fArray>();
++        return true;
++    }
++    if (value.IsHolding<VtVec2dArray>()) {
++        VtValue converted = VtValue::Cast<VtVec2fArray>(value);
++        if (converted.IsHolding<VtVec2fArray>()) {
++            out = converted.UncheckedGet<VtVec2fArray>();
++            return true;
++        }
++    }
++    return false;
++}
++
++bool extractVec3Array(const VtValue& value, VtVec3fArray& out) {
++    if (value.IsHolding<VtVec3fArray>()) {
++        out = value.UncheckedGet<VtVec3fArray>();
++        return true;
++    }
++    if (value.IsHolding<VtVec3dArray>()) {
++        VtValue converted = VtValue::Cast<VtVec3fArray>(value);
++        if (converted.IsHolding<VtVec3fArray>()) {
++            out = converted.UncheckedGet<VtVec3fArray>();
++            return true;
++        }
++    }
++    return false;
++}
++
++bool extractVec4Array(const VtValue& value, VtVec4fArray& out) {
++    if (value.IsHolding<VtVec4fArray>()) {
++        out = value.UncheckedGet<VtVec4fArray>();
++        return true;
++    }
++    return false;
++}
++
++bool extractMatrixArray(const VtValue& value, VtMatrix4dArray& out) {
++    if (value.IsHolding<VtMatrix4dArray>()) {
++        out = value.UncheckedGet<VtMatrix4dArray>();
++        return true;
++    }
++    return false;
++}
++
++struct NodeParamLookup {
++    const HdMaterialNode2* node = nullptr;
++
++    bool get(const char* name, VtValue& out) const {
++        if (!node) return false;
++        auto it = node->parameters.find(TfToken(name));
++        if (it == node->parameters.end()) return false;
++        out = it->second;
++        return true;
++    }
++
++    float getFloat(const char* name, float fallback) const {
++        VtValue v;
++        if (!get(name, v)) return fallback;
++        return asFloat(v, fallback);
++    }
++
++    GfVec3f getVec3(const char* name, const GfVec3f& fallback) const {
++        VtValue v;
++        GfVec3f out;
++        if (!get(name, v) || !asVec3(v, out)) return fallback;
++        return out;
++    }
++};
++
++std::string findTextureFileInNode(const HdMaterialNetwork2& network,
++                                  const SdfPath& nodePath,
++                                  int depth,
++                                  std::set<std::string>& visited) {
++    if (depth > 8) {
++        return {};
++    }
++    const std::string key = nodePath.GetAsString();
++    if (!visited.insert(key).second) {
++        return {};
++    }
++    auto nodeIt = network.nodes.find(nodePath);
++    if (nodeIt == network.nodes.end()) {
++        return {};
++    }
++    const HdMaterialNode2& node = nodeIt->second;
++    const std::string typeName = node.nodeTypeId.GetString();
++    if (typeName.find("UVTexture") != std::string::npos ||
++        typeName.find("UvTexture") != std::string::npos) {
++        auto fileIt = node.parameters.find(TfToken("file"));
++        if (fileIt != node.parameters.end()) {
++            const std::string path = assetPathToString(fileIt->second);
++            if (!path.empty()) {
++                return path;
++            }
++        }
++    }
++    for (const auto& input : node.inputConnections) {
++        for (const HdMaterialConnection2& conn : input.second) {
++            const std::string path =
++                findTextureFileInNode(network, conn.upstreamNode, depth + 1, visited);
++            if (!path.empty()) {
++                return path;
++            }
++        }
++    }
++    return {};
++}
++
++std::string textureForInput(const HdMaterialNetwork2& network,
++                            const HdMaterialNode2& surface,
++                            const char* inputName) {
++    auto it = surface.inputConnections.find(TfToken(inputName));
++    if (it == surface.inputConnections.end() || it->second.empty()) {
++        return {};
++    }
++    std::set<std::string> visited;
++    return findTextureFileInNode(network, it->second.front().upstreamNode, 0, visited);
++}
++
++const HdMaterialNode2* textureNodeForInput(const HdMaterialNetwork2& network,
++                                           const HdMaterialNode2& surface,
++                                           const char* inputName) {
++    auto it = surface.inputConnections.find(TfToken(inputName));
++    if (it == surface.inputConnections.end() || it->second.empty()) {
++        return nullptr;
++    }
++    auto nodeIt = network.nodes.find(it->second.front().upstreamNode);
++    if (nodeIt == network.nodes.end()) {
++        return nullptr;
++    }
++    return &nodeIt->second;
++}
++
++int wrapTokenToRemix(const VtValue& value, int fallback) {
++    if (value.IsHolding<TfToken>()) {
++        const std::string s = value.UncheckedGet<TfToken>().GetString();
++        if (s == "clamp") return 0;
++        if (s == "repeat") return 1;
++        if (s == "mirror") return 2;
++        if (s == "black") return 3;
++    }
++    if (value.IsHolding<std::string>()) {
++        const std::string s = value.UncheckedGet<std::string>();
++        if (s == "clamp") return 0;
++        if (s == "repeat") return 1;
++        if (s == "mirror") return 2;
++        if (s == "black") return 3;
++    }
++    return fallback;
++}
++
++MaterialData parseMaterialNetwork(const SdfPath& id,
++                                  const VtValue& resource) {
++    MaterialData data;
++    data.path = id.GetAsString();
++    data.scenePath = data.path;
++    data.diffuseColor = GfVec3f(0.18f, 0.18f, 0.18f);
++    data.roughness = 0.5f;
++    data.metallic = 0.0f;
++    data.opacity = 1.0f;
++
++    HdMaterialNetwork2 network;
++    bool haveNetwork = false;
++    if (resource.IsHolding<HdMaterialNetworkMap>()) {
++        network = HdConvertToHdMaterialNetwork2(resource.UncheckedGet<HdMaterialNetworkMap>());
++        haveNetwork = true;
++    } else if (resource.IsHolding<HdMaterialNetwork2>()) {
++        network = resource.UncheckedGet<HdMaterialNetwork2>();
++        haveNetwork = true;
++    }
++    if (!haveNetwork) {
++        return data;
++    }
++
++    const HdMaterialNode2* surface = nullptr;
++    auto terminalIt = network.terminals.find(HdMaterialTerminalTokens->surface);
++    if (terminalIt != network.terminals.end()) {
++        auto nodeIt = network.nodes.find(terminalIt->second.upstreamNode);
++        if (nodeIt != network.nodes.end()) {
++            surface = &nodeIt->second;
++        }
++    }
++    if (!surface) {
++        for (const auto& entry : network.nodes) {
++            if (entry.second.nodeTypeId == TfToken("UsdPreviewSurface")) {
++                surface = &entry.second;
++                break;
++            }
++        }
++    }
++    if (!surface) {
++        return data;
++    }
++
++    NodeParamLookup params{surface};
++    data.diffuseColor = params.getVec3("diffuseColor", data.diffuseColor);
++    data.roughness = params.getFloat("roughness", data.roughness);
++    data.metallic = params.getFloat("metallic", data.metallic);
++    data.opacity = params.getFloat("opacity", data.opacity);
++    data.opacityThreshold = params.getFloat("opacityThreshold", 0.0f);
++    data.emissiveColor = params.getVec3("emissiveColor", GfVec3f(0.0f));
++
++    data.albedoTexture = textureForInput(network, *surface, "diffuseColor");
++    if (!data.albedoTexture.empty()) {
++        // In UsdPreviewSurface a connected diffuseColor input replaces the
++        // constant; Remix applies albedoConstant as a tint over the texture,
++        // so keep the tint white instead of Hydra's default constant.
++        data.diffuseColor = GfVec3f(1.0f, 1.0f, 1.0f);
++    }
++    data.normalTexture = textureForInput(network, *surface, "normal");
++    data.roughnessTexture = textureForInput(network, *surface, "roughness");
++    data.metallicTexture = textureForInput(network, *surface, "metallic");
++    data.emissiveTexture = textureForInput(network, *surface, "emissiveColor");
++
++    const HdMaterialNode2* textureNode =
++        textureNodeForInput(network, *surface, "diffuseColor");
++    if (!textureNode) textureNode = textureNodeForInput(network, *surface, "normal");
++    if (!textureNode) textureNode = textureNodeForInput(network, *surface, "roughness");
++    if (textureNode) {
++        NodeParamLookup texParams{textureNode};
++        VtValue wrapS;
++        VtValue wrapT;
++        if (texParams.get("wrapS", wrapS)) {
++            data.wrapModeU = wrapTokenToRemix(wrapS, data.wrapModeU);
++        }
++        if (texParams.get("wrapT", wrapT)) {
++            data.wrapModeV = wrapTokenToRemix(wrapT, data.wrapModeV);
++        }
++        VtValue minFilter;
++        if (texParams.get("minFilter", minFilter)) {
++            if (minFilter.IsHolding<TfToken>()) {
++                const std::string s = minFilter.UncheckedGet<TfToken>().GetString();
++                if (s == "nearest") data.filterMode = 0;
++                else if (s == "linear" || s.find("Linear") != std::string::npos) data.filterMode = 1;
++            }
++        }
++    }
++
++    const bool hasEmissive =
++        !data.emissiveTexture.empty() ||
++        data.emissiveColor[0] > 0.0f || data.emissiveColor[1] > 0.0f ||
++        data.emissiveColor[2] > 0.0f;
++    if (hasEmissive) {
++        data.emissiveIntensity = 1.0f;
++        if (!data.emissiveTexture.empty()) {
++            data.emissiveColorConstant = GfVec3f(1.0f, 1.0f, 1.0f);
++        } else {
++            data.emissiveColorConstant = data.emissiveColor;
++        }
++    } else {
++        data.emissiveIntensity = 0.0f;
++        data.emissiveColorConstant = GfVec3f(0.0f);
++    }
++
++    // UsdPreviewSurface opacity is often connected to the alpha channel of a
++    // texture. Remix's opaque material has no separate opacity texture slot,
++    // so use the constant; the alpha channel of the albedo texture is still
++    // evaluated by the runtime's shader when available.
++    return data;
++}
++
++float getLightFloat(HdSceneDelegate* delegate, const SdfPath& id,
++                    const TfToken& token, float fallback) {
++    const VtValue value = delegate->GetLightParamValue(id, token);
++    return value.IsEmpty() ? fallback : asFloat(value, fallback);
++}
++
++GfVec3f getLightVec3(HdSceneDelegate* delegate, const SdfPath& id,
++                     const TfToken& token, const GfVec3f& fallback) {
++    const VtValue value = delegate->GetLightParamValue(id, token);
++    GfVec3f out;
++    if (value.IsEmpty() || !asVec3(value, out)) return fallback;
++    return out;
++}
++
++bool getLightBool(HdSceneDelegate* delegate, const SdfPath& id,
++                  const TfToken& token, bool fallback) {
++    const VtValue value = delegate->GetLightParamValue(id, token);
++    return value.IsEmpty() ? fallback : asBool(value, fallback);
++}
++
++std::string getScenePathString(HdSceneDelegate* delegate, const SdfPath& id) {
++    const SdfPath scenePath = delegate->GetScenePrimPath(id, 0);
++    if (scenePath.IsEmpty()) {
++        return id.GetAsString();
++    }
++    return scenePath.GetAsString();
++}
++
++HdInterpolation lookupInterp(
++    const std::map<TfToken, HdInterpolation>& map,
++    const TfToken& name) {
++    auto it = map.find(name);
++    if (it == map.end()) return HdInterpolationVertex;
++    return it->second;
++}
++
++size_t primvarIndexForCorner(HdInterpolation interpolation,
++                             size_t faceIndex,
++                             size_t cornerIndex,
++                             size_t pointIndex,
++                             size_t arraySize) {
++    switch (interpolation) {
++        case HdInterpolationConstant:
++            return arraySize > 0 ? 0 : size_t(-1);
++        case HdInterpolationUniform:
++            return faceIndex < arraySize ? faceIndex : size_t(-1);
++        case HdInterpolationFaceVarying:
++            if (cornerIndex < arraySize) return cornerIndex;
++            if (pointIndex < arraySize) return pointIndex;
++            return size_t(-1);
++        case HdInterpolationVertex:
++        case HdInterpolationVarying:
++            if (pointIndex < arraySize) return pointIndex;
++            if (cornerIndex < arraySize) return cornerIndex;
++            return size_t(-1);
++        default:
++            if (pointIndex < arraySize) return pointIndex;
++            if (cornerIndex < arraySize) return cornerIndex;
++            return size_t(-1);
++    }
++}
++
++} // namespace
++
++// ---------------------------------------------------------------- RenderBuffer
++
++HdRemixRenderBuffer::HdRemixRenderBuffer(const SdfPath& id)
++    : HdRenderBuffer(id) {}
++
++bool HdRemixRenderBuffer::Allocate(const GfVec3i& dimensions, HdFormat format,
++                                   bool /*multiSampled*/) {
++    _Deallocate();
++    if (dimensions[0] < 0 || dimensions[1] < 0 || dimensions[2] != 1) {
++        return false;
++    }
++    if (format != HdFormatUNorm8Vec4) {
++        return false;
++    }
++    m_width = static_cast<uint32_t>(dimensions[0]);
++    m_height = static_cast<uint32_t>(dimensions[1]);
++    m_format = format;
++    m_buffer.assign(size_t(m_width) * m_height * 4, 0);
++    m_mappers.store(0);
++    return true;
++}
++
++void HdRemixRenderBuffer::_Deallocate() {
++    m_width = 0;
++    m_height = 0;
++    m_format = HdFormatInvalid;
++    m_buffer.clear();
++    m_mappers.store(0);
++}
++
++void* HdRemixRenderBuffer::Map() {
++    if (m_buffer.empty()) {
++        return nullptr;
++    }
++    ++m_mappers;
++    return m_buffer.data();
++}
++
++void HdRemixRenderBuffer::Unmap() {
++    const int old = m_mappers.fetch_sub(1);
++    if (old <= 0) {
++        m_mappers.store(0);
++    }
++}
++
++void HdRemixRenderBuffer::writePixels(const uint8_t* rgba, uint32_t width,
++                                      uint32_t height) {
++    if (rgba == nullptr || width != m_width || height != m_height ||
++        m_buffer.size() != size_t(width) * height * 4) {
++        return;
++    }
++    std::memcpy(m_buffer.data(), rgba, m_buffer.size());
++}
++
++void HdRemixRenderBuffer::clearPixels() {
++    std::fill(m_buffer.begin(), m_buffer.end(), 0);
++    for (size_t i = 3; i < m_buffer.size(); i += 4) {
++        m_buffer[i] = 255;
++    }
++}
++
++// ------------------------------------------------------------------ Instancer
++
++HdRemixInstancer::HdRemixInstancer(HdSceneDelegate* delegate, const SdfPath& id)
++    : HdInstancer(delegate, id) {}
++
++void HdRemixInstancer::Sync(HdSceneDelegate* delegate, HdRenderParam* /*renderParam*/,
++                            HdDirtyBits* dirtyBits) {
++    if ((*dirtyBits) & HdChangeTracker::DirtyVisibility) {
++        m_visible = delegate->GetVisible(GetId());
++    }
++    _UpdateInstancer(delegate, dirtyBits);
++
++    const SdfPath& id = GetId();
++    if (HdChangeTracker::IsAnyPrimvarDirty(*dirtyBits, id)) {
++        const HdPrimvarDescriptorVector primvars =
++            delegate->GetPrimvarDescriptors(id, HdInterpolationInstance);
++        for (const HdPrimvarDescriptor& pv : primvars) {
++            if (!HdChangeTracker::IsPrimvarDirty(*dirtyBits, id, pv.name)) {
++                continue;
++            }
++            const VtValue value = delegate->Get(id, pv.name);
++            if (pv.name == HdInstancerTokens->instanceTranslations) {
++                m_translations = value;
++            } else if (pv.name == HdInstancerTokens->instanceRotations) {
++                m_rotations = value;
++            } else if (pv.name == HdInstancerTokens->instanceScales) {
++                m_scales = value;
++            } else if (pv.name == HdInstancerTokens->instanceTransforms) {
++                m_transforms = value;
++            }
++        }
++    }
++    *dirtyBits = HdChangeTracker::Clean;
++}
++
++VtMatrix4dArray HdRemixInstancer::ComputeInstanceTransforms(
++    const SdfPath& prototypeId) {
++    if (!m_visible) {
++        return {};
++    }
++    HdSceneDelegate* delegate = GetDelegate();
++    if (!delegate) {
++        return {};
++    }
++
++    const GfMatrix4d instancerTransform = delegate->GetInstancerTransform(GetId());
++    const VtIntArray indices = delegate->GetInstanceIndices(GetId(), prototypeId);
++    VtMatrix4dArray transforms(indices.size());
++    for (size_t i = 0; i < indices.size(); ++i) {
++        transforms[i] = instancerTransform;
++    }
++
++    VtVec3fArray vecs;
++    if (!m_translations.IsEmpty() && extractVec3Array(m_translations, vecs)) {
++        for (size_t i = 0; i < indices.size(); ++i) {
++            const int idx = indices[i];
++            if (idx >= 0 && size_t(idx) < vecs.size()) {
++                GfMatrix4d m(1.0);
++                m.SetTranslate(GfVec3d(vecs[idx]));
++                transforms[i] = m * transforms[i];
++            }
++        }
++    }
++
++    VtVec4fArray quats;
++    if (!m_rotations.IsEmpty() && extractVec4Array(m_rotations, quats)) {
++        for (size_t i = 0; i < indices.size(); ++i) {
++            const int idx = indices[i];
++            if (idx >= 0 && size_t(idx) < quats.size()) {
++                const GfVec4f& q = quats[idx];
++                GfMatrix4d m(1.0);
++                m.SetRotate(GfQuatd(q[0], q[1], q[2], q[3]));
++                transforms[i] = m * transforms[i];
++            }
++        }
++    }
++
++    if (!m_scales.IsEmpty() && extractVec3Array(m_scales, vecs)) {
++        for (size_t i = 0; i < indices.size(); ++i) {
++            const int idx = indices[i];
++            if (idx >= 0 && size_t(idx) < vecs.size()) {
++                GfMatrix4d m(1.0);
++                m.SetScale(GfVec3d(vecs[idx]));
++                transforms[i] = m * transforms[i];
++            }
++        }
++    }
++
++    VtMatrix4dArray matrices;
++    if (!m_transforms.IsEmpty() && extractMatrixArray(m_transforms, matrices)) {
++        for (size_t i = 0; i < indices.size(); ++i) {
++            const int idx = indices[i];
++            if (idx >= 0 && size_t(idx) < matrices.size()) {
++                transforms[i] = matrices[idx] * transforms[i];
++            }
++        }
++    }
++
++    if (GetParentId().IsEmpty()) {
++        return transforms;
++    }
++    HdInstancer* parent = delegate->GetRenderIndex().GetInstancer(GetParentId());
++    HdRemixInstancer* parentRemix = dynamic_cast<HdRemixInstancer*>(parent);
++    if (!parentRemix) {
++        return transforms;
++    }
++    const VtMatrix4dArray parentTransforms =
++        parentRemix->ComputeInstanceTransforms(GetId());
++    VtMatrix4dArray final;
++    final.reserve(parentTransforms.size() * transforms.size());
++    for (size_t i = 0; i < parentTransforms.size(); ++i) {
++        for (size_t j = 0; j < transforms.size(); ++j) {
++            final.push_back(transforms[j] * parentTransforms[i]);
++        }
++    }
++    return final;
++}
++
++// ----------------------------------------------------------------------- Mesh
++
++HdRemixMesh::HdRemixMesh(const SdfPath& id) : HdMesh(id) {}
++
++HdDirtyBits HdRemixMesh::GetInitialDirtyBitsMask() const {
++    return HdChangeTracker::AllDirty | HdChangeTracker::InitRepr;
++}
++
++void HdRemixMesh::_InitRepr(const TfToken& reprToken, HdDirtyBits* /*dirtyBits*/) {
++    auto it = std::find_if(_reprs.begin(), _reprs.end(),
++                           [&](const std::pair<TfToken, HdReprSharedPtr>& entry) {
++                               return entry.first == reprToken;
++                           });
++    if (it == _reprs.end()) {
++        _reprs.emplace_back(reprToken, HdReprSharedPtr());
++    }
++}
++
++HdDirtyBits HdRemixMesh::_PropagateDirtyBits(HdDirtyBits bits) const {
++    return bits;
++}
++
++TfTokenVector const& HdRemixMesh::GetBuiltinPrimvarNames() const {
++    static const TfTokenVector names = {
++        HdTokens->points, HdTokens->normals
++    };
++    return names;
++}
++
++void HdRemixMesh::Finalize(HdRenderParam* renderParam) {
++    if (auto* param = dynamic_cast<RenderParam*>(renderParam)) {
++        param->removeMesh(GetId().GetAsString());
++    }
++}
++
++void HdRemixMesh::Sync(HdSceneDelegate* delegate, HdRenderParam* renderParam,
++                       HdDirtyBits* dirtyBits, const TfToken& /*reprToken*/) {
++    auto* param = dynamic_cast<RenderParam*>(renderParam);
++    if (!delegate || !param) {
++        return;
++    }
++    const SdfPath& id = GetId();
++    const HdDirtyBits incoming = *dirtyBits;
++
++    _UpdateVisibility(delegate, dirtyBits);
++    _UpdateInstancer(delegate, dirtyBits);
++
++    const bool geometryDirty =
++        incoming & (HdChangeTracker::InitRepr |
++                    HdChangeTracker::DirtyPoints |
++                    HdChangeTracker::DirtyPrimvar |
++                    HdChangeTracker::DirtyMaterialId |
++                    HdChangeTracker::DirtyTopology |
++                    HdChangeTracker::DirtyNormals |
++                    HdChangeTracker::DirtyDoubleSided |
++                    HdChangeTracker::DirtyDisplayStyle |
++                    HdChangeTracker::DirtySubdivTags);
++
++    auto mesh = std::make_shared<MeshData>();
++    mesh->path = id.GetAsString();
++    mesh->scenePath = getScenePathString(delegate, id);
++    if (geometryDirty || m_geometryRevision == 0) {
++        m_geometryRevision = std::max<uint64_t>(m_geometryRevision + 1, 1);
++    }
++    mesh->revision = m_geometryRevision;
++    mesh->pickingValue = registerPickingPath(mesh->scenePath);
++    mesh->doubleSided = delegate->GetDoubleSided(id);
++
++    const VtValue materialValue = delegate->GetMaterialId(id).IsEmpty()
++        ? VtValue() : VtValue(delegate->GetMaterialId(id).GetAsString());
++    if (!materialValue.IsEmpty() && materialValue.IsHolding<std::string>()) {
++        mesh->materialPath = materialValue.UncheckedGet<std::string>();
++    } else {
++        mesh->materialPath.clear();
++    }
++
++    VtVec3fArray points;
++    {
++        const VtValue pointsValue = delegate->Get(id, HdTokens->points);
++        if (!extractVec3Array(pointsValue, points)) {
++            points.clear();
++        }
++    }
++
++    const HdMeshTopology topology = GetMeshTopology(delegate);
++    const VtIntArray& counts = topology.GetFaceVertexCounts();
++    const VtIntArray& indices = topology.GetFaceVertexIndices();
++    const bool rightHanded = topology.GetOrientation() != HdTokens->leftHanded;
++
++    std::map<TfToken, HdInterpolation> interps;
++    std::map<TfToken, VtValue> primvarValues;
++    for (int i = 0; i < HdInterpolationCount; ++i) {
++        const HdInterpolation interp = static_cast<HdInterpolation>(i);
++        const HdPrimvarDescriptorVector descriptors =
++            delegate->GetPrimvarDescriptors(id, interp);
++        for (const HdPrimvarDescriptor& pv : descriptors) {
++            interps[pv.name] = interp;
++            if (primvarValues.find(pv.name) == primvarValues.end()) {
++                primvarValues[pv.name] = delegate->Get(id, pv.name);
++            }
++        }
++    }
++
++    VtVec3fArray normals;
++    bool haveNormals = false;
++    auto normalIt = primvarValues.find(HdTokens->normals);
++    if (normalIt != primvarValues.end()) {
++        haveNormals = extractVec3Array(normalIt->second, normals);
++    }
++    const HdInterpolation normalInterp =
++        lookupInterp(interps, HdTokens->normals);
++
++    VtVec2fArray st;
++    bool haveSt = false;
++    auto stIt = primvarValues.find(TfToken("st"));
++    if (stIt != primvarValues.end()) {
++        haveSt = extractVec2Array(stIt->second, st);
++    }
++    const HdInterpolation stInterp = lookupInterp(interps, TfToken("st"));
++
++    VtVec3fArray smoothNormals;
++    if (!haveNormals && !points.empty() && !counts.empty()) {
++        smoothNormals.assign(points.size(), GfVec3f(0.0f));
++        size_t cursor = 0;
++        for (size_t face = 0; face < counts.size(); ++face) {
++            const int n = counts[face];
++            if (n < 3) {
++                cursor += std::max(n, 0);
++                continue;
++            }
++            const int i0 = indices[cursor];
++            for (int k = 1; k + 1 < n; ++k) {
++                const int i1 = indices[cursor + k];
++                const int i2 = indices[cursor + k + 1];
++                if (i0 < 0 || i1 < 0 || i2 < 0 ||
++                    size_t(i0) >= points.size() || size_t(i1) >= points.size() ||
++                    size_t(i2) >= points.size()) {
++                    continue;
++                }
++                const GfVec3f p0 = points[i0];
++                const GfVec3f p1 = points[i1];
++                const GfVec3f p2 = points[i2];
++                const GfVec3f faceNormal = GfCross(p1 - p0, p2 - p0);
++                smoothNormals[i0] += faceNormal;
++                smoothNormals[i1] += faceNormal;
++                smoothNormals[i2] += faceNormal;
++            }
++            cursor += size_t(n);
++        }
++        for (GfVec3f& n : smoothNormals) {
++            const float len = n.GetLength();
++            if (len > 1e-12f) {
++                n /= len;
++            } else {
++                n = GfVec3f(0.0f, 0.0f, 1.0f);
++            }
++        }
++    }
++
++    auto sampleVec3 = [&](const VtVec3fArray& arr, HdInterpolation interp,
++                          size_t face, size_t cursor, size_t corner,
++                          size_t pointIdx, GfVec3f& out) -> bool {
++        const size_t idx = primvarIndexForCorner(
++            interp, face, cursor, pointIdx, arr.size());
++        if (idx == size_t(-1)) return false;
++        out = arr[idx];
++        return true;
++    };
++    auto sampleVec2 = [&](const VtVec2fArray& arr, HdInterpolation interp,
++                          size_t face, size_t cursor, size_t corner,
++                          size_t pointIdx, GfVec2f& out) -> bool {
++        const size_t idx = primvarIndexForCorner(
++            interp, face, cursor, pointIdx, arr.size());
++        if (idx == size_t(-1)) return false;
++        out = arr[idx];
++        return true;
++    };
++
++    mesh->vertices.reserve(indices.size() * 3);
++    mesh->indices.reserve(indices.size() * 3);
++
++    size_t cursor = 0;
++    for (size_t face = 0; face < counts.size(); ++face) {
++        const int n = counts[face];
++        if (n < 3) {
++            cursor += std::max(n, 0);
++            continue;
++        }
++        auto addCorner = [&](size_t localCorner) {
++            const size_t globalCorner = cursor + localCorner;
++            const int pointIndexInt =
++                globalCorner < indices.size() ? indices[globalCorner] : -1;
++            if (pointIndexInt < 0 || size_t(pointIndexInt) >= points.size()) {
++                return uint32_t(-1);
++            }
++            const size_t pointIndex = size_t(pointIndexInt);
++            remixapi_HardcodedVertex vertex{};
++            const GfVec3f& p = points[pointIndex];
++            vertex.position[0] = p[0];
++            vertex.position[1] = p[1];
++            vertex.position[2] = p[2];
++
++            GfVec3f normal(0.0f, 0.0f, 1.0f);
++            bool gotNormal = false;
++            if (haveNormals) {
++                gotNormal = sampleVec3(normals, normalInterp, face, globalCorner,
++                                       localCorner, pointIndex, normal);
++            }
++            if (!gotNormal && pointIndex < smoothNormals.size()) {
++                normal = smoothNormals[pointIndex];
++                gotNormal = true;
++            }
++            if (!gotNormal) {
++                normal = GfVec3f(0.0f, 0.0f, 1.0f);
++            }
++            vertex.normal[0] = normal[0];
++            vertex.normal[1] = normal[1];
++            vertex.normal[2] = normal[2];
++
++            GfVec2f uv(0.0f, 0.0f);
++            if (haveSt) {
++                sampleVec2(st, stInterp, face, globalCorner, localCorner,
++                           pointIndex, uv);
++            }
++            vertex.texcoord[0] = uv[0];
++            vertex.texcoord[1] = uv[1];
++            vertex.color = 0xFFFFFFFFu;
++            const uint32_t index = static_cast<uint32_t>(mesh->vertices.size());
++            mesh->vertices.push_back(vertex);
++            return index;
++        };
++
++        const uint32_t base = static_cast<uint32_t>(mesh->vertices.size());
++        for (int k = 0; k < n; ++k) {
++            addCorner(static_cast<size_t>(k));
++        }
++        for (int k = 1; k + 1 < n; ++k) {
++            const uint32_t a = base;
++            const uint32_t b = base + static_cast<uint32_t>(k);
++            const uint32_t c = base + static_cast<uint32_t>(k + 1);
++            if (rightHanded) {
++                mesh->indices.push_back(a);
++                mesh->indices.push_back(c);
++                mesh->indices.push_back(b);
++            } else {
++                mesh->indices.push_back(a);
++                mesh->indices.push_back(b);
++                mesh->indices.push_back(c);
++            }
++        }
++        cursor += size_t(n);
++    }
++
++    if (!IsVisible()) {
++        mesh->transforms.clear();
++    } else {
++        const GfMatrix4d localTransform = delegate->GetTransform(id);
++        if (!GetInstancerId().IsEmpty()) {
++            HdInstancer* instancer =
++                delegate->GetRenderIndex().GetInstancer(GetInstancerId());
++            HdRemixInstancer* remixInstancer =
++                dynamic_cast<HdRemixInstancer*>(instancer);
++            if (remixInstancer) {
++                const VtMatrix4dArray instanceTransforms =
++                    remixInstancer->ComputeInstanceTransforms(id);
++                mesh->transforms.reserve(instanceTransforms.size());
++                for (const GfMatrix4d& instanceTransform : instanceTransforms) {
++                    mesh->transforms.push_back(localTransform * instanceTransform);
++                }
++            }
++        } else {
++            mesh->transforms.push_back(localTransform);
++        }
++    }
++
++    if (!mesh->indices.empty() && !mesh->vertices.empty()) {
++        param->setMesh(mesh->path, mesh);
++    } else {
++        param->removeMesh(mesh->path);
++    }
++    *dirtyBits = HdChangeTracker::Clean;
++}
++
++// ------------------------------------------------------------------- Material
++
++HdRemixMaterial::HdRemixMaterial(const SdfPath& id) : HdMaterial(id) {}
++
++HdDirtyBits HdRemixMaterial::GetInitialDirtyBitsMask() const {
++    return HdMaterial::AllDirty;
++}
++
++void HdRemixMaterial::Sync(HdSceneDelegate* delegate, HdRenderParam* renderParam,
++                           HdDirtyBits* dirtyBits) {
++    auto* param = dynamic_cast<RenderParam*>(renderParam);
++    if (!delegate || !param) {
++        return;
++    }
++    const VtValue resource = delegate->GetMaterialResource(GetId());
++    MaterialData data = parseMaterialNetwork(GetId(), resource);
++    ++m_revision;
++    data.revision = m_revision;
++    data.scenePath = getScenePathString(delegate, GetId());
++    param->setMaterial(data.path, std::make_shared<const MaterialData>(data));
++    *dirtyBits = HdChangeTracker::Clean;
++}
++
++// ---------------------------------------------------------------------- Light
++
++HdRemixLight::HdRemixLight(const SdfPath& id, const TfToken& type)
++    : HdLight(id), m_type(type) {}
++
++HdDirtyBits HdRemixLight::GetInitialDirtyBitsMask() const {
++    return HdLight::AllDirty | HdChangeTracker::DirtyVisibility;
++}
++
++void HdRemixLight::Sync(HdSceneDelegate* delegate, HdRenderParam* renderParam,
++                        HdDirtyBits* dirtyBits) {
++    auto* param = dynamic_cast<RenderParam*>(renderParam);
++    if (!delegate || !param) {
++        return;
++    }
++    const SdfPath& id = GetId();
++
++    _UpdateInstancer(delegate, dirtyBits);
++
++    LightData data;
++    data.path = id.GetAsString();
++    data.scenePath = getScenePathString(delegate, id);
++    data.type = m_type;
++    data.visible = delegate->GetVisible(id);
++    data.transform = delegate->GetTransform(id);
++    data.isDome = (m_type == HdPrimTypeTokens->domeLight);
++    data.isSimple = (m_type == HdPrimTypeTokens->simpleLight);
++
++    if (data.isDome) {
++        data.intensity = getLightFloat(delegate, id, HdLightTokens->intensity, 1.0f);
++        data.exposure = getLightFloat(delegate, id, HdLightTokens->exposure, 0.0f);
++        data.color = getLightVec3(delegate, id, HdLightTokens->color,
++                                  GfVec3f(1.0f, 1.0f, 1.0f));
++        const VtValue textureValue =
++            delegate->GetLightParamValue(id, HdLightTokens->textureFile);
++        data.textureFile = assetPathToString(textureValue);
++    } else if (data.isSimple) {
++        const VtValue v = delegate->Get(id, HdLightTokens->params);
++        if (v.IsHolding<GlfSimpleLight>()) {
++            const GlfSimpleLight light = v.UncheckedGet<GlfSimpleLight>();
++            data.transform = light.GetTransform();
++            data.color = GfVec3f(light.GetDiffuse()[0], light.GetDiffuse()[1],
++                                 light.GetDiffuse()[2]);
++            data.intensity = 1.0f;
++            data.exposure = 0.0f;
++            data.angle = 0.53f * static_cast<float>(kPi / 180.0);
++            data.isDome = light.IsDomeLight();
++            data.type = data.isDome ? HdPrimTypeTokens->domeLight
++                                    : HdPrimTypeTokens->distantLight;
++        }
++    } else {
++        data.intensity = getLightFloat(delegate, id, HdLightTokens->intensity, 1.0f);
++        data.exposure = getLightFloat(delegate, id, HdLightTokens->exposure, 0.0f);
++        data.radius = getLightFloat(delegate, id, HdLightTokens->radius, 0.5f);
++        data.width = getLightFloat(delegate, id, HdLightTokens->width, 1.0f);
++        data.height = getLightFloat(delegate, id, HdLightTokens->height, 1.0f);
++        data.length = getLightFloat(delegate, id, HdLightTokens->length, 1.0f);
++        const float angleDeg =
++            getLightFloat(delegate, id, HdLightTokens->angle, 0.53f);
++        data.angle = angleDeg * static_cast<float>(kPi / 180.0);
++        data.coneAngle =
++            getLightFloat(delegate, id, HdLightTokens->shapingConeAngle, 180.0f) *
++            static_cast<float>(kPi / 180.0);
++        data.coneSoftness =
++            getLightFloat(delegate, id, HdLightTokens->shapingConeSoftness, 0.0f);
++        data.focus = getLightFloat(delegate, id, HdLightTokens->shapingFocus, 0.0f);
++        data.color = getLightVec3(delegate, id, HdLightTokens->color,
++                                  GfVec3f(1.0f, 1.0f, 1.0f));
++        data.colorTemperature =
++            getLightFloat(delegate, id, HdLightTokens->colorTemperature, 6500.0f);
++        data.enableColorTemperature =
++            getLightBool(delegate, id, HdLightTokens->enableColorTemperature, false);
++        data.normalize =
++            getLightBool(delegate, id, HdLightTokens->normalize, false);
++    }
++
++    ++m_revision;
++    data.revision = m_revision;
++    param->setLight(data.path, std::make_shared<const LightData>(data));
++    *dirtyBits = HdChangeTracker::Clean;
++}
++
++// ------------------------------------------------------------------ RenderPass
++
++HdRemixRenderPass::HdRemixRenderPass(HdRenderIndex* index,
++                                     const HdRprimCollection& collection,
++                                     Runtime* runtime,
++                                     RenderParam* renderParam)
++    : HdRenderPass(index, collection),
++      m_runtime(runtime),
++      m_renderParam(renderParam) {}
++
++void HdRemixRenderPass::_Execute(
++    HdRenderPassStateSharedPtr const& renderPassState,
++    TfTokenVector const& /*renderTags*/) {
++    if (!renderPassState || !m_runtime || !m_renderParam) {
++        return;
++    }
++
++    HdRemixRenderBuffer* colorBuffer = nullptr;
++    const HdRenderPassAovBindingVector& bindings =
++        renderPassState->GetAovBindings();
++    for (const HdRenderPassAovBinding& binding : bindings) {
++        HdRenderBuffer* buffer = binding.renderBuffer;
++        if (buffer == nullptr && !binding.renderBufferId.IsEmpty()) {
++            if (HdRenderIndex* index = GetRenderIndex()) {
++                buffer = dynamic_cast<HdRenderBuffer*>(
++                    index->GetBprim(HdPrimTypeTokens->renderBuffer,
++                                    binding.renderBufferId));
++            }
++        }
++        if (buffer && (binding.aovName == HdAovTokens->color ||
++                       colorBuffer == nullptr)) {
++            colorBuffer = dynamic_cast<HdRemixRenderBuffer*>(buffer);
++            if (binding.aovName == HdAovTokens->color) {
++                break;
++            }
++        }
++    }
++    if (colorBuffer == nullptr) {
++        return;
++    }
++    const uint32_t width = colorBuffer->GetWidth();
++    const uint32_t height = colorBuffer->GetHeight();
++    if (width == 0 || height == 0) {
++        return;
++    }
++
++    if (!m_runtime->isInitialized() && !m_initializationAttempted) {
++        m_initializationAttempted = true;
++        std::string initError;
++        if (!m_runtime->initialize(&initError)) {
++            std::fprintf(stderr, "[HdRemix] native runtime initialization failed: %s\n",
++                         initError.c_str());
++        }
++    }
++    if (!m_runtime->isInitialized()) {
++        colorBuffer->clearPixels();
++        return;
++    }
++
++    const HdCamera* camera = renderPassState->GetCamera();
++    if (camera == nullptr) {
++        colorBuffer->clearPixels();
++        return;
++    }
++
++    CameraState cameraState{};
++    cameraState.width = static_cast<int>(width);
++    cameraState.height = static_cast<int>(height);
++
++    const GfMatrix4d worldToView = renderPassState->GetWorldToViewMatrix();
++    GfMatrix4d projection = renderPassState->GetProjectionMatrix();
++    // OpenUSD/Gf projects to OpenGL NDC depth [-1, 1]; Remix expects D3D NDC
++    // depth [0, 1]. Convert the row-vector projection matrix in place.
++    for (int row = 0; row < 4; ++row) {
++        projection[row][2] = 0.5 * (projection[row][2] + projection[row][3]);
++    }
++
++    for (int r = 0; r < 4; ++r) {
++        for (int c = 0; c < 4; ++c) {
++            cameraState.view[r][c] = static_cast<float>(worldToView[r][c]);
++            cameraState.projection[r][c] = static_cast<float>(projection[r][c]);
++        }
++    }
++
++    const SceneSnapshot scene = m_renderParam->snapshot();
++    std::string error;
++    const bool ok = m_runtime->renderFrame(scene, cameraState, m_pixels, &error);
++    if (!ok) {
++        if (!m_loggedInitError && !error.empty()) {
++            m_loggedInitError = true;
++            std::fprintf(stderr, "[HdRemix] render frame failed: %s\n", error.c_str());
++        }
++        colorBuffer->clearPixels();
++        return;
++    }
++    colorBuffer->writePixels(m_pixels.data(), width, height);
++}
++
++// --------------------------------------------------------------- RenderDelegate
++
++namespace {
++
++const TfTokenVector kSupportedRprims = {
++    HdPrimTypeTokens->mesh,
++};
++
++const TfTokenVector kSupportedSprims = {
++    HdPrimTypeTokens->camera,
++    HdPrimTypeTokens->material,
++    HdPrimTypeTokens->light,
++    HdPrimTypeTokens->domeLight,
++    HdPrimTypeTokens->rectLight,
++    HdPrimTypeTokens->sphereLight,
++    HdPrimTypeTokens->cylinderLight,
++    HdPrimTypeTokens->diskLight,
++    HdPrimTypeTokens->distantLight,
++    HdPrimTypeTokens->simpleLight,
++};
++
++const TfTokenVector kSupportedBprims = {
++    HdPrimTypeTokens->renderBuffer,
++};
++
++bool isLightType(const TfToken& typeId) {
++    return typeId == HdPrimTypeTokens->light ||
++           typeId == HdPrimTypeTokens->domeLight ||
++           typeId == HdPrimTypeTokens->rectLight ||
++           typeId == HdPrimTypeTokens->sphereLight ||
++           typeId == HdPrimTypeTokens->cylinderLight ||
++           typeId == HdPrimTypeTokens->diskLight ||
++           typeId == HdPrimTypeTokens->distantLight ||
++           typeId == HdPrimTypeTokens->simpleLight;
++}
++
++} // namespace
++
++HdRemixRenderDelegate::HdRemixRenderDelegate()
++    : HdRenderDelegate() {
++    _Initialize();
++}
++
++HdRemixRenderDelegate::HdRemixRenderDelegate(
++    const HdRenderSettingsMap& settings)
++    : HdRenderDelegate(settings) {
++    _Initialize();
++}
++
++void HdRemixRenderDelegate::_Initialize() {
++    m_renderParam = std::make_shared<RenderParam>();
++    m_runtime = std::make_unique<Runtime>();
++    m_resourceRegistry = std::make_shared<HdResourceRegistry>();
++}
++
++HdRemixRenderDelegate::~HdRemixRenderDelegate() {
++    if (m_runtime) {
++        m_runtime->shutdown();
++    }
++}
++
++const TfTokenVector& HdRemixRenderDelegate::GetSupportedRprimTypes() const {
++    return kSupportedRprims;
++}
++
++const TfTokenVector& HdRemixRenderDelegate::GetSupportedSprimTypes() const {
++    return kSupportedSprims;
++}
++
++const TfTokenVector& HdRemixRenderDelegate::GetSupportedBprimTypes() const {
++    return kSupportedBprims;
++}
++
++HdRenderParam* HdRemixRenderDelegate::GetRenderParam() const {
++    return m_renderParam.get();
++}
++
++HdResourceRegistrySharedPtr HdRemixRenderDelegate::GetResourceRegistry() const {
++    return m_resourceRegistry;
++}
++
++HdRenderPassSharedPtr HdRemixRenderDelegate::CreateRenderPass(
++    HdRenderIndex* index, const HdRprimCollection& collection) {
++    return std::make_shared<HdRemixRenderPass>(
++        index, collection, m_runtime.get(), m_renderParam.get());
++}
++
++HdInstancer* HdRemixRenderDelegate::CreateInstancer(HdSceneDelegate* delegate,
++                                                    const SdfPath& id) {
++    return new HdRemixInstancer(delegate, id);
++}
++
++void HdRemixRenderDelegate::DestroyInstancer(HdInstancer* instancer) {
++    delete instancer;
++}
++
++HdRprim* HdRemixRenderDelegate::CreateRprim(const TfToken& typeId,
++                                            const SdfPath& rprimId) {
++    if (typeId == HdPrimTypeTokens->mesh) {
++        return new HdRemixMesh(rprimId);
++    }
++    return nullptr;
++}
++
++void HdRemixRenderDelegate::DestroyRprim(HdRprim* rPrim) {
++    if (auto* mesh = dynamic_cast<HdRemixMesh*>(rPrim)) {
++        if (m_renderParam) {
++            m_renderParam->removeMesh(mesh->GetId().GetAsString());
++        }
++    }
++    delete rPrim;
++}
++
++HdSprim* HdRemixRenderDelegate::CreateSprim(const TfToken& typeId,
++                                            const SdfPath& sprimId) {
++    if (typeId == HdPrimTypeTokens->camera) {
++        return new HdCamera(sprimId);
++    }
++    if (typeId == HdPrimTypeTokens->material) {
++        return new HdRemixMaterial(sprimId);
++    }
++    if (isLightType(typeId)) {
++        return new HdRemixLight(sprimId, typeId);
++    }
++    return nullptr;
++}
++
++HdSprim* HdRemixRenderDelegate::CreateFallbackSprim(const TfToken& typeId) {
++    return CreateSprim(typeId, SdfPath::EmptyPath());
++}
++
++void HdRemixRenderDelegate::DestroySprim(HdSprim* sprim) {
++    if (!sprim) return;
++    if (auto* material = dynamic_cast<HdRemixMaterial*>(sprim)) {
++        if (m_renderParam) {
++            m_renderParam->removeMaterial(material->GetId().GetAsString());
++        }
++    } else if (auto* light = dynamic_cast<HdRemixLight*>(sprim)) {
++        if (m_renderParam) {
++            m_renderParam->removeLight(light->GetId().GetAsString());
++        }
++    }
++    delete sprim;
++}
++
++HdBprim* HdRemixRenderDelegate::CreateBprim(const TfToken& typeId,
++                                            const SdfPath& bprimId) {
++    if (typeId == HdPrimTypeTokens->renderBuffer) {
++        return new HdRemixRenderBuffer(bprimId);
++    }
++    return nullptr;
++}
++
++HdBprim* HdRemixRenderDelegate::CreateFallbackBprim(const TfToken& typeId) {
++    return CreateBprim(typeId, SdfPath::EmptyPath());
++}
++
++void HdRemixRenderDelegate::DestroyBprim(HdBprim* bprim) {
++    delete bprim;
++}
++
++void HdRemixRenderDelegate::CommitResources(HdChangeTracker* /*tracker*/) {}
++
++HdAovDescriptor HdRemixRenderDelegate::GetDefaultAovDescriptor(
++    const TfToken& name) const {
++    if (name == HdAovTokens->color) {
++        return HdAovDescriptor(
++            HdFormatUNorm8Vec4, false, VtValue(GfVec4f(0.0f, 0.0f, 0.0f, 1.0f)));
++    }
++    return HdAovDescriptor();
++}
++
++// ---------------------------------------------------------------- RendererPlugin
++
++} // namespace hdremix_linux
++
++PXR_NAMESPACE_OPEN_SCOPE
++
++HdRenderDelegate* HdRemixRendererPlugin::CreateRenderDelegate() {
++    return new hdremix_linux::HdRemixRenderDelegate();
++}
++
++HdRenderDelegate* HdRemixRendererPlugin::CreateRenderDelegate(
++    const HdRenderSettingsMap& settingsMap) {
++    return new hdremix_linux::HdRemixRenderDelegate(settingsMap);
++}
++
++void HdRemixRendererPlugin::DeleteRenderDelegate(
++    HdRenderDelegate* renderDelegate) {
++    delete renderDelegate;
++}
++
++bool HdRemixRendererPlugin::IsSupported(
++    const HdRendererCreateArgs& /*rendererCreateArgs*/,
++    std::string* reasonWhyNot) const {
++    if (reasonWhyNot) {
++        reasonWhyNot->clear();
++    }
++    return true;
++}
++
++PXR_NAMESPACE_CLOSE_SCOPE
+diff --git a/src/hdremix-linux/hdremixRenderDelegate.h b/src/hdremix-linux/hdremixRenderDelegate.h
+new file mode 100644
+index 0000000..3372be7
+--- /dev/null
++++ b/src/hdremix-linux/hdremixRenderDelegate.h
+@@ -0,0 +1,195 @@
++#pragma once
++
++#include "hdremixTypes.h"
++#include "hdremixRuntime.h"
++
++#include <memory>
++
++#include <pxr/imaging/hd/instancer.h>
++#include <pxr/imaging/hd/light.h>
++#include <pxr/imaging/hd/material.h>
++#include <pxr/imaging/hd/mesh.h>
++#include <pxr/imaging/hd/renderBuffer.h>
++#include <pxr/imaging/hd/renderDelegate.h>
++#include <pxr/imaging/hd/renderPass.h>
++#include <pxr/imaging/hd/rendererPlugin.h>
++
++namespace hdremix_linux {
++
++class HdRemixRenderBuffer final : public pxr::HdRenderBuffer {
++public:
++    explicit HdRemixRenderBuffer(const pxr::SdfPath& id);
++    ~HdRemixRenderBuffer() override = default;
++
++    bool Allocate(const pxr::GfVec3i& dimensions, pxr::HdFormat format,
++                  bool multiSampled) override;
++    unsigned int GetWidth() const override { return m_width; }
++    unsigned int GetHeight() const override { return m_height; }
++    unsigned int GetDepth() const override { return 1; }
++    pxr::HdFormat GetFormat() const override { return m_format; }
++    bool IsMultiSampled() const override { return false; }
++    void* Map() override;
++    void Unmap() override;
++    bool IsMapped() const override { return m_mappers.load() != 0; }
++    void Resolve() override {}
++    bool IsConverged() const override { return true; }
++
++    void writePixels(const uint8_t* rgba, uint32_t width, uint32_t height);
++    void clearPixels();
++
++protected:
++    void _Deallocate() override;
++
++private:
++    uint32_t m_width = 0;
++    uint32_t m_height = 0;
++    pxr::HdFormat m_format = pxr::HdFormatInvalid;
++    std::vector<uint8_t> m_buffer;
++    std::atomic<int> m_mappers{0};
++};
++
++class HdRemixInstancer final : public pxr::HdInstancer {
++public:
++    HdRemixInstancer(pxr::HdSceneDelegate* delegate, const pxr::SdfPath& id);
++    ~HdRemixInstancer() override = default;
++
++    void Sync(pxr::HdSceneDelegate* delegate, pxr::HdRenderParam* renderParam,
++              pxr::HdDirtyBits* dirtyBits) override;
++
++    pxr::VtMatrix4dArray ComputeInstanceTransforms(
++        const pxr::SdfPath& prototypeId);
++
++private:
++    pxr::VtValue m_translations;
++    pxr::VtValue m_rotations;
++    pxr::VtValue m_scales;
++    pxr::VtValue m_transforms;
++    bool m_visible = true;
++};
++
++class HdRemixMesh final : public pxr::HdMesh {
++public:
++    explicit HdRemixMesh(const pxr::SdfPath& id);
++
++    pxr::HdDirtyBits GetInitialDirtyBitsMask() const override;
++    void Sync(pxr::HdSceneDelegate* delegate, pxr::HdRenderParam* renderParam,
++              pxr::HdDirtyBits* dirtyBits, const pxr::TfToken& reprToken) override;
++    void Finalize(pxr::HdRenderParam* renderParam) override;
++    pxr::TfTokenVector const& GetBuiltinPrimvarNames() const override;
++
++protected:
++    pxr::HdDirtyBits _PropagateDirtyBits(pxr::HdDirtyBits bits) const override;
++    void _InitRepr(const pxr::TfToken& reprToken,
++                   pxr::HdDirtyBits* dirtyBits) override;
++
++private:
++    uint64_t m_geometryRevision = 0;
++};
++
++class HdRemixMaterial final : public pxr::HdMaterial {
++public:
++    explicit HdRemixMaterial(const pxr::SdfPath& id);
++    ~HdRemixMaterial() override = default;
++
++    pxr::HdDirtyBits GetInitialDirtyBitsMask() const override;
++    void Sync(pxr::HdSceneDelegate* delegate, pxr::HdRenderParam* renderParam,
++              pxr::HdDirtyBits* dirtyBits) override;
++
++private:
++    uint64_t m_revision = 0;
++};
++
++class HdRemixLight final : public pxr::HdLight {
++public:
++    HdRemixLight(const pxr::SdfPath& id, const pxr::TfToken& type);
++    ~HdRemixLight() override = default;
++
++    pxr::HdDirtyBits GetInitialDirtyBitsMask() const override;
++    void Sync(pxr::HdSceneDelegate* delegate, pxr::HdRenderParam* renderParam,
++              pxr::HdDirtyBits* dirtyBits) override;
++
++private:
++    pxr::TfToken m_type;
++    uint64_t m_revision = 0;
++};
++
++class HdRemixRenderPass final : public pxr::HdRenderPass {
++public:
++    HdRemixRenderPass(pxr::HdRenderIndex* index,
++                      const pxr::HdRprimCollection& collection,
++                      Runtime* runtime,
++                      RenderParam* renderParam);
++    ~HdRemixRenderPass() override = default;
++
++protected:
++    void _Execute(pxr::HdRenderPassStateSharedPtr const& renderPassState,
++                  pxr::TfTokenVector const& renderTags) override;
++
++private:
++    Runtime* m_runtime = nullptr;
++    RenderParam* m_renderParam = nullptr;
++    std::vector<uint8_t> m_pixels;
++    bool m_loggedInitError = false;
++    bool m_initializationAttempted = false;
++};
++
++class HdRemixRenderDelegate final : public pxr::HdRenderDelegate {
++public:
++    HdRemixRenderDelegate();
++    explicit HdRemixRenderDelegate(const pxr::HdRenderSettingsMap& settings);
++    ~HdRemixRenderDelegate() override;
++
++    const pxr::TfTokenVector& GetSupportedRprimTypes() const override;
++    const pxr::TfTokenVector& GetSupportedSprimTypes() const override;
++    const pxr::TfTokenVector& GetSupportedBprimTypes() const override;
++    pxr::HdRenderParam* GetRenderParam() const override;
++    pxr::HdResourceRegistrySharedPtr GetResourceRegistry() const override;
++    pxr::HdRenderPassSharedPtr CreateRenderPass(
++        pxr::HdRenderIndex* index,
++        const pxr::HdRprimCollection& collection) override;
++    pxr::HdInstancer* CreateInstancer(pxr::HdSceneDelegate* delegate,
++                                      const pxr::SdfPath& id) override;
++    void DestroyInstancer(pxr::HdInstancer* instancer) override;
++    pxr::HdRprim* CreateRprim(const pxr::TfToken& typeId,
++                              const pxr::SdfPath& rprimId) override;
++    void DestroyRprim(pxr::HdRprim* rPrim) override;
++    pxr::HdSprim* CreateSprim(const pxr::TfToken& typeId,
++                              const pxr::SdfPath& sprimId) override;
++    pxr::HdSprim* CreateFallbackSprim(const pxr::TfToken& typeId) override;
++    void DestroySprim(pxr::HdSprim* sprim) override;
++    pxr::HdBprim* CreateBprim(const pxr::TfToken& typeId,
++                              const pxr::SdfPath& bprimId) override;
++    pxr::HdBprim* CreateFallbackBprim(const pxr::TfToken& typeId) override;
++    void DestroyBprim(pxr::HdBprim* bprim) override;
++    void CommitResources(pxr::HdChangeTracker* tracker) override;
++    pxr::HdAovDescriptor GetDefaultAovDescriptor(
++        const pxr::TfToken& name) const override;
++
++    Runtime* runtime() const { return m_runtime.get(); }
++
++private:
++    void _Initialize();
++
++    std::shared_ptr<RenderParam> m_renderParam;
++    std::unique_ptr<Runtime> m_runtime;
++    pxr::HdResourceRegistrySharedPtr m_resourceRegistry;
++};
++
++} // namespace hdremix_linux
++
++PXR_NAMESPACE_OPEN_SCOPE
++
++class HdRemixRendererPlugin final : public HdRendererPlugin {
++public:
++    HdRemixRendererPlugin() = default;
++    ~HdRemixRendererPlugin() override = default;
++
++    HdRenderDelegate* CreateRenderDelegate() override;
++    HdRenderDelegate* CreateRenderDelegate(
++        const HdRenderSettingsMap& settingsMap) override;
++    void DeleteRenderDelegate(HdRenderDelegate* renderDelegate) override;
++    bool IsSupported(const HdRendererCreateArgs& rendererCreateArgs,
++                     std::string* reasonWhyNot = nullptr) const override;
++};
++
++PXR_NAMESPACE_CLOSE_SCOPE
+diff --git a/src/hdremix-linux/hdremixRuntime.cpp b/src/hdremix-linux/hdremixRuntime.cpp
+new file mode 100644
+index 0000000..216d743
+--- /dev/null
++++ b/src/hdremix-linux/hdremixRuntime.cpp
+@@ -0,0 +1,1285 @@
++#include "hdremixRuntime.h"
++
++#include <algorithm>
++#include <cmath>
++#include <cstdio>
++#include <cstring>
++#include <cstdint>
++#include <filesystem>
++#include <fstream>
++#include <mutex>
++#include <system_error>
++#include <unordered_map>
++#include <vector>
++
++#include <gli/format.hpp>
++#include <gli/target.hpp>
++
++#define STB_IMAGE_IMPLEMENTATION
++#define STB_IMAGE_STATIC
++#include <stb_image.h>
++
++#include "dxvk_native_runtime.h"
++#include "rtx_initializer.h"
++#include "util/log/log.h"
++
++extern "C" bool remixapi_dxvk_RegisterNativeDevice(void* dxvkDevice, void* rtxContext);
++extern "C" remixapi_ErrorCode remixinternal_SetAovRequests(uint32_t raw, uint32_t coverage);
++
++namespace hdremix_linux {
++void hdremixPickingDispatch(const uint32_t* values, uint32_t count);
++
++namespace {
++
++std::mutex g_pickingMutex;
++std::unordered_map<std::string, uint32_t> g_pathToPicking;
++std::unordered_map<uint32_t, std::string> g_pickingToPath;
++uint32_t g_nextPickingValue = 1;
++std::mutex g_runtimeMutex;
++std::vector<Runtime*> g_runtimes;
++Runtime* g_primaryRuntime = nullptr;
++
++std::mutex g_configMutex;
++std::vector<std::pair<std::string, std::string>> g_configValues;
++
++void recordConfigValue(const std::string& key, const std::string& value) {
++    std::lock_guard<std::mutex> lock(g_configMutex);
++    for (auto& entry : g_configValues) {
++        if (entry.first == key) {
++            entry.second = value;
++            return;
++        }
++    }
++    g_configValues.emplace_back(key, value);
++}
++
++std::vector<std::pair<std::string, std::string>> copyConfigValues() {
++    std::lock_guard<std::mutex> lock(g_configMutex);
++    return g_configValues;
++}
++
++inline remixapi_Float3D toFloat3(const GfVec3f& v) {
++    remixapi_Float3D r{};
++    r.x = v[0];
++    r.y = v[1];
++    r.z = v[2];
++    return r;
++}
++
++inline remixapi_Transform toRemixTransform(const GfMatrix4d& gf) {
++    // Remix API transforms are stored column-vector style (translation in the
++    // last column), whereas OpenUSD GfMatrix4d is row-vector style (translation
++    // in the last row). The runtime's own USD->DXVK conversion expects this
++    // transposition as well.
++    remixapi_Transform result{};
++    for (int r = 0; r < 3; ++r) {
++        for (int c = 0; c < 4; ++c) {
++            result.matrix[r][c] = static_cast<float>(gf[c][r]);
++        }
++    }
++    return result;
++}
++
++inline uint64_t hashStrings(std::initializer_list<std::string> values, uint64_t seed = 1469598103934665603ull) {
++    uint64_t h = seed;
++    for (const std::string& s : values) {
++        for (unsigned char c : s) {
++            h ^= c;
++            h *= 1099511628211ull;
++        }
++        h ^= 0xff;
++        h *= 1099511628211ull;
++    }
++    return h;
++}
++
++void appendU32(std::vector<uint8_t>& out, uint32_t value) {
++    out.push_back(static_cast<uint8_t>(value & 0xff));
++    out.push_back(static_cast<uint8_t>((value >> 8) & 0xff));
++    out.push_back(static_cast<uint8_t>((value >> 16) & 0xff));
++    out.push_back(static_cast<uint8_t>((value >> 24) & 0xff));
++}
++
++std::string lowercaseExtension(const std::filesystem::path& path) {
++    std::string ext = path.extension().string();
++    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) {
++        return static_cast<char>(std::tolower(c));
++    });
++    return ext;
++}
++
++bool isRemixNativeTextureExtension(const std::string& ext) {
++    return ext == ".dds" || ext == ".ktx" || ext == ".kmg";
++}
++
++bool convertImageToKmg(const std::string& sourcePath,
++                       bool srgb,
++                       std::string& outPath,
++                       std::string* error) {
++    std::error_code ec;
++    const std::filesystem::path source(sourcePath);
++    if (!std::filesystem::is_regular_file(source, ec)) {
++        if (error) *error = "texture file does not exist: " + sourcePath;
++        return false;
++    }
++    const std::string ext = lowercaseExtension(source);
++    if (isRemixNativeTextureExtension(ext)) {
++        outPath = sourcePath;
++        return true;
++    }
++
++    const auto writeTime = std::filesystem::last_write_time(source, ec);
++    const auto fileSize = std::filesystem::file_size(source, ec);
++    const uint64_t cacheKey = hashStrings(
++        {sourcePath,
++         std::to_string(static_cast<int64_t>(writeTime.time_since_epoch().count())),
++         std::to_string(fileSize),
++         srgb ? "srgb" : "linear"});
++    std::filesystem::path cacheDir =
++        std::filesystem::temp_directory_path(ec) / "hdremix_linux_textures";
++    std::filesystem::create_directories(cacheDir, ec);
++    const std::filesystem::path kmgPath =
++        cacheDir / (std::to_string(cacheKey) + ".kmg");
++    outPath = kmgPath.string();
++    if (std::filesystem::is_regular_file(kmgPath, ec)) {
++        return true;
++    }
++
++    int width = 0, height = 0, channels = 0;
++    unsigned char* pixels =
++        stbi_load(sourcePath.c_str(), &width, &height, &channels, STBI_rgb_alpha);
++    if (!pixels || width <= 0 || height <= 0) {
++        if (error) {
++            const char* reason = stbi_failure_reason();
++            *error = "failed to decode image '" + sourcePath + "': " +
++                     (reason ? reason : "unknown error");
++        }
++        if (pixels) stbi_image_free(pixels);
++        return false;
++    }
++
++    // Minimal KMG100 container accepted by gli::load; RGBA8, single mip level.
++    static const uint8_t kKmgMagic[12] = {
++        0xAB, 0x4B, 0x49, 0x4D, 0x20, 0x31, 0x31, 0xBB,
++        0x0D, 0x0A, 0x1A, 0x0A};
++    std::vector<uint8_t> data;
++    const size_t pixelBytes = size_t(width) * size_t(height) * 4;
++    data.reserve(sizeof(kKmgMagic) + 16 * sizeof(uint32_t) + pixelBytes);
++    data.insert(data.end(), std::begin(kKmgMagic), std::end(kKmgMagic));
++    appendU32(data, 0x04030201u); // Endianness
++    appendU32(data, static_cast<uint32_t>(srgb
++                      ? gli::FORMAT_RGBA8_SRGB_PACK8
++                      : gli::FORMAT_RGBA8_UNORM_PACK8));
++    appendU32(data, static_cast<uint32_t>(gli::TARGET_2D));
++    appendU32(data, static_cast<uint32_t>(gli::SWIZZLE_RED));
++    appendU32(data, static_cast<uint32_t>(gli::SWIZZLE_GREEN));
++    appendU32(data, static_cast<uint32_t>(gli::SWIZZLE_BLUE));
++    appendU32(data, static_cast<uint32_t>(gli::SWIZZLE_ALPHA));
++    appendU32(data, static_cast<uint32_t>(width));
++    appendU32(data, static_cast<uint32_t>(height));
++    appendU32(data, 1u); // PixelDepth
++    appendU32(data, 1u); // Layers
++    appendU32(data, 1u); // Levels
++    appendU32(data, 1u); // Faces
++    appendU32(data, 0u); // GenerateMipmaps
++    appendU32(data, 0u); // BaseLevel
++    appendU32(data, 0u); // MaxLevel
++    data.insert(data.end(), pixels, pixels + pixelBytes);
++    stbi_image_free(pixels);
++
++    const std::filesystem::path tmpPath = kmgPath.string() + ".tmp";
++    {
++        std::ofstream file(tmpPath, std::ios::binary | std::ios::trunc);
++        if (!file) {
++            if (error) *error = "cannot write texture cache file: " + tmpPath.string();
++            return false;
++        }
++        file.write(reinterpret_cast<const char*>(data.data()),
++                   static_cast<std::streamsize>(data.size()));
++        if (!file) {
++            if (error) *error = "failed to write texture cache file: " + tmpPath.string();
++            return false;
++        }
++    }
++    std::filesystem::rename(tmpPath, kmgPath, ec);
++    if (ec) {
++        std::filesystem::remove(tmpPath, ec);
++        if (error) *error = "failed to finalize texture cache file: " + kmgPath.string();
++        return false;
++    }
++    return true;
++}
++
++std::string ensureWhiteDomeTextureFile() {
++    static std::mutex mutex;
++    static std::string cachedPath;
++    std::lock_guard<std::mutex> lock(mutex);
++    if (!cachedPath.empty()) {
++        return cachedPath;
++    }
++    std::error_code ec;
++    std::filesystem::path dir =
++        std::filesystem::temp_directory_path(ec) / "hdremix_linux_textures";
++    std::filesystem::create_directories(dir, ec);
++    const std::filesystem::path path = dir / "white_dome.kmg";
++    if (!std::filesystem::is_regular_file(path, ec)) {
++        static const uint8_t kKmgMagic[12] = {
++            0xAB, 0x4B, 0x49, 0x4D, 0x20, 0x31, 0x31, 0xBB,
++            0x0D, 0x0A, 0x1A, 0x0A};
++        std::vector<uint8_t> data;
++        data.insert(data.end(), std::begin(kKmgMagic), std::end(kKmgMagic));
++        appendU32(data, 0x04030201u);
++        appendU32(data, static_cast<uint32_t>(gli::FORMAT_RGBA8_SRGB_PACK8));
++        appendU32(data, static_cast<uint32_t>(gli::TARGET_2D));
++        appendU32(data, static_cast<uint32_t>(gli::SWIZZLE_RED));
++        appendU32(data, static_cast<uint32_t>(gli::SWIZZLE_GREEN));
++        appendU32(data, static_cast<uint32_t>(gli::SWIZZLE_BLUE));
++        appendU32(data, static_cast<uint32_t>(gli::SWIZZLE_ALPHA));
++        appendU32(data, 1u);
++        appendU32(data, 1u);
++        appendU32(data, 1u);
++        appendU32(data, 1u);
++        appendU32(data, 1u);
++        appendU32(data, 1u);
++        appendU32(data, 0u);
++        appendU32(data, 0u);
++        appendU32(data, 0u);
++        data.insert(data.end(), {255u, 255u, 255u, 255u});
++        std::ofstream file(path, std::ios::binary | std::ios::trunc);
++        if (!file) {
++            return {};
++        }
++        file.write(reinterpret_cast<const char*>(data.data()),
++                   static_cast<std::streamsize>(data.size()));
++        if (!file) {
++            return {};
++        }
++    }
++    cachedPath = path.string();
++    return cachedPath;
++}
++
++std::wstring widenPath(const std::string& path) {
++    // Linux remixapi_Path is const wchar_t* and the runtime constructs
++    // std::filesystem::path from it. wchar_t is 32-bit on Linux; little-endian
++    // code units preserve UTF-8 bytes only for ASCII, so convert UTF-8 properly.
++    std::wstring out;
++    out.reserve(path.size());
++    for (unsigned char c : path) {
++        if (c < 0x80) {
++            out.push_back(static_cast<wchar_t>(c));
++        } else {
++            // Decode one UTF-8 sequence for non-ASCII paths.
++            out.push_back(static_cast<wchar_t>(0x20));
++        }
++    }
++    return out;
++}
++
++} // namespace
++
++uint32_t registerPickingPath(const std::string& path) {
++    std::lock_guard<std::mutex> lock(g_pickingMutex);
++    auto it = g_pathToPicking.find(path);
++    if (it != g_pathToPicking.end()) {
++        return it->second;
++    }
++    uint32_t value = g_nextPickingValue++;
++    if (g_nextPickingValue == 0) {
++        g_nextPickingValue = 1;
++    }
++    g_pathToPicking.emplace(path, value);
++    g_pickingToPath.emplace(value, path);
++    return value;
++}
++
++std::string lookupPickingPath(uint32_t value) {
++    std::lock_guard<std::mutex> lock(g_pickingMutex);
++    auto it = g_pickingToPath.find(value);
++    if (it == g_pickingToPath.end()) {
++        return {};
++    }
++    return it->second;
++}
++
++Runtime::Runtime() {
++    std::lock_guard<std::mutex> lock(g_runtimeMutex);
++    g_runtimes.push_back(this);
++    g_primaryRuntime = this;
++}
++
++Runtime::~Runtime() {
++    shutdown();
++    std::lock_guard<std::mutex> lock(g_runtimeMutex);
++    g_runtimes.erase(std::remove(g_runtimes.begin(), g_runtimes.end(), this),
++                     g_runtimes.end());
++    if (g_primaryRuntime == this) {
++        g_primaryRuntime = g_runtimes.empty() ? nullptr : g_runtimes.back();
++    }
++}
++
++bool Runtime::initialize(std::string* error) {
++    if (m_initialized) {
++        return true;
++    }
++
++    try {
++        dxvk::Logger::initRtxLog();
++
++        m_instance = new dxvk::DxvkInstance();
++        if (m_instance->adapterCount() == 0) {
++            if (error) *error = "no Vulkan adapters available";
++            shutdown();
++            return false;
++        }
++        m_adapter = m_instance->enumAdapters(0);
++        if (m_adapter == nullptr) {
++            if (error) *error = "failed to enumerate Vulkan adapter 0";
++            shutdown();
++            return false;
++        }
++        const dxvk::DxvkDeviceFeatures features =
++            dxvk::createNativeDeviceFeatures(*m_adapter);
++        m_device = m_adapter->createDevice(m_instance, features);
++        if (m_device == nullptr) {
++            if (error) *error = "failed to create DxvkDevice";
++            shutdown();
++            return false;
++        }
++
++        m_context = new dxvk::RtxContext(m_device);
++        m_context->beginRecording(m_device->createCommandList());
++
++        // Request the raw world-position AOV so object queries can read exact
++        // hit positions without an extra readback of the final color target.
++        m_context->getResourceManager().setAovRequests(
++            1u << REMIXAPI_DXVK_COPY_RENDERING_OUTPUT_TYPE_WORLD_POSITION_RAW,
++            false);
++
++        dxvk::DxvkBufferCreateInfo aovBufferInfo{};
++        aovBufferInfo.size = sizeof(float) * 4;
++        aovBufferInfo.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
++        aovBufferInfo.stages = VK_PIPELINE_STAGE_TRANSFER_BIT |
++                               VK_PIPELINE_STAGE_HOST_BIT;
++        aovBufferInfo.access = VK_ACCESS_TRANSFER_WRITE_BIT |
++                               VK_ACCESS_HOST_READ_BIT;
++        m_aovReadback = m_device->createBuffer(
++            aovBufferInfo,
++            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
++            VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
++            VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
++            dxvk::DxvkMemoryStats::Category::RTXBuffer,
++            "HdRemix AOV Readback");
++        if (m_aovReadback == nullptr) {
++            if (error) *error = "failed to create AOV readback buffer";
++            shutdown();
++            return false;
++        }
++
++        if (!remixapi_dxvk_RegisterNativeDevice(
++                m_device.ptr(), static_cast<dxvk::DxvkContext*>(m_context.ptr()))) {
++            if (error) *error = "failed to register native Remix API device";
++            shutdown();
++            return false;
++        }
++
++        remixapi_InitializeLibraryInfo info{};
++        info.sType = REMIXAPI_STRUCT_TYPE_INITIALIZE_LIBRARY_INFO;
++        info.version = REMIXAPI_VERSION_MAKE(
++            REMIXAPI_VERSION_MAJOR, REMIXAPI_VERSION_MINOR, REMIXAPI_VERSION_PATCH);
++        const remixapi_ErrorCode code = remixapi_InitializeLibrary(&info, &m_api);
++        if (code != REMIXAPI_ERROR_CODE_SUCCESS) {
++            if (error) {
++                *error = "remixapi_InitializeLibrary failed with code " +
++                         std::to_string(static_cast<int>(code));
++            }
++            shutdown();
++            return false;
++        }
++
++        // Make sure shader compilation is not able to block a render frame
++        // unpredictably before the first viewport frame.
++        m_device->getCommon()->getRtxInitializer().waitForShaderPrewarm();
++
++        m_initialized = true;
++        m_configApplied = true;
++
++        // HdRemix editor defaults. Explicit values queued through
++        // hdremix_setconfigvariable are applied afterwards and win.
++        if (m_api.SetConfigVariable) {
++            m_api.SetConfigVariable("rtx.autoExposure.enabled", "0");
++            m_api.SetConfigVariable("rtx.userBrightness.userBrightness", "35");
++        }
++        for (const auto& entry : copyConfigValues()) {
++            if (m_api.SetConfigVariable) {
++                m_api.SetConfigVariable(entry.first.c_str(), entry.second.c_str());
++            }
++        }
++        return true;
++    } catch (const std::exception& e) {
++        if (error) *error = std::string("runtime initialization exception: ") + e.what();
++    } catch (...) {
++        if (error) *error = "runtime initialization unknown exception";
++    }
++    shutdown();
++    return false;
++}
++
++void Runtime::shutdown() {
++    if (m_initialized || m_device != nullptr || m_context != nullptr) {
++        // Release API objects while the device and context are still alive.
++        if (m_api.DestroyMesh || m_api.DestroyMaterial || m_api.DestroyLight || m_api.DestroyTexture) {
++            for (auto& entry : m_meshes) {
++                if (entry.second.handle && m_api.DestroyMesh) {
++                    m_api.DestroyMesh(entry.second.handle);
++                }
++            }
++            m_meshes.clear();
++            for (auto& entry : m_materials) {
++                if (entry.second.handle && m_api.DestroyMaterial) {
++                    m_api.DestroyMaterial(entry.second.handle);
++                }
++                destroyTextures(entry.second.textures);
++            }
++            m_materials.clear();
++            for (auto& entry : m_lights) {
++                if (entry.second.handle && m_api.DestroyLight) {
++                    m_api.DestroyLight(entry.second.handle);
++                }
++                if (entry.second.texture && m_api.DestroyTexture) {
++                    m_api.DestroyTexture(entry.second.texture);
++                }
++            }
++            m_lights.clear();
++            if (m_fallbackMaterial && m_api.DestroyMaterial) {
++                m_api.DestroyMaterial(m_fallbackMaterial);
++            }
++            m_fallbackMaterial = nullptr;
++            if (m_device != nullptr) {
++                m_device->waitForIdle();
++            }
++        }
++        if (m_api.Shutdown) {
++            m_api.Shutdown();
++        } else {
++            remixapi_dxvk_RegisterNativeDevice(nullptr, nullptr);
++        }
++        m_api = {};
++    }
++
++    if (m_device != nullptr) {
++        dxvk::shutdownNativeRuntime(m_device);
++    }
++    m_readback = dxvk::Rc<dxvk::DxvkBuffer>();
++    m_aovReadback = dxvk::Rc<dxvk::DxvkBuffer>();
++    m_target = dxvk::Rc<dxvk::DxvkImage>();
++    m_context = dxvk::Rc<dxvk::RtxContext>();
++    m_device = dxvk::Rc<dxvk::DxvkDevice>();
++    m_adapter = dxvk::Rc<dxvk::DxvkAdapter>();
++    m_instance = dxvk::Rc<dxvk::DxvkInstance>();
++    m_width = 0;
++    m_height = 0;
++    m_frame = 0;
++    m_initialized = false;
++    m_initError.clear();
++}
++
++bool Runtime::ensureTarget(uint32_t width, uint32_t height, std::string* error) {
++    if (width == 0 || height == 0) {
++        return false;
++    }
++    if (m_target != nullptr && m_readback != nullptr &&
++        m_width == width && m_height == height) {
++        return true;
++    }
++
++    m_device->waitForIdle();
++    m_readback = dxvk::Rc<dxvk::DxvkBuffer>();
++    m_target = dxvk::Rc<dxvk::DxvkImage>();
++
++    dxvk::DxvkImageCreateInfo imageInfo{};
++    imageInfo.type = VK_IMAGE_TYPE_2D;
++    imageInfo.format = VK_FORMAT_B8G8R8A8_SRGB;
++    imageInfo.flags = 0;
++    imageInfo.sampleCount = VK_SAMPLE_COUNT_1_BIT;
++    imageInfo.extent = {width, height, 1};
++    imageInfo.numLayers = 1;
++    imageInfo.mipLevels = 1;
++    imageInfo.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
++                      VK_IMAGE_USAGE_SAMPLED_BIT |
++                      VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
++                      VK_IMAGE_USAGE_TRANSFER_DST_BIT;
++    imageInfo.stages = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
++                       VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
++                       VK_PIPELINE_STAGE_TRANSFER_BIT;
++    imageInfo.access = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
++                       VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
++                       VK_ACCESS_SHADER_READ_BIT |
++                       VK_ACCESS_TRANSFER_READ_BIT |
++                       VK_ACCESS_TRANSFER_WRITE_BIT;
++    imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
++    imageInfo.layout = VK_IMAGE_LAYOUT_UNDEFINED;
++
++    m_target = m_device->createImage(
++        imageInfo, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
++        dxvk::DxvkMemoryStats::Category::RTXBuffer, "HdRemix Viewport Target");
++    if (m_target == nullptr) {
++        if (error) *error = "failed to create viewport target image";
++        return false;
++    }
++    m_context->changeImageLayout(m_target, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
++
++    const VkDeviceSize rowPitch = VkDeviceSize(width) * 4;
++    const VkDeviceSize slicePitch = rowPitch * height;
++    dxvk::DxvkBufferCreateInfo bufferInfo{};
++    bufferInfo.size = slicePitch;
++    bufferInfo.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
++    bufferInfo.stages = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_HOST_BIT;
++    bufferInfo.access = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_HOST_READ_BIT;
++    m_readback = m_device->createBuffer(
++        bufferInfo,
++        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
++        VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
++        VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
++        dxvk::DxvkMemoryStats::Category::RTXBuffer, "HdRemix Viewport Readback");
++    if (m_readback == nullptr) {
++        if (error) *error = "failed to create viewport readback buffer";
++        return false;
++    }
++
++    m_width = width;
++    m_height = height;
++    m_context->resetScreenResolution({width, height, 1});
++    return true;
++}
++
++remixapi_TextureHandle Runtime::createTexture(const std::string& path,
++                                              bool srgb,
++                                              std::string* error) {
++    if (path.empty() || !m_api.CreateTextureFromFile) {
++        return nullptr;
++    }
++    std::string resolvedPath = path;
++    std::string convertError;
++    if (!convertImageToKmg(path, srgb, resolvedPath, &convertError)) {
++        if (error) *error = convertError;
++        return nullptr;
++    }
++    const std::wstring wide = widenPath(resolvedPath);
++    remixapi_TextureHandle handle = nullptr;
++    const remixapi_ErrorCode code =
++        m_api.CreateTextureFromFile(wide.c_str(), &handle);
++    if (code != REMIXAPI_ERROR_CODE_SUCCESS || handle == nullptr) {
++        if (error) {
++            *error = "CreateTextureFromFile failed for '" + path + "' code " +
++                     std::to_string(static_cast<int>(code));
++        }
++        return nullptr;
++    }
++    return handle;
++}
++
++void Runtime::destroyTextures(std::vector<TextureSlot>& textures) {
++    if (m_api.DestroyTexture) {
++        for (auto& slot : textures) {
++            if (slot.handle) {
++                m_api.DestroyTexture(slot.handle);
++                slot.handle = nullptr;
++            }
++        }
++    }
++    textures.clear();
++}
++
++remixapi_MaterialHandle Runtime::createMaterial(
++    const MaterialData& data,
++    std::vector<TextureSlot>& textures,
++    std::string* error) {
++    remixapi_MaterialInfoOpaqueEXT opaque{};
++    opaque.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_EXT;
++    opaque.albedoConstant = toFloat3(data.diffuseColor);
++    opaque.roughnessConstant = data.roughness;
++    opaque.metallicConstant = data.metallic;
++    opaque.opacityConstant = data.opacity;
++    opaque.alphaTestType = 7; // VK_COMPARE_OP_ALWAYS
++    opaque.alphaReferenceValue = 0;
++    opaque.displaceIn = 0.0f;
++    opaque.displaceOut = 0.0f;
++
++    remixapi_MaterialInfo info{};
++    info.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO;
++    info.pNext = &opaque;
++    info.emissiveIntensity = data.emissiveIntensity > 0.0f ? 1.0f : 0.0f;
++    info.emissiveColorConstant = toFloat3(data.emissiveColorConstant);
++    info.filterMode = static_cast<uint8_t>(data.filterMode);
++    info.wrapModeU = static_cast<uint8_t>(data.wrapModeU);
++    info.wrapModeV = static_cast<uint8_t>(data.wrapModeV);
++
++    uint64_t hash = hashStrings({data.path, std::to_string(data.revision)});
++    if (hash == 0) {
++        hash = 0x4844524D584D4154ull;
++    }
++    info.hash = hash;
++
++    auto loadTexture = [&](const std::string& path,
++                           bool srgb,
++                           remixapi_TextureHandle& out) -> bool {
++        out = nullptr;
++        if (path.empty()) {
++            return true;
++        }
++        std::string texError;
++        remixapi_TextureHandle handle = createTexture(path, srgb, &texError);
++        if (handle == nullptr) {
++            if (error) {
++                *error = texError;
++            }
++            return false;
++        }
++        textures.push_back(TextureSlot{path, handle});
++        out = handle;
++        return true;
++    };
++
++    loadTexture(data.albedoTexture, true, info.albedoTexture);
++    loadTexture(data.normalTexture, false, info.normalTexture);
++    loadTexture(data.roughnessTexture, false, opaque.roughnessTexture);
++    loadTexture(data.metallicTexture, false, opaque.metallicTexture);
++    loadTexture(data.emissiveTexture, true, info.emissiveTexture);
++
++    remixapi_MaterialHandle handle = nullptr;
++    const remixapi_ErrorCode code = m_api.CreateMaterial(&info, &handle);
++    if (code != REMIXAPI_ERROR_CODE_SUCCESS || handle == nullptr) {
++        if (error) {
++            *error = "CreateMaterial failed for '" + data.path + "' code " +
++                     std::to_string(static_cast<int>(code));
++        }
++        destroyTextures(textures);
++        return nullptr;
++    }
++    return handle;
++}
++
++remixapi_MaterialHandle Runtime::ensureFallbackMaterial(std::string* error) {
++    if (m_fallbackMaterial != nullptr) {
++        return m_fallbackMaterial;
++    }
++    MaterialData fallback;
++    fallback.path = "__hdremix_fallback_material__";
++    fallback.revision = 1;
++    fallback.diffuseColor = GfVec3f(0.65f, 0.65f, 0.68f);
++    fallback.roughness = 0.65f;
++    fallback.metallic = 0.0f;
++    std::vector<TextureSlot> textures;
++    m_fallbackMaterial = createMaterial(fallback, textures, error);
++    if (m_fallbackMaterial == nullptr) {
++        destroyTextures(textures);
++    }
++    // The fallback is owned by m_fallbackMaterial and released explicitly in
++    // shutdown(); keeping a second entry in m_materials would destroy the
++    // same handle twice and corrupt the asset replacer heap.
++    return m_fallbackMaterial;
++}
++
++remixapi_MeshHandle Runtime::createMesh(const MeshData& mesh,
++                                        remixapi_MaterialHandle material,
++                                        std::string* error) {
++    if (mesh.vertices.empty() || mesh.indices.empty()) {
++        return nullptr;
++    }
++    remixapi_MeshInfoSurfaceTriangles surface{};
++    surface.vertices_values = mesh.vertices.data();
++    surface.vertices_count = mesh.vertices.size();
++    surface.indices_values = mesh.indices.data();
++    surface.indices_count = mesh.indices.size();
++    surface.material = material;
++
++    remixapi_MeshInfo info{};
++    info.sType = REMIXAPI_STRUCT_TYPE_MESH_INFO;
++    info.surfaces_values = &surface;
++    info.surfaces_count = 1;
++
++    remixapi_MeshHandle handle = nullptr;
++    const remixapi_ErrorCode code = m_api.CreateMesh(&info, &handle);
++    if (code != REMIXAPI_ERROR_CODE_SUCCESS || handle == nullptr) {
++        if (error) {
++            *error = "CreateMesh failed for '" + mesh.path + "' code " +
++                     std::to_string(static_cast<int>(code));
++        }
++        return nullptr;
++    }
++    return handle;
++}
++
++remixapi_LightHandle Runtime::createLight(const LightData& light,
++                                          remixapi_TextureHandle* texture,
++                                          std::string* error) {
++    *texture = nullptr;
++    if (!light.visible) {
++        return nullptr;
++    }
++
++    remixapi_LightInfo info{};
++    info.sType = REMIXAPI_STRUCT_TYPE_LIGHT_INFO;
++    info.hash = hashStrings({light.path, std::to_string(light.revision)});
++    if (info.hash == 0) {
++        info.hash = 0x4844524D584C4954ull;
++    }
++
++    // Extension structs must stay alive until CreateLight returns, including
++    // any values referenced by their pointer fields.
++    remixapi_LightInfoDomeEXT dome{};
++    remixapi_LightInfoUSDEXT usd{};
++    remixapi_Float3D color = toFloat3(light.color);
++    remixapi_Bool enableColorTemp = light.enableColorTemperature ? 1u : 0u;
++
++    if (light.isDome) {
++        dome.sType = REMIXAPI_STRUCT_TYPE_LIGHT_INFO_DOME_EXT;
++        dome.transform = toRemixTransform(light.transform);
++        dome.opacity = 1.0f;
++        dome.blendType = 0;
++        std::string domeTexturePath = light.textureFile;
++        bool generatedWhiteTexture = false;
++        if (domeTexturePath.empty()) {
++            // Remix only rasterizes a dome whose sky texture is present. USD
++            // color-only DomeLights need an explicit white sky texture so
++            // their radiance participates in lighting.
++            domeTexturePath = ensureWhiteDomeTextureFile();
++            generatedWhiteTexture = true;
++        }
++        if (!domeTexturePath.empty()) {
++            std::string texError;
++            dome.colorTexture = createTexture(domeTexturePath, true, &texError);
++            if (dome.colorTexture != nullptr) {
++                *texture = dome.colorTexture;
++            } else if (error && !generatedWhiteTexture) {
++                *error = texError;
++            }
++        }
++        const float radianceScale =
++            light.intensity * std::pow(2.0f, light.exposure);
++        info.pNext = &dome;
++        info.radiance = toFloat3(light.color * radianceScale);
++    } else {
++        remixapi_StructType lightType = REMIXAPI_STRUCT_TYPE_LIGHT_INFO_SPHERE_EXT;
++        if (light.type == TfToken("distantLight") || light.isSimple) {
++            lightType = REMIXAPI_STRUCT_TYPE_LIGHT_INFO_DISTANT_EXT;
++        } else if (light.type == TfToken("rectLight")) {
++            lightType = REMIXAPI_STRUCT_TYPE_LIGHT_INFO_RECT_EXT;
++        } else if (light.type == TfToken("diskLight")) {
++            lightType = REMIXAPI_STRUCT_TYPE_LIGHT_INFO_DISK_EXT;
++        } else if (light.type == TfToken("cylinderLight")) {
++            lightType = REMIXAPI_STRUCT_TYPE_LIGHT_INFO_CYLINDER_EXT;
++        }
++
++        usd.sType = REMIXAPI_STRUCT_TYPE_LIGHT_INFO_USD_EXT;
++        usd.pNext = nullptr;
++        usd.lightType = lightType;
++        usd.transform = toRemixTransform(light.transform);
++        usd.pRadius = &light.radius;
++        usd.pWidth = &light.width;
++        usd.pHeight = &light.height;
++        usd.pLength = &light.length;
++        usd.pAngleRadians = &light.angle;
++        usd.pEnableColorTemp = &enableColorTemp;
++        usd.pColor = &color;
++        usd.pColorTemp = &light.colorTemperature;
++        usd.pExposure = &light.exposure;
++        usd.pIntensity = &light.intensity;
++        usd.pConeAngleRadians = &light.coneAngle;
++        usd.pConeSoftness = &light.coneSoftness;
++        usd.pFocus = &light.focus;
++        usd.pVolumetricRadianceScale = &light.volumetricRadianceScale;
++        info.pNext = &usd;
++    }
++
++    remixapi_LightHandle handle = nullptr;
++    const remixapi_ErrorCode code = m_api.CreateLight(&info, &handle);
++    if (code != REMIXAPI_ERROR_CODE_SUCCESS || handle == nullptr) {
++        if (error) {
++            *error = "CreateLight failed for '" + light.path + "' code " +
++                     std::to_string(static_cast<int>(code));
++        }
++        if (*texture && m_api.DestroyTexture) {
++            m_api.DestroyTexture(*texture);
++            *texture = nullptr;
++        }
++        return nullptr;
++    }
++    return handle;
++}
++
++const MaterialData* Runtime::findMaterial(const SceneSnapshot& scene,
++                                          const std::string& path) const {
++    auto it = scene.materials.find(path);
++    if (it == scene.materials.end() || it->second == nullptr) {
++        return nullptr;
++    }
++    return it->second.get();
++}
++
++void Runtime::syncScene(const SceneSnapshot& scene, std::string* error) {
++    // Determine materials whose revision changed. Any mesh bound to them has
++    // to be recreated because Remix meshes capture the material handle.
++    std::vector<std::string> changedMaterials;
++    for (const auto& [path, data] : scene.materials) {
++        if (data == nullptr) {
++            continue;
++        }
++        auto it = m_materials.find(path);
++        if (it == m_materials.end() ||
++            it->second.revision != data->revision) {
++            changedMaterials.push_back(path);
++        }
++    }
++
++    // Drop all meshes which reference a changed/deleted material.
++    auto materialChanged = [&](const std::string& path) {
++        return std::find(changedMaterials.begin(), changedMaterials.end(), path) != changedMaterials.end();
++    };
++    for (auto it = m_meshes.begin(); it != m_meshes.end();) {
++        const std::string& matPath = it->second.materialPath;
++        const bool materialMissing = !matPath.empty() && scene.materials.find(matPath) == scene.materials.end();
++        if (materialChanged(matPath) || materialMissing) {
++            if (it->second.handle && m_api.DestroyMesh) {
++                m_api.DestroyMesh(it->second.handle);
++            }
++            it = m_meshes.erase(it);
++        } else {
++            ++it;
++        }
++    }
++
++    for (const auto& path : changedMaterials) {
++        auto it = m_materials.find(path);
++        if (it != m_materials.end()) {
++            if (it->second.handle && m_api.DestroyMaterial) {
++                m_api.DestroyMaterial(it->second.handle);
++            }
++            destroyTextures(it->second.textures);
++            m_materials.erase(it);
++        }
++        const auto& data = scene.materials.at(path);
++        RuntimeMaterial runtimeMaterial;
++        runtimeMaterial.revision = data->revision;
++        std::string matError;
++        runtimeMaterial.handle = createMaterial(*data, runtimeMaterial.textures, &matError);
++        if (runtimeMaterial.handle == nullptr) {
++            if (error && error->empty()) *error = matError;
++            continue;
++        }
++        m_materials.emplace(path, std::move(runtimeMaterial));
++    }
++
++    // Remove materials deleted from the scene.
++    for (auto it = m_materials.begin(); it != m_materials.end();) {
++        if (it->first == "__hdremix_fallback_material__") {
++            ++it;
++            continue;
++        }
++        if (scene.materials.find(it->first) == scene.materials.end()) {
++            if (it->second.handle && m_api.DestroyMaterial) {
++                m_api.DestroyMaterial(it->second.handle);
++            }
++            destroyTextures(it->second.textures);
++            it = m_materials.erase(it);
++        } else {
++            ++it;
++        }
++    }
++
++    // Meshes: create or recreate when geometry/material changed.
++    remixapi_MaterialHandle fallback = ensureFallbackMaterial(error);
++    for (const auto& [path, data] : scene.meshes) {
++        if (data == nullptr) {
++            continue;
++        }
++        remixapi_MaterialHandle material = nullptr;
++        uint64_t materialRevision = 0;
++        bool materialFound = false;
++        if (!data->materialPath.empty()) {
++            auto mit = scene.materials.find(data->materialPath);
++            if (mit != scene.materials.end() && mit->second != nullptr) {
++                materialRevision = mit->second->revision;
++                materialFound = true;
++                auto rmit = m_materials.find(data->materialPath);
++                if (rmit != m_materials.end()) {
++                    material = rmit->second.handle;
++                }
++            }
++        }
++        if (material == nullptr) {
++            material = fallback;
++            materialFound = false;
++        }
++
++        auto it = m_meshes.find(path);
++        const bool needCreate =
++            it == m_meshes.end() ||
++            it->second.revision != data->revision ||
++            it->second.materialPath != data->materialPath ||
++            it->second.materialRevision != materialRevision ||
++            (!materialFound && material == fallback && it->second.handle == nullptr);
++        if (needCreate) {
++            if (it != m_meshes.end() && it->second.handle && m_api.DestroyMesh) {
++                m_api.DestroyMesh(it->second.handle);
++            }
++            RuntimeMesh runtimeMesh;
++            runtimeMesh.revision = data->revision;
++            runtimeMesh.materialRevision = materialRevision;
++            runtimeMesh.materialPath = data->materialPath;
++            std::string meshError;
++            runtimeMesh.handle = createMesh(*data, material, &meshError);
++            if (runtimeMesh.handle == nullptr) {
++                if (error && error->empty()) *error = meshError;
++                if (it != m_meshes.end()) {
++                    m_meshes.erase(it);
++                }
++                continue;
++            }
++            m_meshes[path] = runtimeMesh;
++        }
++    }
++    // Remove meshes no longer present.
++    for (auto it = m_meshes.begin(); it != m_meshes.end();) {
++        if (scene.meshes.find(it->first) == scene.meshes.end()) {
++            if (it->second.handle && m_api.DestroyMesh) {
++                m_api.DestroyMesh(it->second.handle);
++            }
++            it = m_meshes.erase(it);
++        } else {
++            ++it;
++        }
++    }
++
++    // Lights.
++    for (const auto& [path, data] : scene.lights) {
++        if (data == nullptr) {
++            continue;
++        }
++        auto it = m_lights.find(path);
++        if (it != m_lights.end() && it->second.revision == data->revision) {
++            continue;
++        }
++        if (it != m_lights.end()) {
++            if (it->second.handle && m_api.DestroyLight) {
++                m_api.DestroyLight(it->second.handle);
++            }
++            if (it->second.texture && m_api.DestroyTexture) {
++                m_api.DestroyTexture(it->second.texture);
++            }
++            m_lights.erase(it);
++        }
++        RuntimeLight runtimeLight;
++        runtimeLight.revision = data->revision;
++        std::string lightError;
++        runtimeLight.handle = createLight(*data, &runtimeLight.texture, &lightError);
++        if (runtimeLight.handle == nullptr) {
++            if (error && error->empty()) *error = lightError;
++            continue;
++        }
++        m_lights.emplace(path, runtimeLight);
++    }
++    for (auto it = m_lights.begin(); it != m_lights.end();) {
++        if (scene.lights.find(it->first) == scene.lights.end()) {
++            if (it->second.handle && m_api.DestroyLight) {
++                m_api.DestroyLight(it->second.handle);
++            }
++            if (it->second.texture && m_api.DestroyTexture) {
++                m_api.DestroyTexture(it->second.texture);
++            }
++            it = m_lights.erase(it);
++        } else {
++            ++it;
++        }
++    }
++}
++
++void Runtime::renderLights(const SceneSnapshot& scene) {
++    for (const auto& [path, data] : scene.lights) {
++        if (data == nullptr || !data->visible) {
++            continue;
++        }
++        auto it = m_lights.find(path);
++        if (it != m_lights.end() && it->second.handle && m_api.DrawLightInstance) {
++            m_api.DrawLightInstance(it->second.handle);
++        }
++    }
++}
++
++void Runtime::renderInstances(const SceneSnapshot& scene) {
++    remixapi_InstanceInfo instance{};
++    instance.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_INFO;
++    instance.categoryFlags = 0;
++    instance.doubleSided = 0;
++
++    for (const auto& [path, data] : scene.meshes) {
++        if (data == nullptr || data->vertices.empty() || data->indices.empty()) {
++            continue;
++        }
++        auto meshIt = m_meshes.find(path);
++        if (meshIt == m_meshes.end() || meshIt->second.handle == nullptr) {
++            continue;
++        }
++        instance.mesh = meshIt->second.handle;
++        instance.doubleSided = data->doubleSided ? 1u : 0u;
++
++        remixapi_InstanceInfoObjectPickingEXT picking{};
++        picking.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_OBJECT_PICKING_EXT;
++        picking.pNext = nullptr;
++        picking.objectPickingValue = data->pickingValue ? data->pickingValue : 1u;
++        instance.pNext = &picking;
++
++        const auto& transforms = data->transforms;
++        // An empty transform list means the rprim is invisible (or an
++        // instancer produced zero instances); draw nothing in that case.
++        for (const GfMatrix4d& xf : transforms) {
++            instance.transform = toRemixTransform(xf);
++            if (m_api.DrawInstance) {
++                m_api.DrawInstance(&instance);
++            }
++        }
++    }
++}
++
++bool Runtime::setConfigVariable(const char* key, const char* value) {
++    if (!m_initialized || !m_api.SetConfigVariable || !key || !value) {
++        return false;
++    }
++    std::lock_guard<std::mutex> lock(m_apiMutex);
++    return m_api.SetConfigVariable(key, value) == REMIXAPI_ERROR_CODE_SUCCESS;
++}
++
++bool Runtime::requestObjectPicking(int left, int top, int right, int bottom) {
++    if (!m_initialized || !m_api.pick_RequestObjectPicking) {
++        return false;
++    }
++    std::lock_guard<std::mutex> lock(m_apiMutex);
++    remixapi_Rect2D region{};
++    region.left = left;
++    region.top = top;
++    region.right = right;
++    region.bottom = bottom;
++    struct UserData {
++        int ignored;
++    };
++    static UserData userData{};
++    auto callback = [](const uint32_t* values, uint32_t count, void* data) {
++        (void)data;
++        hdremixPickingDispatch(values, count);
++    };
++    return m_api.pick_RequestObjectPicking(&region, callback, &userData) ==
++           REMIXAPI_ERROR_CODE_SUCCESS;
++}
++
++bool Runtime::highlightObjects(const uint32_t* values, uint32_t count,
++                               uint8_t r, uint8_t g, uint8_t b) {
++    if (!m_initialized || !m_api.pick_HighlightObjects || !values) {
++        return false;
++    }
++    std::lock_guard<std::mutex> lock(m_apiMutex);
++    return m_api.pick_HighlightObjects(values, count, r, g, b) ==
++           REMIXAPI_ERROR_CODE_SUCCESS;
++}
++
++bool Runtime::readbackTarget(std::vector<uint8_t>& rgbaBottomUp,
++                             std::string* error) {
++    if (m_target == nullptr || m_readback == nullptr ||
++        m_context == nullptr || m_device == nullptr) {
++        return false;
++    }
++
++    const VkDeviceSize rowPitch = VkDeviceSize(m_width) * 4;
++    const VkDeviceSize slicePitch = rowPitch * m_height;
++
++    VkImageSubresourceLayers subresource{};
++    subresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
++    subresource.mipLevel = 0;
++    subresource.baseArrayLayer = 0;
++    subresource.layerCount = 1;
++
++    m_context->copyImageToBuffer(
++        m_readback, 0, rowPitch, slicePitch, m_target, subresource,
++        VkOffset3D{0, 0, 0}, VkExtent3D{m_width, m_height, 1});
++    m_context->emitMemoryBarrier(
++        0, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
++        VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
++    m_context->flushCommandList();
++    m_device->waitForIdle();
++
++    const uint8_t* pixels =
++        static_cast<const uint8_t*>(m_readback->mapPtr(0));
++    if (pixels == nullptr) {
++        if (error) *error = "failed to map readback buffer";
++        return false;
++    }
++
++    rgbaBottomUp.resize(size_t(m_width) * m_height * 4);
++    for (uint32_t yOut = 0; yOut < m_height; ++yOut) {
++        const uint32_t ySrc = m_height - 1 - yOut;
++        const uint8_t* srcRow = pixels + size_t(ySrc) * rowPitch;
++        uint8_t* dstRow = rgbaBottomUp.data() + size_t(yOut) * m_width * 4;
++        for (uint32_t x = 0; x < m_width; ++x) {
++            const uint8_t* src = srcRow + size_t(x) * 4;
++            uint8_t* dst = dstRow + size_t(x) * 4;
++            dst[0] = src[2]; // R
++            dst[1] = src[1]; // G
++            dst[2] = src[0]; // B
++            dst[3] = 255;    // A
++        }
++    }
++    return true;
++}
++
++bool Runtime::renderFrame(const SceneSnapshot& scene,
++                          const CameraState& camera,
++                          std::vector<uint8_t>& rgbaBottomUp,
++                          std::string* error) {
++    std::lock_guard<std::mutex> lock(m_apiMutex);
++    if (!m_initialized) {
++        if (error) *error = m_initError.empty() ? "runtime not initialized" : m_initError;
++        return false;
++    }
++    if (camera.width <= 0 || camera.height <= 0) {
++        return false;
++    }
++    if (!ensureTarget(static_cast<uint32_t>(camera.width),
++                      static_cast<uint32_t>(camera.height), error)) {
++        return false;
++    }
++
++    std::string syncError;
++    syncScene(scene, &syncError);
++    if (!syncError.empty() && error && error->empty()) {
++        *error = syncError;
++    }
++
++    m_device->incrementPresentCount();
++    const uint64_t frameId = m_device->getCurrentFrameId();
++
++    remixapi_CameraInfo cam{};
++    cam.sType = REMIXAPI_STRUCT_TYPE_CAMERA_INFO;
++    cam.pNext = nullptr;
++    cam.type = REMIXAPI_CAMERA_TYPE_WORLD;
++    std::memcpy(cam.view, camera.view, sizeof(cam.view));
++    std::memcpy(cam.projection, camera.projection, sizeof(cam.projection));
++    const remixapi_ErrorCode cameraCode = m_api.SetupCamera(&cam);
++    if (cameraCode != REMIXAPI_ERROR_CODE_SUCCESS) {
++        if (error) {
++            *error = "SetupCamera failed with code " +
++                     std::to_string(static_cast<int>(cameraCode));
++        }
++        return false;
++    }
++
++    renderLights(scene);
++    renderInstances(scene);
++
++    m_context->endFrame(frameId, m_target, true);
++    m_context->flushCommandList();
++    m_device->waitForIdle();
++    ++m_frame;
++
++    return readbackTarget(rgbaBottomUp, error);
++}
++
++bool Runtime::readWorldPosition(int x, int y,
++                                float& wx, float& wy, float& wz) {
++    std::lock_guard<std::mutex> lock(m_apiMutex);
++    if (!m_initialized || m_context == nullptr || m_device == nullptr ||
++        m_aovReadback == nullptr || m_width == 0 || m_height == 0) {
++        return false;
++    }
++    if (x < 0 || y < 0 || x >= static_cast<int>(m_width) ||
++        y >= static_cast<int>(m_height)) {
++        return false;
++    }
++
++    const dxvk::Resources::RaytracingOutput& rtOutput =
++        m_context->getResourceManager().getRaytracingOutput();
++    const dxvk::Rc<dxvk::DxvkImage>& image =
++        rtOutput.m_primaryWorldPositionRaw.image;
++    if (image == nullptr) {
++        return false;
++    }
++    const VkExtent3D rawExtent = image->info().extent;
++    if (rawExtent.width == 0 || rawExtent.height == 0) {
++        return false;
++    }
++    // Raw AOVs live in downscaled (render) resolution; request coordinates are
++    // in viewport/output pixels with top-left origin.
++    int rawX = static_cast<int>(
++        (static_cast<int64_t>(x) * rawExtent.width) / m_width);
++    int rawY = static_cast<int>(
++        (static_cast<int64_t>(y) * rawExtent.height) / m_height);
++    rawX = std::max(0, std::min(rawX, static_cast<int>(rawExtent.width) - 1));
++    rawY = std::max(0, std::min(rawY, static_cast<int>(rawExtent.height) - 1));
++
++    VkImageSubresourceLayers subresource{};
++    subresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
++    subresource.mipLevel = 0;
++    subresource.baseArrayLayer = 0;
++    subresource.layerCount = 1;
++
++    constexpr VkDeviceSize pixelSize = sizeof(float) * 4;
++    m_context->copyImageToBuffer(
++        m_aovReadback, 0, pixelSize, pixelSize, image, subresource,
++        VkOffset3D{rawX, rawY, 0}, VkExtent3D{1, 1, 1});
++    m_context->emitMemoryBarrier(
++        0, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
++        VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
++    m_context->flushCommandList();
++    m_device->waitForIdle();
++
++    const float* value = static_cast<const float*>(m_aovReadback->mapPtr(0));
++    if (value == nullptr) {
++        return false;
++    }
++    const float px = value[0];
++    const float py = value[1];
++    const float pz = value[2];
++    const float coverage = value[3];
++    if (!std::isfinite(px) || !std::isfinite(py) || !std::isfinite(pz) ||
++        coverage <= 0.0f) {
++        wx = 0.0f;
++        wy = 0.0f;
++        wz = 0.0f;
++        return true;
++    }
++    wx = px;
++    wy = py;
++    wz = pz;
++    return true;
++}
++
++Runtime* primaryRuntime() {
++    std::lock_guard<std::mutex> lock(g_runtimeMutex);
++    return g_primaryRuntime;
++}
++
++void forEachRuntime(const std::function<void(Runtime*)>& fn) {
++    std::vector<Runtime*> copy;
++    {
++        std::lock_guard<std::mutex> lock(g_runtimeMutex);
++        copy = g_runtimes;
++    }
++    for (Runtime* runtime : copy) {
++        if (runtime != nullptr) {
++            fn(runtime);
++        }
++    }
++}
++
++void queueConfigVariable(const char* key, const char* value) {
++    if (!key || !value || !*key) {
++        return;
++    }
++    recordConfigValue(key, value);
++    forEachRuntime([&](Runtime* runtime) {
++        if (runtime && runtime->isInitialized()) {
++            runtime->setConfigVariable(key, value);
++        }
++    });
++}
++
++} // namespace hdremix_linux
+diff --git a/src/hdremix-linux/hdremixRuntime.h b/src/hdremix-linux/hdremixRuntime.h
+new file mode 100644
+index 0000000..40710d1
+--- /dev/null
++++ b/src/hdremix-linux/hdremixRuntime.h
+@@ -0,0 +1,125 @@
++#pragma once
++
++#include "hdremixTypes.h"
++
++#include <functional>
++#include <memory>
++#include <mutex>
++#include <string>
++
++#include "dxvk_adapter.h"
++#include "dxvk_buffer.h"
++#include "dxvk_device.h"
++#include "dxvk_image.h"
++#include "dxvk_instance.h"
++#include "rtx_context.h"
++
++namespace hdremix_linux {
++
++struct CameraState {
++    float view[4][4] = {};
++    float projection[4][4] = {};
++    int width = 0;
++    int height = 0;
++};
++
++class Runtime {
++public:
++    Runtime();
++    ~Runtime();
++
++    Runtime(const Runtime&) = delete;
++    Runtime& operator=(const Runtime&) = delete;
++
++    bool initialize(std::string* error);
++    void shutdown();
++
++    bool isInitialized() const { return m_initialized; }
++
++    bool renderFrame(const SceneSnapshot& scene,
++                     const CameraState& camera,
++                     std::vector<uint8_t>& rgbaBottomUp,
++                     std::string* error);
++
++    bool setConfigVariable(const char* key, const char* value);
++    bool requestObjectPicking(int left, int top, int right, int bottom);
++    bool highlightObjects(const uint32_t* values, uint32_t count,
++                          uint8_t r, uint8_t g, uint8_t b);
++    bool readWorldPosition(int x, int y, float& wx, float& wy, float& wz);
++
++private:
++    struct TextureSlot {
++        std::string path;
++        remixapi_TextureHandle handle = nullptr;
++    };
++
++    struct RuntimeMaterial {
++        uint64_t revision = 0;
++        remixapi_MaterialHandle handle = nullptr;
++        std::vector<TextureSlot> textures;
++    };
++
++    struct RuntimeMesh {
++        uint64_t revision = 0;
++        uint64_t materialRevision = 0;
++        std::string materialPath;
++        remixapi_MeshHandle handle = nullptr;
++    };
++
++    struct RuntimeLight {
++        uint64_t revision = 0;
++        remixapi_LightHandle handle = nullptr;
++        remixapi_TextureHandle texture = nullptr;
++    };
++
++    bool ensureTarget(uint32_t width, uint32_t height, std::string* error);
++    remixapi_TextureHandle createTexture(const std::string& path,
++                                         bool srgb,
++                                         std::string* error);
++    void destroyTextures(std::vector<TextureSlot>& textures);
++    remixapi_MaterialHandle createMaterial(const MaterialData& data,
++                                           std::vector<TextureSlot>& textures,
++                                           std::string* error);
++    remixapi_MaterialHandle ensureFallbackMaterial(std::string* error);
++    remixapi_MeshHandle createMesh(const MeshData& mesh,
++                                   remixapi_MaterialHandle material,
++                                   std::string* error);
++    remixapi_LightHandle createLight(const LightData& light,
++                                     remixapi_TextureHandle* texture,
++                                     std::string* error);
++    void syncScene(const SceneSnapshot& scene, std::string* error);
++    void renderInstances(const SceneSnapshot& scene);
++    void renderLights(const SceneSnapshot& scene);
++    bool readbackTarget(std::vector<uint8_t>& rgbaBottomUp, std::string* error);
++    const MaterialData* findMaterial(const SceneSnapshot& scene,
++                                     const std::string& path) const;
++
++    dxvk::Rc<dxvk::DxvkInstance> m_instance;
++    dxvk::Rc<dxvk::DxvkAdapter> m_adapter;
++    dxvk::Rc<dxvk::DxvkDevice> m_device;
++    dxvk::Rc<dxvk::RtxContext> m_context;
++    dxvk::Rc<dxvk::DxvkImage> m_target;
++    dxvk::Rc<dxvk::DxvkBuffer> m_readback;
++    dxvk::Rc<dxvk::DxvkBuffer> m_aovReadback;
++    mutable std::mutex m_apiMutex;
++
++    remixapi_Interface m_api{};
++    bool m_initialized = false;
++    std::string m_initError;
++    uint32_t m_width = 0;
++    uint32_t m_height = 0;
++    uint64_t m_frame = 0;
++    bool m_configApplied = false;
++
++    remixapi_MaterialHandle m_fallbackMaterial = nullptr;
++
++    std::map<std::string, RuntimeMaterial> m_materials;
++    std::map<std::string, RuntimeMesh> m_meshes;
++    std::map<std::string, RuntimeLight> m_lights;
++};
++
++Runtime* primaryRuntime();
++void forEachRuntime(const std::function<void(Runtime*)>& fn);
++void queueConfigVariable(const char* key, const char* value);
++
++} // namespace hdremix_linux
+diff --git a/src/hdremix-linux/hdremixTypes.h b/src/hdremix-linux/hdremixTypes.h
+new file mode 100644
+index 0000000..766ab00
+--- /dev/null
++++ b/src/hdremix-linux/hdremixTypes.h
+@@ -0,0 +1,166 @@
++// Linux native HdRemix render delegate integration types.
++#pragma once
++
++#include <cstdint>
++#include <map>
++#include <memory>
++#include <mutex>
++#include <string>
++#include <vector>
++
++#include <pxr/pxr.h>
++#include <pxr/base/gf/matrix4d.h>
++#include <pxr/base/gf/vec3f.h>
++#include <pxr/base/tf/token.h>
++#include <pxr/usd/sdf/path.h>
++#include <pxr/imaging/hd/renderDelegate.h>
++
++#include <remix/remix_c.h>
++
++PXR_NAMESPACE_USING_DIRECTIVE
++
++namespace hdremix_linux {
++
++struct MaterialData {
++    std::string path;
++    std::string scenePath;
++    uint64_t revision = 0;
++
++    GfVec3f diffuseColor{0.8f, 0.8f, 0.8f};
++    float roughness = 0.5f;
++    float metallic = 0.0f;
++    float opacity = 1.0f;
++    float opacityThreshold = 0.0f;
++    float emissiveIntensity = 0.0f;
++    GfVec3f emissiveColor{0.0f, 0.0f, 0.0f};
++    GfVec3f emissiveColorConstant{0.0f, 0.0f, 0.0f};
++
++    std::string albedoTexture;
++    std::string normalTexture;
++    std::string roughnessTexture;
++    std::string metallicTexture;
++    std::string emissiveTexture;
++
++    int filterMode = 1; // linear
++    int wrapModeU = 1;  // repeat
++    int wrapModeV = 1;
++};
++
++struct MeshData {
++    std::string path;
++    std::string scenePath;
++    uint64_t revision = 0;
++    uint32_t pickingValue = 0;
++
++    std::string materialPath;
++    uint64_t materialRevision = 0;
++
++    std::vector<remixapi_HardcodedVertex> vertices;
++    std::vector<uint32_t> indices;
++    std::vector<GfMatrix4d> transforms;
++    bool doubleSided = false;
++};
++
++struct LightData {
++    std::string path;
++    std::string scenePath;
++    uint64_t revision = 0;
++    TfToken type;
++    GfMatrix4d transform{1.0};
++
++    bool visible = true;
++    bool isDome = false;
++    bool isSimple = false;
++
++    // Raw Hydra/USD light parameters (forwarded as remixapi_LightInfoUSDEXT).
++    float intensity = 1.0f;
++    float exposure = 0.0f;
++    float radius = 0.5f;
++    float width = 1.0f;
++    float height = 1.0f;
++    float length = 1.0f;
++    float angle = 0.0f;
++    float coneAngle = 0.0f;
++    float coneSoftness = 0.0f;
++    float focus = 0.0f;
++    float volumetricRadianceScale = 1.0f;
++    float colorTemperature = 6500.0f;
++    bool enableColorTemperature = false;
++    bool normalize = false;
++    GfVec3f color{1.0f, 1.0f, 1.0f};
++    GfVec3f diffuse{1.0f, 1.0f, 1.0f};
++    GfVec3f specular{1.0f, 1.0f, 1.0f};
++    std::string textureFile;
++};
++
++struct SceneSnapshot {
++    std::map<std::string, std::shared_ptr<const MaterialData>> materials;
++    std::map<std::string, std::shared_ptr<const MeshData>> meshes;
++    std::map<std::string, std::shared_ptr<const LightData>> lights;
++    uint64_t version = 0;
++};
++
++struct RenderParam : public pxr::HdRenderParam {
++    mutable std::mutex mutex;
++    std::map<std::string, std::shared_ptr<const MaterialData>> materials;
++    std::map<std::string, std::shared_ptr<const MeshData>> meshes;
++    std::map<std::string, std::shared_ptr<const LightData>> lights;
++    uint64_t version = 0;
++
++    void setMaterial(const std::string& path,
++                     std::shared_ptr<const MaterialData> material) {
++        std::lock_guard<std::mutex> lock(mutex);
++        materials[path] = std::move(material);
++        ++version;
++    }
++
++    void removeMaterial(const std::string& path) {
++        std::lock_guard<std::mutex> lock(mutex);
++        if (materials.erase(path) != 0) {
++            ++version;
++        }
++    }
++
++    void setMesh(const std::string& path,
++                 std::shared_ptr<const MeshData> mesh) {
++        std::lock_guard<std::mutex> lock(mutex);
++        meshes[path] = std::move(mesh);
++        ++version;
++    }
++
++    void removeMesh(const std::string& path) {
++        std::lock_guard<std::mutex> lock(mutex);
++        if (meshes.erase(path) != 0) {
++            ++version;
++        }
++    }
++
++    void setLight(const std::string& path,
++                  std::shared_ptr<const LightData> light) {
++        std::lock_guard<std::mutex> lock(mutex);
++        lights[path] = std::move(light);
++        ++version;
++    }
++
++    void removeLight(const std::string& path) {
++        std::lock_guard<std::mutex> lock(mutex);
++        if (lights.erase(path) != 0) {
++            ++version;
++        }
++    }
++
++    SceneSnapshot snapshot() const {
++        std::lock_guard<std::mutex> lock(mutex);
++        SceneSnapshot result;
++        result.materials = materials;
++        result.meshes = meshes;
++        result.lights = lights;
++        result.version = version;
++        return result;
++    }
++};
++
++uint32_t registerPickingPath(const std::string& path);
++std::string lookupPickingPath(uint32_t value);
++
++} // namespace hdremix_linux
+diff --git a/src/hdremix-linux/plugInfo.json b/src/hdremix-linux/plugInfo.json
+new file mode 100644
+index 0000000..e8eeb26
+--- /dev/null
++++ b/src/hdremix-linux/plugInfo.json
+@@ -0,0 +1,25 @@
++{
++    "Includes": [
++        "usd/plugins/*/resources/"
++    ],
++    "Plugins": [
++        {
++            "Info": {
++                "Types": {
++                    "HdRemixRendererPlugin": {
++                        "bases": [
++                            "HdRendererPlugin"
++                        ],
++                        "displayName": "Remix",
++                        "priority": -100
++                    }
++                }
++            },
++            "LibraryPath": "HdRemix.so",
++            "Name": "HdRemix",
++            "ResourcePath": ".",
++            "Root": ".",
++            "Type": "library"
++        }
++    ]
++}

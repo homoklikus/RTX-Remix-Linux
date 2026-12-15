@@ -9,7 +9,9 @@
 #   RTX_REMIX_DATA_DIR   - katalog na duże dane (domyślnie <root>/.data)
 #   RTX_REMIX_GPU        - indeks GPU NVIDIA do użycia (domyślnie 0)
 
-set -euo pipefail
+# Plik jest dolaczany przez `source`, rowniez w interaktywnym terminalu, wiec
+# nie zmienia opcji powloki (set -e/-u zamykaloby terminal uzytkownika przy
+# pierwszym bledzie - audyt W10). Skrypty wywolujace maja wlasne `set -euo`.
 
 if [[ -n "${RTX_REMIX_ENV_LOADED:-}" ]]; then
     return 0

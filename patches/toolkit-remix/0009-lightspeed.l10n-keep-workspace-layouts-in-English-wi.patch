@@ -1,0 +1,303 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RTX Remix Linux port <port@localhost>
+Date: Wed, 16 Dec 2026 00:14:43 +0100
+Subject: [PATCH 09/11] lightspeed.l10n: keep workspace layouts in English
+ window titles
+
+The UI hook replaced window titles with their translation, so a layout saved
+in Polish named windows the English build could not find, and Polish layouts
+failed to restore English windows. Window titles are now remembered by their
+English source: ui.Workspace get_window/show_window/dump_workspace/
+restore_workspace translate between the source title and the displayed one
+(audit W9). Adds TestWorkspaceTitles.
+---
+ .../l10n/tests/unit/test_ui_hook.py           |  55 +++++++-
+ .../lightspeed/l10n/ui_hook.py                | 130 +++++++++++++++---
+ 2 files changed, 168 insertions(+), 17 deletions(-)
+
+diff --git a/source/extensions/lightspeed.l10n/lightspeed/l10n/tests/unit/test_ui_hook.py b/source/extensions/lightspeed.l10n/lightspeed/l10n/tests/unit/test_ui_hook.py
+index b97d33a..61902c9 100644
+--- a/source/extensions/lightspeed.l10n/lightspeed/l10n/tests/unit/test_ui_hook.py
++++ b/source/extensions/lightspeed.l10n/lightspeed/l10n/tests/unit/test_ui_hook.py
+@@ -3,8 +3,9 @@
+ * SPDX-License-Identifier: Apache-2.0
+ """
+ 
+-"""Testy przechwytywania tekstów `omni.ui`."""
++"""Tests of the `omni.ui` text interception."""
+ 
++import omni.kit.app
+ import omni.kit.test
+ import omni.ui as ui
+ 
+@@ -101,3 +102,55 @@ class TestUiHook(omni.kit.test.AsyncTestCase):
+         # Assert
+         self.assertEqual("Pokaż dzienniki", source)
+         self.assertEqual("Pokaż dzienniki", displayed)
++
++
++class TestWorkspaceTitles(omni.kit.test.AsyncTestCase):
++    """Window titles are identifiers: lookups must work with source titles."""
++
++    async def setUp(self):
++        _catalog.set_active_language("pl")
++        _ui_hook.install_ui_hooks()
++        self._window = None
++
++    async def tearDown(self):
++        if self._window is not None:
++            self._window.destroy()
++            self._window = None
++        _ui_hook.uninstall_ui_hooks()
++        _catalog.set_active_language("en")
++
++    async def test_window_title_property_returns_source_title(self):
++        # Arrange
++        self._window = ui.Window("Layers", width=200, height=100)
++
++        # Act
++        title = self._window.title
++
++        # Assert
++        self.assertEqual("Layers", title)
++
++    async def test_workspace_get_window_accepts_source_title(self):
++        # Arrange
++        self._window = ui.Window("Layers", width=200, height=100)
++        await omni.kit.app.get_app().next_update_async()
++
++        # Act
++        found = ui.Workspace.get_window("Layers")
++
++        # Assert
++        self.assertIsNotNone(found)
++
++    async def test_layout_titles_round_trip_to_source_titles(self):
++        # Arrange
++        _ui_hook._remember_window_title("Layers")
++        displayed = _ui_hook._display_title("Layers")
++        layout = [{"title": displayed, "children": [{"title": "DockSpace"}]}]
++
++        # Act
++        stored = _ui_hook._map_layout_titles(layout, _ui_hook._source_title)
++        restored = _ui_hook._map_layout_titles(stored, _ui_hook._display_title)
++
++        # Assert
++        self.assertEqual("Layers", stored[0]["title"])
++        self.assertEqual("DockSpace", stored[0]["children"][0]["title"])
++        self.assertEqual(displayed, restored[0]["title"])
+diff --git a/source/extensions/lightspeed.l10n/lightspeed/l10n/ui_hook.py b/source/extensions/lightspeed.l10n/lightspeed/l10n/ui_hook.py
+index 0c770c7..eb80862 100644
+--- a/source/extensions/lightspeed.l10n/lightspeed/l10n/ui_hook.py
++++ b/source/extensions/lightspeed.l10n/lightspeed/l10n/ui_hook.py
+@@ -14,13 +14,13 @@
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ 
+-Przechwytywanie tekstów widgetów `omni.ui` i ich tłumaczenie.
++Interception and translation of `omni.ui` widget texts.
+ 
+-Zamiast modyfikować setki rozszerzeń, podmieniamy klasy widgetów na podklasy,
+-które tłumaczą teksty przy tworzeniu i przy zmianie właściwości. Oryginalny
+-tekst jest zapamiętywany w instancji, więc odczyt `text`/`title` zwraca zawsze
+-wartość źródłową, a nie wyświetlaną. Pola edytowalne nie są tłumaczone wcale,
+-żeby nie zmieniać danych wpisywanych przez użytkownika.
++Instead of modifying hundreds of extensions, the widget classes are replaced
++with subclasses that translate texts on creation and on property changes. The
++source text is kept on the instance, so reading `text`/`title` always returns
++the source value, not the displayed one. Editable fields are never translated,
++so data typed by the user is not changed.
+ """
+ 
+ from __future__ import annotations
+@@ -32,7 +32,7 @@ import carb
+ from . import fonts
+ from .catalog import tr
+ 
+-# Klasa widgetu -> (indeks argumentu pozycyjnego z tekstem, właściwości z tekstem).
++# Widget class -> (index of the positional text argument, text properties).
+ TEXT_WIDGETS: dict[str, tuple[int | None, tuple[str, ...]]] = {
+     "Label": (0, ("text",)),
+     "Button": (0, ("text",)),
+@@ -45,10 +45,10 @@ TEXT_WIDGETS: dict[str, tuple[int | None, tuple[str, ...]]] = {
+     "Window": (0, ("title",)),
+ }
+ 
+-# Właściwości tekstowe wspólne dla wszystkich widgetów.
++# Text properties shared by all widgets.
+ TOOLTIP_PARAM = "tooltip"
+ 
+-# Widgety, w których tekst jest danymi użytkownika — nigdy nie tłumaczymy.
++# Widgets whose text is user data - never translated.
+ EDITABLE_WIDGETS = {"StringField", "TextEditor", "IntField", "FloatField", "MultiField", "ColorWidget"}
+ 
+ _ORIGINAL_CLASSES: dict[str, type] = {}
+@@ -56,19 +56,19 @@ _INSTALLED = False
+ 
+ 
+ def translated(text):
+-    """Tłumaczy tekst, jeśli to napis (inne typy zwraca bez zmian)."""
++    """Translates text values (other types are returned unchanged)."""
+     if not isinstance(text, str):
+         return text
+     return fonts.to_display(tr(text))
+ 
+ 
+ def _source_attr(name: str) -> str:
+-    """Nazwa atrybutu przechowującego oryginalny tekst właściwości."""
++    """Name of the attribute that stores the source text of a property."""
+     return f"_l10n_source_{name}"
+ 
+ 
+ def _translate_positional(args: tuple, index: int | None) -> tuple:
+-    """Tłumaczy argument pozycyjny o podanym indeksie."""
++    """Translates the positional argument at the given index."""
+     if index is None or index >= len(args) or not isinstance(args[index], str):
+         return args
+     new_value = translated(args[index])
+@@ -79,8 +79,84 @@ def _translate_positional(args: tuple, index: int | None) -> tuple:
+     return tuple(result)
+ 
+ 
++# Window titles are window identifiers in omni.ui: ui.Workspace.get_window(),
++# show_window() and saved layouts (dump_workspace/restore_workspace) refer to
++# windows by title. Translating titles therefore needs a two-way mapping, or
++# quick layouts and stored layouts stop finding windows in a translated UI
++# (audit W9). Display title -> source (English) title:
++_WINDOW_TITLE_SOURCES: dict[str, str] = {}
++_ORIGINAL_WORKSPACE = None
++
++
++def _remember_window_title(source: str) -> None:
++    display = translated(source)
++    if display != source:
++        _WINDOW_TITLE_SOURCES[display] = source
++
++
++def _display_title(title):
++    return translated(title) if isinstance(title, str) else title
++
++
++def _source_title(title):
++    if not isinstance(title, str):
++        return title
++    return _WINDOW_TITLE_SOURCES.get(title, title)
++
++
++def _map_layout_titles(layout, mapper):
++    """Returns a copy of a workspace layout with every window title mapped."""
++    if isinstance(layout, list):
++        return [_map_layout_titles(item, mapper) for item in layout]
++    if isinstance(layout, dict):
++        result = {}
++        for key, value in layout.items():
++            if key == "title" and isinstance(value, str):
++                result[key] = mapper(value)
++            else:
++                result[key] = _map_layout_titles(value, mapper)
++        return result
++    return layout
++
++
++def _make_localized_workspace(base: type) -> type:
++    """Workspace whose title-based lookups accept source and translated titles."""
++
++    class _LocalizedWorkspace(base):
++        @staticmethod
++        def get_window(title, *args, **kwargs):
++            window = base.get_window(title, *args, **kwargs)
++            if window is None and isinstance(title, str):
++                display = _display_title(title)
++                if display != title:
++                    window = base.get_window(display, *args, **kwargs)
++            return window
++
++        @staticmethod
++        def show_window(title, *args, **kwargs):
++            if isinstance(title, str) and base.get_window(title) is None:
++                display = _display_title(title)
++                if display != title and base.get_window(display) is not None:
++                    title = display
++            return base.show_window(title, *args, **kwargs)
++
++        @staticmethod
++        def dump_workspace(*args, **kwargs):
++            # Layouts are stored with source titles so they keep working after
++            # a language change.
++            return _map_layout_titles(base.dump_workspace(*args, **kwargs), _source_title)
++
++        @staticmethod
++        def restore_workspace(layout, *args, **kwargs):
++            return base.restore_workspace(_map_layout_titles(layout, _display_title), *args, **kwargs)
++
++    _LocalizedWorkspace.__name__ = base.__name__
++    _LocalizedWorkspace.__qualname__ = base.__qualname__
++    return _LocalizedWorkspace
++
++
+ def _make_localized_class(base: type, positional: int | None, names: tuple[str, ...], editable: bool) -> type:
+-    """Tworzy podklasę widgetu tłumaczącą teksty i właściwości."""
++    """Creates a widget subclass that translates texts and properties."""
+ 
+     class _LocalizedWidget(base):
+         def __init__(self, *args, **kwargs):
+@@ -91,8 +167,15 @@ def _make_localized_class(base: type, positional: int | None, names: tuple[str,
+                 value = kwargs.get(name)
+                 if isinstance(value, str):
+                     setattr(self, _source_attr(name), value)
++                    if base.__name__ == "Window" and name == "title":
++                        _remember_window_title(value)
+             if positional is not None and positional < len(args) and isinstance(args[positional], str):
+-                setattr(self, _source_attr("text"), args[positional])
++                # The positional text belongs to the first text property of the
++                # widget ("title" for Window, "text" for Label/Button...), so the
++                # property getter returns the source text for both forms.
++                setattr(self, _source_attr(names[0] if names else "text"), args[positional])
++                if base.__name__ == "Window":
++                    _remember_window_title(args[positional])
+             args = _translate_positional(args, positional)
+             kwargs = dict(kwargs)
+             for name in names:
+@@ -145,7 +228,7 @@ def _make_localized_class(base: type, positional: int | None, names: tuple[str,
+ 
+ 
+ def install_ui_hooks() -> None:
+-    """Podmienia klasy widgetów `omni.ui` na wersje tłumaczące teksty."""
++    """Replaces `omni.ui` widget classes with text-translating versions."""
+     global _INSTALLED
+     if _INSTALLED:
+         return
+@@ -170,12 +253,23 @@ def install_ui_hooks() -> None:
+         _ORIGINAL_CLASSES[class_name] = base
+         setattr(ui, class_name, localized)
+ 
++    global _ORIGINAL_WORKSPACE
++    workspace = getattr(ui, "Workspace", None)
++    if workspace is not None:
++        try:
++            localized_workspace = _make_localized_workspace(workspace)
++        except (TypeError, RuntimeError) as exc:
++            carb.log_warn(f"[lightspeed.l10n] Cannot localize omni.ui.Workspace: {exc}")
++        else:
++            _ORIGINAL_WORKSPACE = workspace
++            ui.Workspace = localized_workspace
++
+     _INSTALLED = True
+     carb.log_info(f"[lightspeed.l10n] Installed UI hooks for {len(_ORIGINAL_CLASSES)} widget classes.")
+ 
+ 
+ def uninstall_ui_hooks() -> None:
+-    """Przywraca oryginalne klasy widgetów `omni.ui`."""
++    """Restores the original `omni.ui` widget classes."""
+     global _INSTALLED
+     if not _INSTALLED:
+         return
+@@ -186,4 +280,8 @@ def uninstall_ui_hooks() -> None:
+     for class_name, base in _ORIGINAL_CLASSES.items():
+         setattr(ui, class_name, base)
+     _ORIGINAL_CLASSES.clear()
++    global _ORIGINAL_WORKSPACE
++    if _ORIGINAL_WORKSPACE is not None:
++        ui.Workspace = _ORIGINAL_WORKSPACE
++        _ORIGINAL_WORKSPACE = None
+     _INSTALLED = False

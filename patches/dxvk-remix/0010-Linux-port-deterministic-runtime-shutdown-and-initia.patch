@@ -1,0 +1,135 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Mon, 14 Dec 2026 18:15:19 +0100
+Subject: [PATCH 10/30] Linux port: deterministic runtime shutdown and
+ initialized shader counter
+
+Two bugs blocked rendering and shutdown:
+
+- DxvkStateCache::m_workerCompilingRemixShaders was an uninitialised
+  std::atomic<uint32_t>. A garbage value made RtxContext believe async
+  shader compilation was always in progress, so injectRTX skipped every
+  frame. Initialised to 0.
+- On Windows D3D9DeviceEx::~D3D9DeviceEx calls waitForIdle() and
+  DxvkObjects::onDestroy(). Without an equivalent on Linux, retained
+  RtxContext references kept the device alive, its threads outlived
+  process statics and Metrics::ShaderCompileScope hit a heap-use-after-free
+  (found with AddressSanitizer). Added shutdownNativeRuntime() which
+  performs the same teardown idempotently; the device probe and the
+  offscreen renderer call it before releasing the device.
+---
+ src/dxvk/dxvk_native_runtime.cpp | 35 ++++++++++++++++++++++++++++++++
+ src/dxvk/dxvk_native_runtime.h   | 30 +++++++++++++++++++++++++++
+ src/dxvk/dxvk_state_cache.h      |  6 +++++-
+ src/dxvk/meson.build             |  2 ++
+ 4 files changed, 72 insertions(+), 1 deletion(-)
+ create mode 100644 src/dxvk/dxvk_native_runtime.cpp
+ create mode 100644 src/dxvk/dxvk_native_runtime.h
+
+diff --git a/src/dxvk/dxvk_native_runtime.cpp b/src/dxvk/dxvk_native_runtime.cpp
+new file mode 100644
+index 0000000..04f4e05
+--- /dev/null
++++ b/src/dxvk/dxvk_native_runtime.cpp
+@@ -0,0 +1,35 @@
++#include "dxvk_native_runtime.h"
++
++#include <mutex>
++#include <unordered_set>
++
++#include "util/log/log.h"
++
++namespace dxvk {
++
++  namespace {
++    std::mutex g_mutex;
++    std::unordered_set<const DxvkDevice*> g_shutdownDevices;
++  }
++
++  void shutdownNativeRuntime(const Rc<DxvkDevice>& device) {
++    if (device == nullptr) {
++      return;
++    }
++
++    {
++      std::lock_guard<std::mutex> lock(g_mutex);
++      if (!g_shutdownDevices.insert(device.ptr()).second) {
++        return;
++      }
++    }
++
++    Logger::info("Zamykanie natywnego runtime RTX (waitForIdle + onDestroy)");
++
++    device->waitForIdle();
++    device->getCommon()->onDestroy();
++
++    Logger::info("Natywny runtime RTX zamkniety");
++  }
++
++}
+diff --git a/src/dxvk/dxvk_native_runtime.h b/src/dxvk/dxvk_native_runtime.h
+new file mode 100644
+index 0000000..ea95584
+--- /dev/null
++++ b/src/dxvk/dxvk_native_runtime.h
+@@ -0,0 +1,30 @@
++/*
++* Zamkniecie natywnego runtime RTX Remix (Linux, bez D3D9).
++*
++* Na Windows `D3D9DeviceEx::~D3D9DeviceEx` wykonuje:
++*   m_dxvkDevice->waitForIdle();
++*   m_dxvkDevice->getCommon()->onDestroy();
++* `DxvkObjects::onDestroy()` zatrzymuje i czeka na watki (prewarming shaderow,
++* strumien komend, geometria, mody), anuluje ladowanie assetow i zwalnia
++* zachowane konteksty. Bez tego kroku trzymany kontekst utrzymuje licznik
++* referencji DxvkDevice, urzadzenie nigdy nie jest niszczone, a watki
++* kompilacji shaderow przezywaja statyki procesu (uzycie po zwolnieniu).
++*
++* Host natywny (renderer offscreen, aplikacja) powinien wywolac te funkcje
++* przed zwolnieniem Rc<DxvkDevice>.
++*/
++#pragma once
++
++#include "dxvk_device.h"
++
++namespace dxvk {
++
++  /**
++   * \brief Zamyka podsystemy RTX przed zwolnieniem urzadzenia
++   *
++   * Odpowiednik zachowania `D3D9DeviceEx::~D3D9DeviceEx` na Linuksie.
++   * Funkcja jest idempotentna dla danego urzadzenia.
++   */
++  void shutdownNativeRuntime(const Rc<DxvkDevice>& device);
++
++}
+diff --git a/src/dxvk/dxvk_state_cache.h b/src/dxvk/dxvk_state_cache.h
+index 41d2fcb..2100a47 100644
+--- a/src/dxvk/dxvk_state_cache.h
++++ b/src/dxvk/dxvk_state_cache.h
+@@ -185,7 +185,11 @@ namespace dxvk {
+     // NV-DXVK end
+     std::atomic<uint32_t>             m_workerBusy;
+     // NV-DXVK start
+-    std::atomic<uint32_t>             m_workerCompilingRemixShaders;
++    // Liczba zakolejkowanych kompilacji shaderow Remix. Bez jawnej
++    // inicjalizacji std::atomic<uint32_t> ma niezdefiniowana wartosc
++    // (przed C++20), przez co RtxContext uznawal, ze kompilacja trwa
++    // i nigdy nie rozpoczynal ray tracingu.
++    std::atomic<uint32_t>             m_workerCompilingRemixShaders{0};
+     // NV-DXVK end
+     std::vector<dxvk::thread>         m_workerThreads;
+ 
+diff --git a/src/dxvk/meson.build b/src/dxvk/meson.build
+index b18e415..f74424a 100644
+--- a/src/dxvk/meson.build
++++ b/src/dxvk/meson.build
+@@ -81,6 +81,8 @@ dxvk_src = files([
+   'dxvk_descriptor.cpp',
+   'dxvk_descriptor.h',
+   'dxvk_device.cpp',
++  'dxvk_native_runtime.cpp',
++  'dxvk_native_runtime.h',
+   'dxvk_device.h',
+   'dxvk_device_filter.cpp',
+   'dxvk_device_filter.h',

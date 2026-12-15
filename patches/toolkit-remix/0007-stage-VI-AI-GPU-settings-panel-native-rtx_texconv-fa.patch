@@ -1,0 +1,2762 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RTX Remix Linux port <port@localhost>
+Date: Tue, 15 Dec 2026 13:31:12 +0100
+Subject: [PATCH 07/11] stage VI: AI/GPU settings panel, native rtx_texconv
+ fallback and PL/EN catalog
+
+---
+ .../config/extension.toml                     |   9 +
+ .../hdremix/renderer_settings/ai_settings.py  | 511 ++++++++++++++
+ .../renderer_settings/ai_settings_panel.py    | 154 ++++
+ .../hdremix/renderer_settings/preferences.py  |  14 +
+ .../renderer_settings/settings_bridge.py      |  41 ++
+ .../lightspeed.l10n/data/l10n/en.json         | 666 +++++++++++++++++-
+ .../lightspeed.l10n/data/l10n/pl.json         | 113 +++
+ .../omni/flux/nvtt/core/library.py            | 173 ++++-
+ 8 files changed, 1657 insertions(+), 24 deletions(-)
+ create mode 100644 source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py
+ create mode 100644 source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings_panel.py
+
+diff --git a/source/extensions/lightspeed.hdremix.renderer_settings/config/extension.toml b/source/extensions/lightspeed.hdremix.renderer_settings/config/extension.toml
+index 7d5fef4..9645a86 100644
+--- a/source/extensions/lightspeed.hdremix.renderer_settings/config/extension.toml
++++ b/source/extensions/lightspeed.hdremix.renderer_settings/config/extension.toml
+@@ -36,6 +36,15 @@ persistent.exts."lightspeed.hdremix.renderer_settings".dlssNeuralRenderingCharac
+ persistent.exts."lightspeed.hdremix.renderer_settings".enableDlssNeuralRenderingHighlightRecovery = true
+ persistent.exts."lightspeed.hdremix.renderer_settings".dlssNeuralRenderingHighlightRecoveryThresholds = [1.0, 8.0, 0.75, 0.99]
+ persistent.exts."lightspeed.hdremix.renderer_settings".enableDlssNeuralRenderingVolumetricImprovement = true
++persistent.exts."lightspeed.hdremix.renderer_settings".denoiserMode = 0
++persistent.exts."lightspeed.hdremix.renderer_settings".upscalerMode = 0
++persistent.exts."lightspeed.hdremix.renderer_settings".qualityDLSS = 0
++persistent.exts."lightspeed.hdremix.renderer_settings".dlssPresetSR = 0
++persistent.exts."lightspeed.hdremix.renderer_settings".dlssPresetRR = 0
++persistent.exts."lightspeed.hdremix.renderer_settings".frameGeneration = true
++persistent.exts."lightspeed.hdremix.renderer_settings".maxInterpolatedFrames = 1
++persistent.exts."lightspeed.hdremix.renderer_settings".reflexMode = 1
++persistent.exts."lightspeed.hdremix.renderer_settings".imageTransferMode = 0
+ 
+ [[python.module]]
+ name = "lightspeed.hdremix.renderer_settings"
+diff --git a/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py b/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py
+new file mode 100644
+index 0000000..93ab688
+--- /dev/null
++++ b/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py
+@@ -0,0 +1,511 @@
++"""
++* SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
++* SPDX-License-Identifier: Apache-2.0
++*
++* Licensed under the Apache License, Version 2.0 (the "License");
++* you may not use this file except in compliance with the License.
++* You may obtain a copy of the License at
++*
++* https://www.apache.org/licenses/LICENSE-2.0
++*
++* Unless required by applicable law or agreed to in writing, software
++* distributed under the License is distributed on an "AS IS" BASIS,
++* WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++* See the License for the specific language governing permissions and
++* limitations under the License.
++"""
++
++__all__ = [
++    "AI_SETTINGS",
++    "AI_SETTINGS_TITLE",
++    "AiSetting",
++    "AiSettingKind",
++    "FeatureStatus",
++    "GpuInfo",
++    "ai_setting_runtime_values",
++    "coerce_ai_value",
++    "detect_gpu",
++    "format_ai_value",
++    "get_feature_statuses",
++]
++
++import glob
++import math
++import os
++import pathlib
++import shutil
++import subprocess
++import sys
++from dataclasses import dataclass
++from enum import Enum
++
++
++class AiSettingKind(Enum):
++    """Value shapes supported by the AI/upscaling preferences."""
++
++    BOOL = "bool"
++    ENUM = "enum"
++
++
++@dataclass(frozen=True)
++class AiSetting:
++    """One persistent AI/upscaling Toolkit setting."""
++
++    identifier: str
++    setting_path: str
++    default: object
++    label: str
++    tooltip: str
++    kind: AiSettingKind
++    options: tuple[str, ...] = ()
++
++
++_SETTING_PREFIX = "/persistent/exts/lightspeed.hdremix.renderer_settings"
++AI_SETTINGS_TITLE = "AI Denoising & Upscaling"
++
++AI_SETTINGS = (
++    AiSetting(
++        identifier="denoiserMode",
++        setting_path=f"{_SETTING_PREFIX}/denoiserMode",
++        default=0,
++        label="Denoiser",
++        tooltip="Denoising method for the path tracer. NRD is the native real-time denoiser; Reference accumulates frames for comparison; Off disables denoising.",
++        kind=AiSettingKind.ENUM,
++        options=("NRD (Real-time)", "Reference (accumulation)", "Off"),
++    ),
++    AiSetting(
++        identifier="upscalerMode",
++        setting_path=f"{_SETTING_PREFIX}/upscalerMode",
++        default=0,
++        label="Upscaler",
++        tooltip="DLSS Ray Reconstruction denoises and upscales in one pass; DLSS Super Resolution upscales only; TAA-U and NIS are non-NVIDIA fallbacks.",
++        kind=AiSettingKind.ENUM,
++        options=("DLSS Ray Reconstruction", "DLSS Super Resolution", "TAA-U", "NIS", "None"),
++    ),
++    AiSetting(
++        identifier="qualityDLSS",
++        setting_path=f"{_SETTING_PREFIX}/qualityDLSS",
++        default=0,
++        label="DLSS Quality",
++        tooltip="DLSS render resolution profile. Auto selects a profile from the output resolution and graphics preset.",
++        kind=AiSettingKind.ENUM,
++        options=("Auto", "Max Quality", "Balanced", "Max Performance", "Ultra Performance", "Full Resolution (DLAA)"),
++    ),
++    AiSetting(
++        identifier="dlssPresetSR",
++        setting_path=f"{_SETTING_PREFIX}/dlssPresetSR",
++        default=0,
++        label="DLSS Super Resolution Preset",
++        tooltip="NVIDIA render preset for DLSS Super Resolution. Default lets the driver choose.",
++        kind=AiSettingKind.ENUM,
++        options=("Default", "J", "K", "L", "M"),
++    ),
++    AiSetting(
++        identifier="dlssPresetRR",
++        setting_path=f"{_SETTING_PREFIX}/dlssPresetRR",
++        default=0,
++        label="DLSS Ray Reconstruction Preset",
++        tooltip="NVIDIA render preset for DLSS Ray Reconstruction. Default lets the driver choose.",
++        kind=AiSettingKind.ENUM,
++        options=("Default", "D", "E", "F"),
++    ),
++    AiSetting(
++        identifier="frameGeneration",
++        setting_path=f"{_SETTING_PREFIX}/frameGeneration",
++        default=True,
++        label="DLSS Frame Generation",
++        tooltip="Requests DLSS Frame Generation. On Linux the NGX feature library may load, but frame generation presentation is not wired into the Hydra viewport and stays disabled by the runtime.",
++        kind=AiSettingKind.BOOL,
++    ),
++    AiSetting(
++        identifier="maxInterpolatedFrames",
++        setting_path=f"{_SETTING_PREFIX}/maxInterpolatedFrames",
++        default=1,
++        label="Generated Frames",
++        tooltip="Number of frames presented per rendered frame for DLSS 4.x multi-frame generation: 2x generates one interpolated frame, 4x generates three.",
++        kind=AiSettingKind.ENUM,
++        options=(
++            "2x (1 interpolated)",
++            "3x (2 interpolated)",
++            "4x (3 interpolated)",
++            "5x (4 interpolated)",
++            "6x (5 interpolated)",
++            "7x (6 interpolated)",
++        ),
++    ),
++    AiSetting(
++        identifier="reflexMode",
++        setting_path=f"{_SETTING_PREFIX}/reflexMode",
++        default=1,
++        label="NVIDIA Reflex",
++        tooltip="Low-latency mode. Native Linux Reflex/NvLowLatency is unavailable; this preference is saved for Windows compatibility.",
++        kind=AiSettingKind.ENUM,
++        options=("Off", "Low Latency", "Low Latency + Boost"),
++    ),
++    AiSetting(
++        identifier="imageTransferMode",
++        setting_path=f"{_SETTING_PREFIX}/imageTransferMode",
++        default=0,
++        label="Viewport Image Transfer",
++        tooltip="How the HdRemix renderer shares its Vulkan image with the Kit viewport: Auto uses Vulkan/GL external memory when available and falls back to CPU readback; GPU requires GPU image sharing; CPU forces CPU readback.",
++        kind=AiSettingKind.ENUM,
++        options=("Auto", "GPU (external memory)", "CPU (readback)"),
++    ),
++)
++_AI_SETTINGS_BY_IDENTIFIER = {setting.identifier: setting for setting in AI_SETTINGS}
++
++
++def _parse_bool(value: object, default: bool) -> bool:
++    if value is None:
++        return default
++    if isinstance(value, str):
++        normalized = value.strip().lower()
++        if normalized in {"1", "true", "yes", "on"}:
++            return True
++        if normalized in {"0", "false", "no", "off"}:
++            return False
++        return default
++    return bool(value)
++
++
++def coerce_ai_value(setting: AiSetting, value: object) -> object:
++    """Coerce a raw carb setting value according to its AI descriptor."""
++    if setting.kind == AiSettingKind.BOOL:
++        return _parse_bool(value, bool(setting.default))
++    try:
++        selected = int(value)
++    except (TypeError, ValueError):
++        return int(setting.default)
++    if 0 <= selected < len(setting.options):
++        return selected
++    return int(setting.default)
++
++
++def format_ai_value(value: object) -> str:
++    """Format a coerced AI setting value for dxvk-remix config parsing."""
++    if isinstance(value, bool):
++        return "True" if value else "False"
++    return str(value)
++
++
++def ai_setting_runtime_values(setting: AiSetting, value: object) -> list[tuple[str, str]]:
++    """Return (runtime config key, value) pairs for one AI setting."""
++    coerced = coerce_ai_value(setting, value)
++    identifier = setting.identifier
++    if identifier == "denoiserMode":
++        mode = int(coerced)
++        return [
++            ("rtx.useDenoiser", "False" if mode == 2 else "True"),
++            ("rtx.useDenoiserReferenceMode", "True" if mode == 1 else "False"),
++        ]
++    if identifier == "upscalerMode":
++        mode = int(coerced)
++        mapping = {
++            0: ("1", "True"),
++            1: ("1", "False"),
++            2: ("3", "False"),
++            3: ("2", "False"),
++            4: ("0", "False"),
++        }
++        upscaler_type, ray_reconstruction = mapping.get(mode, ("1", "True"))
++        return [
++            ("rtx.graphicsPreset", "4"),
++            ("rtx.dlssPreset", "2"),
++            ("rtx.upscalerType", upscaler_type),
++            ("rtx.enableRayReconstruction", ray_reconstruction),
++        ]
++    if identifier == "qualityDLSS":
++        # Display order: Auto, Max Quality, Balanced, Max Performance, Ultra Performance, Full Resolution.
++        runtime_values = (4, 3, 2, 1, 0, 5)
++        index = int(coerced)
++        return [
++            ("rtx.graphicsPreset", "4"),
++            ("rtx.qualityDLSS", str(runtime_values[index] if 0 <= index < len(runtime_values) else 4)),
++        ]
++    if identifier == "dlssPresetSR":
++        runtime_values = (0, 10, 11, 12, 13)
++        index = int(coerced)
++        return [
++            ("rtx.graphicsPreset", "4"),
++            ("rtx.dlss.preset", str(runtime_values[index] if 0 <= index < len(runtime_values) else 0)),
++        ]
++    if identifier == "dlssPresetRR":
++        runtime_values = (0, 4, 5, 6)
++        index = int(coerced)
++        return [
++            ("rtx.graphicsPreset", "4"),
++            ("rtx.rayreconstruction.preset", str(runtime_values[index] if 0 <= index < len(runtime_values) else 0)),
++        ]
++    if identifier == "frameGeneration":
++        return [
++            ("rtx.graphicsPreset", "4"),
++            ("rtx.dlfg.enable", format_ai_value(coerced)),
++        ]
++    if identifier == "maxInterpolatedFrames":
++        # Option range is 1..6; display index 0 is 2x (one interpolated frame).
++        return [
++            ("rtx.graphicsPreset", "4"),
++            ("rtx.dlfg.maxInterpolatedFrames", str(int(coerced) + 1)),
++        ]
++    if identifier == "reflexMode":
++        return [
++            ("rtx.graphicsPreset", "4"),
++            ("rtx.reflexMode", str(int(coerced))),
++        ]
++    if identifier == "imageTransferMode":
++        mode_names = ("auto", "gpu", "cpu")
++        index = int(coerced)
++        return [("rtx.hdremix.imageTransfer", mode_names[index] if 0 <= index < len(mode_names) else "auto")]
++    return []
++
++
++@dataclass(frozen=True)
++class GpuInfo:
++    """Detected primary NVIDIA GPU facts."""
++
++    available: bool
++    name: str
++    driver: str
++    memory_mib: int
++    detail: str
++
++
++@dataclass(frozen=True)
++class FeatureStatus:
++    """Availability of one native renderer feature shown in the UI."""
++
++    identifier: str
++    label: str
++    state: str  # Available / Partial / Unavailable
++    detail: str
++
++
++def detect_gpu() -> GpuInfo:
++    """Detect the primary NVIDIA GPU without modifying system state."""
++    if shutil.which("nvidia-smi"):
++        try:
++            result = subprocess.run(
++                ["nvidia-smi", "--query-gpu=name,driver_version,memory.total", "--format=csv,noheader", "-i", "0"],
++                capture_output=True,
++                text=True,
++                timeout=3,
++                check=False,
++            )
++            line = result.stdout.strip().splitlines()[0] if result.stdout.strip() else ""
++            if result.returncode == 0 and line:
++                parts = [part.strip() for part in line.split(",")]
++                name = parts[0] if len(parts) > 0 else "NVIDIA GPU"
++                driver = parts[1] if len(parts) > 1 else "unknown"
++                memory_mib = 0
++                if len(parts) > 2:
++                    digits = "".join(ch for ch in parts[2] if ch.isdigit())
++                    memory_mib = int(digits) if digits else 0
++                return GpuInfo(True, name, driver, memory_mib, "nvidia-smi")
++        except (OSError, subprocess.SubprocessError, ValueError):
++            pass
++
++    if sys.platform != "win32":
++        for info_path in sorted(glob.glob("/proc/driver/nvidia/gpus/*/information")):
++            try:
++                text = pathlib.Path(info_path).read_text(encoding="utf-8", errors="replace")
++            except OSError:
++                continue
++            name = ""
++            for line in text.splitlines():
++                if line.startswith("Model:"):
++                    name = line.split(":", 1)[1].strip()
++                    break
++            if name:
++                version_path = pathlib.Path("/proc/driver/nvidia/version")
++                driver = "unknown"
++                try:
++                    version_text = version_path.read_text(encoding="utf-8", errors="replace")
++                    for token in version_text.split():
++                        if token and token[0].isdigit() and "." in token:
++                            driver = token
++                            break
++                except OSError:
++                    pass
++                return GpuInfo(True, name, driver, 0, info_path)
++
++    return GpuInfo(False, "Not detected", "unknown", 0, "nvidia-smi and /proc/driver/nvidia unavailable")
++
++
++def _search_dirs() -> list[pathlib.Path]:
++    dirs: list[pathlib.Path] = []
++    for env_name in ("RTX_REMIX_HDREMIX_DIR", "RTX_REMIX_NGX_DIR"):
++        value = os.environ.get(env_name)
++        if value:
++            dirs.append(pathlib.Path(value))
++    try:
++        from lightspeed.hydra.remix.core.backend import get_hdremix_plugin_dir
++
++        plugin_dir = get_hdremix_plugin_dir()
++        if plugin_dir:
++            dirs.append(pathlib.Path(plugin_dir))
++    except Exception:  # noqa: BLE001 - optional outside Kit
++        pass
++    root = os.environ.get("RTX_REMIX_ROOT")
++    if root:
++        data = pathlib.Path(root) / ".data" / "native"
++        dirs += [data / "hdremix", data / "dxvk-core", data / "textures"]
++    for base in list(pathlib.Path(__file__).resolve().parents)[:8] + list(pathlib.Path.cwd().resolve().parents)[:5]:
++        data = base / ".data" / "native"
++        dirs += [data / "hdremix", data / "dxvk-core", data / "textures"]
++    if sys.platform != "win32":
++        dirs.append(pathlib.Path("/usr/lib/x86_64-linux-gnu"))
++    # HdRemix.so w pakiecie deps/hdremix jest dowiazaniem do .data/native/hdremix;
++    # biblioteki natywne (NRD/NGX/rtx_texconv) leza obok celu dowiazania.
++    expanded: list[pathlib.Path] = []
++    for directory in dirs:
++        expanded.append(directory)
++        for link_name in ("HdRemix.so", "HdRemix.dll"):
++            link = directory / link_name
++            if link.is_symlink():
++                try:
++                    expanded.append(link.resolve().parent)
++                except OSError:
++                    pass
++    seen: set[str] = set()
++    result: list[pathlib.Path] = []
++    for directory in expanded:
++        key = str(directory)
++        if key not in seen:
++            seen.add(key)
++            if directory.is_dir():
++                result.append(directory)
++    return result
++
++
++def _find_in_dirs(patterns: tuple[str, ...]) -> pathlib.Path | None:
++    for directory in _search_dirs():
++        for pattern in patterns:
++            matches = sorted(directory.glob(pattern))
++            if matches:
++                return matches[-1]
++    return None
++
++
++def _find_system(paths: tuple[str, ...]) -> pathlib.Path | None:
++    for path in paths:
++        candidate = pathlib.Path(path)
++        if candidate.exists():
++            return candidate
++    return None
++
++
++def get_feature_statuses(gpu: GpuInfo | None = None) -> list[FeatureStatus]:
++    """Return feature availability and concrete reasons for the Toolkit UI."""
++    gpu = gpu or detect_gpu()
++    is_linux = sys.platform != "win32"
++    statuses: list[FeatureStatus] = []
++
++    nrd = _find_in_dirs(("libNRD.so",))
++    if nrd is None:
++        env = os.environ.get("RTX_REMIX_NRD_LIBRARY")
++        if env and pathlib.Path(env).is_file():
++            nrd = pathlib.Path(env)
++    statuses.append(FeatureStatus(
++        "nrd", "NRD Denoising",
++        "Available" if nrd is not None else "Unavailable",
++        f"Native NRD library: {nrd}" if nrd is not None else "Missing libNRD.so next to HdRemix.so or in .data/native/dxvk-core.",
++    ))
++
++    ngx_core = _find_system((
++        "/usr/lib/x86_64-linux-gnu/libnvidia-ngx.so.1",
++        "/usr/lib/libnvidia-ngx.so.1",
++        "/lib/x86_64-linux-gnu/libnvidia-ngx.so.1",
++    )) if is_linux else None
++    if not is_linux:
++        ngx_core = pathlib.Path("nvngx.dll")
++
++    if is_linux:
++        dlss_sr = _find_in_dirs(("libnvidia-ngx-dlss.so.*",))
++        dlss_rr = _find_in_dirs(("libnvidia-ngx-dlssd.so.*",))
++        dlss_fg = _find_in_dirs(("libnvidia-ngx-dlssg.so.*",))
++    else:
++        dlss_sr = _find_in_dirs(("nvngx_dlss.dll",))
++        dlss_rr = _find_in_dirs(("nvngx_dlssd.dll",))
++        dlss_fg = _find_in_dirs(("nvngx_dlssg.dll",))
++    ngx_ready = gpu.available and (ngx_core is not None or not is_linux)
++
++    statuses.append(FeatureStatus(
++        "dlss_sr", "DLSS Super Resolution",
++        "Available" if dlss_sr is not None and ngx_ready else "Unavailable",
++        f"NGX feature library: {dlss_sr}" if dlss_sr is not None and ngx_ready
++        else "Requires an NVIDIA RTX GPU, libnvidia-ngx.so.1 and libnvidia-ngx-dlss.so.* next to HdRemix.so.",
++    ))
++    statuses.append(FeatureStatus(
++        "dlss_rr", "DLSS Ray Reconstruction",
++        "Available" if dlss_rr is not None and ngx_ready else "Unavailable",
++        f"NGX feature library: {dlss_rr}" if dlss_rr is not None and ngx_ready
++        else "Requires an NVIDIA RTX GPU, libnvidia-ngx.so.1 and libnvidia-ngx-dlssd.so.* next to HdRemix.so.",
++    ))
++    statuses.append(FeatureStatus(
++        "dlss_fg", "DLSS Frame Generation",
++        "Partial" if dlss_fg is not None and ngx_ready else "Unavailable",
++        "NGX feature library loads, but native Linux frame-generation presentation is not integrated into the Hydra viewport path."
++        if dlss_fg is not None and ngx_ready
++        else "Requires an NVIDIA RTX 40/50 GPU and libnvidia-ngx-dlssg.so.*; presentation integration is Windows-only in this build.",
++    ))
++    statuses.append(FeatureStatus(
++        "dlss_nr", "DLSS Neural Rendering",
++        "Unavailable",
++        "The public NVIDIA NGX SDK for Linux ships no DLSSNR headers or feature library."
++        if is_linux else "Checked by the native HdRemix runtime.",
++    ))
++    statuses.append(FeatureStatus(
++        "reflex", "NVIDIA Reflex",
++        "Unavailable" if is_linux else "Available",
++        "NVIDIA Reflex / NvLowLatency is not available in the native Linux HdRemix runtime (Windows NVAPI path only)."
++        if is_linux else "",
++    ))
++    statuses.append(FeatureStatus(
++        "nrc", "Neural Radiance Cache (NRC)",
++        "Unavailable",
++        "No native NVIDIA NRC library for Linux; ReSTIR GI and SHaRC are used as indirect lighting caches.",
++    ))
++    statuses.append(FeatureStatus(
++        "rtxio", "RTX IO",
++        "Unavailable" if is_linux else "Available",
++        "The NVIDIA RTX IO runtime is Windows-only; Linux uses asynchronous CPU asset loading."
++        if is_linux else "",
++    ))
++    statuses.append(FeatureStatus(
++        "aftermath", "Aftermath",
++        "Unavailable" if is_linux else "Available",
++        "NVIDIA Aftermath GPU crash dump SDK is not integrated in the Linux runtime; Vulkan validation and logs are used."
++        if is_linux else "",
++    ))
++    statuses.append(FeatureStatus(
++        "xess", "Intel XeSS",
++        "Unavailable",
++        "The Intel XeSS runtime ships Windows binaries only; TAA-U and NIS remain available as fallbacks.",
++    ))
++
++    hdremix = _find_in_dirs(("HdRemix.so",) if is_linux else ("HdRemix.dll",))
++    statuses.append(FeatureStatus(
++        "gpu_sharing", "GPU Image Sharing",
++        "Available" if gpu.available and hdremix is not None else "Unavailable",
++        "Vulkan external memory/semaphore FD with GPU blit to the presentation texture; automatic CPU readback fallback."
++        if gpu.available and hdremix is not None
++        else "Requires the native HdRemix runtime and an NVIDIA GPU.",
++    ))
++
++    texconv = _find_in_dirs(("rtx_texconv",) if is_linux else ("rtx_texconv.exe",))
++    statuses.append(FeatureStatus(
++        "textures", "Native Texture Tools",
++        "Available" if texconv is not None else "Unavailable",
++        f"rtx_texconv: {texconv} (BC4/BC5/BC7/DDS/KMG, mipmaps, linear/sRGB, normal maps; CPU encoder, no BC6H/EXR on Linux)"
++        if texconv is not None
++        else "Missing rtx_texconv; run tools/native/build_texture_tools.sh and install_texture_tools.sh (CPU encoder, no BC6H/EXR on Linux).",
++    ))
++
++    wsi_demo = _find_in_dirs(("remix_windowed_render",))
++    statuses.append(FeatureStatus(
++        "wsi", "Native Windowed Demo (WSI)",
++        "Available" if wsi_demo is not None else "Unavailable",
++        f"Wayland/X11 VkSurface + VkSwapchain demo: {wsi_demo}" if wsi_demo is not None
++        else "Build tools/native/build_windowed_render.sh to use the native Wayland/X11 demo.",
++    ))
++    return statuses
+diff --git a/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings_panel.py b/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings_panel.py
+new file mode 100644
+index 0000000..1e47ab2
+--- /dev/null
++++ b/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings_panel.py
+@@ -0,0 +1,154 @@
++"""
++* SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
++* SPDX-License-Identifier: Apache-2.0
++*
++* Licensed under the Apache License, Version 2.0 (the "License");
++* you may not use this file except in compliance with the License.
++* You may obtain a copy of the License at
++*
++* https://www.apache.org/licenses/LICENSE-2.0
++*
++* Unless required by applicable law or agreed to in writing, software
++* distributed under the License is distributed on an "AS IS" BASIS,
++* WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++* See the License for the specific language governing permissions and
++* limitations under the License.
++"""
++
++__all__ = ["AiSettingsPanel"]
++
++import carb.settings
++import omni.ui as ui
++
++from .ai_settings import (
++    AI_SETTINGS,
++    AiSetting,
++    AiSettingKind,
++    coerce_ai_value,
++    detect_gpu,
++    get_feature_statuses,
++)
++
++_ROW_HEIGHT = ui.Pixel(24)
++_CHECKBOX_WIDTH = ui.Pixel(20)
++
++
++class AiSettingsPanel:
++    """Builds the GPU / feature availability and AI denoising/upscaling controls."""
++
++    def __init__(self, identifier_prefix: str, label_style: str | None = None):
++        self._settings = carb.settings.get_settings()
++        self._identifier_prefix = identifier_prefix
++        self._label_style = label_style
++        self._setting_subscriptions = []
++        self._widget_subscriptions = []
++        self._widgets: dict[str, object] = {}
++        self._updating_models = False
++        self._gpu = detect_gpu()
++        self._features = get_feature_statuses(self._gpu)
++        self._build()
++        self._subscribe_to_settings()
++
++    def _label_args(self, tooltip: str, width=ui.Percent(50)) -> dict:
++        args = {"width": width, "tooltip": tooltip}
++        if self._label_style is not None:
++            args["style_type_name_override"] = self._label_style
++        return args
++
++    def _build(self) -> None:
++        with ui.VStack(spacing=ui.Pixel(4)):
++            with ui.CollapsableFrame("GPU & Feature Availability", collapsed=False, height=0):
++                with ui.VStack(spacing=ui.Pixel(4)):
++                    with ui.HStack(height=12):
++                        ui.Label("GPU", **self._label_args("Detected primary graphics adapter."))
++                        ui.Label(self._gpu.name if self._gpu.available else "Not detected",
++                                 width=ui.Percent(50), word_wrap=True)
++                    with ui.HStack(height=12):
++                        ui.Label("Driver", **self._label_args("Detected NVIDIA driver version."))
++                        ui.Label(self._gpu.driver, width=ui.Percent(50))
++                    with ui.HStack(height=12):
++                        ui.Label("VRAM", **self._label_args("Detected GPU memory."))
++                        ui.Label(f"{self._gpu.memory_mib} MiB" if self._gpu.memory_mib else "Unknown",
++                                 width=ui.Percent(50))
++                    ui.Spacer(height=4)
++                    for feature in self._features:
++                        with ui.HStack(height=12):
++                            ui.Label(feature.label, width=ui.Percent(50), tooltip=feature.detail)
++                            ui.Label(feature.state, width=ui.Percent(50), tooltip=feature.detail, word_wrap=True)
++            for setting in AI_SETTINGS:
++                self._build_row(setting)
++
++    def _build_row(self, setting: AiSetting) -> None:
++        with ui.HStack(height=_ROW_HEIGHT):
++            ui.Label(setting.label, **self._label_args(setting.tooltip))
++            if setting.kind == AiSettingKind.BOOL:
++                widget = ui.CheckBox(
++                    width=_CHECKBOX_WIDTH,
++                    identifier=f"{self._identifier_prefix}_{setting.identifier}",
++                    tooltip=setting.tooltip,
++                )
++                widget.model.set_value(coerce_ai_value(setting, self._settings.get(setting.setting_path)))
++                self._widgets[setting.setting_path] = widget
++                self._widget_subscriptions.append(
++                    widget.model.subscribe_value_changed_fn(
++                        lambda value_model, current=setting: self._on_bool_changed(current, value_model)
++                    )
++                )
++            else:
++                selected = int(coerce_ai_value(setting, self._settings.get(setting.setting_path)))
++                widget = ui.ComboBox(
++                    selected,
++                    *setting.options,
++                    identifier=f"{self._identifier_prefix}_{setting.identifier}",
++                    tooltip=setting.tooltip,
++                )
++                self._widgets[setting.setting_path] = widget
++                self._widget_subscriptions.append(
++                    widget.model.get_item_value_model().subscribe_value_changed_fn(
++                        lambda value_model, current=setting: self._on_enum_changed(current, value_model)
++                    )
++                )
++
++    def _subscribe_to_settings(self) -> None:
++        for setting in AI_SETTINGS:
++            subscription = self._settings.subscribe_to_node_change_events(
++                setting.setting_path,
++                lambda *_args, current=setting, **_kwargs: self._refresh(current),
++            )
++            self._setting_subscriptions.append(subscription)
++
++    def _refresh(self, setting: AiSetting) -> None:
++        widget = self._widgets.get(setting.setting_path)
++        if widget is None:
++            return
++        value = coerce_ai_value(setting, self._settings.get(setting.setting_path))
++        self._updating_models = True
++        try:
++            if setting.kind == AiSettingKind.BOOL:
++                widget.model.set_value(bool(value))
++            else:
++                widget.model.get_item_value_model().set_value(int(value))
++        finally:
++            self._updating_models = False
++
++    def _on_bool_changed(self, setting: AiSetting, value_model: ui.AbstractValueModel) -> None:
++        if not self._updating_models:
++            self._settings.set(setting.setting_path, bool(value_model.as_bool))
++
++    def _on_enum_changed(self, setting: AiSetting, value_model: ui.AbstractValueModel) -> None:
++        if not self._updating_models:
++            self._settings.set(setting.setting_path, coerce_ai_value(setting, value_model.as_int))
++
++    def destroy(self) -> None:
++        for subscription in self._setting_subscriptions:
++            self._settings.unsubscribe_to_change_events(subscription)
++        self._setting_subscriptions.clear()
++        for subscription in self._widget_subscriptions:
++            try:
++                subscription.unsubscribe()
++            except Exception:  # noqa: BLE001 - widget may already be destroyed
++                pass
++        self._widget_subscriptions.clear()
++        self._widgets.clear()
++        self._gpu = None
++        self._features = []
+diff --git a/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/preferences.py b/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/preferences.py
+index 3cabab6..5807921 100644
+--- a/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/preferences.py
++++ b/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/preferences.py
+@@ -21,6 +21,8 @@ import omni.ui as ui
+ from omni.flux.utils.common import reset_default_attrs as _reset_default_attrs
+ from omni.kit.window.preferences import PreferenceBuilder
+ 
++from .ai_settings import AI_SETTINGS
++from .ai_settings_panel import AiSettingsPanel
+ from .dlss_settings import DLSS_SETTINGS_TITLE, SETTINGS_DLSS_NEURAL_RENDERING_AVAILABLE
+ from .dlss_settings_panel import DlssSettingsPanel
+ from .settings_bridge import (
+@@ -51,12 +53,16 @@ class HdRemixRendererPreferencePage(PreferenceBuilder):
+         self._dlss_availability_subscription = None
+         self._dlss_frame = None
+         self._dlss_settings_panel = None
++        self._ai_settings_panel = None
+ 
+         self._settings = carb.settings.get_settings()
+         if self._settings.get(SETTINGS_INTEGRATE_INDIRECT_MODE) is None:
+             self._settings.set(SETTINGS_INTEGRATE_INDIRECT_MODE, DEFAULT_INTEGRATE_INDIRECT_MODE)
+         if self._settings.get(SETTINGS_OVERRIDE_CAPTURE_INTEGRATOR) is None:
+             self._settings.set(SETTINGS_OVERRIDE_CAPTURE_INTEGRATOR, DEFAULT_OVERRIDE_CAPTURE_INTEGRATOR)
++        for setting in AI_SETTINGS:
++            if self._settings.get(setting.setting_path) is None:
++                self._settings.set(setting.setting_path, setting.default)
+ 
+     def build(self) -> None:
+         """Build the HdRemix renderer preferences page."""
+@@ -75,11 +81,16 @@ class HdRemixRendererPreferencePage(PreferenceBuilder):
+         if self._dlss_settings_panel is not None:
+             self._dlss_settings_panel.destroy()
+             self._dlss_settings_panel = None
++        if self._ai_settings_panel is not None:
++            self._ai_settings_panel.destroy()
++            self._ai_settings_panel = None
+         with ui.VStack(height=0):
+             self._dlss_frame = ui.Frame(visible=bool(self._settings.get(SETTINGS_DLSS_NEURAL_RENDERING_AVAILABLE)))
+             with self._dlss_frame:
+                 with self.add_frame(DLSS_SETTINGS_TITLE):
+                     self._dlss_settings_panel = DlssSettingsPanel("preferences_dlss_neural_rendering", "Setting.Label")
++            with self.add_frame("AI Denoising & Upscaling"):
++                self._ai_settings_panel = AiSettingsPanel("preferences_ai", "Setting.Label")
+             # Section + control labels match the dxvk-remix runtime overlay
+             # ("INDIRECT ILLUMINATION" section, "Integrate Indirect Illumination Mode"
+             # combo) so this Kit preferences page reads identical to the in-game UI.
+@@ -167,4 +178,7 @@ class HdRemixRendererPreferencePage(PreferenceBuilder):
+         if self._dlss_settings_panel is not None:
+             self._dlss_settings_panel.destroy()
+             self._dlss_settings_panel = None
++        if self._ai_settings_panel is not None:
++            self._ai_settings_panel.destroy()
++            self._ai_settings_panel = None
+         _reset_default_attrs(self)
+diff --git a/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/settings_bridge.py b/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/settings_bridge.py
+index c843e6d..f131366 100644
+--- a/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/settings_bridge.py
++++ b/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/settings_bridge.py
+@@ -33,6 +33,7 @@ from lightspeed.hydra.remix.core import is_remix_supported
+ from lightspeed.hydra.remix.core import is_remix_timeout
+ from omni.flux.utils.common import reset_default_attrs as _reset_default_attrs
+ 
++from .ai_settings import AI_SETTINGS, AiSetting, ai_setting_runtime_values, coerce_ai_value
+ from .dlss_settings import DLSS_MODEL, DLSS_SETTINGS, DlssSetting, DlssSettingKind, coerce_dlss_value, format_dlss_value
+ from .dlss_settings import SETTINGS_DLSS_NEURAL_RENDERING_AVAILABLE
+ 
+@@ -182,9 +183,11 @@ class HdRemixSettingsBridge:
+ 
+         self._settings = carb.settings.get_settings()
+         self._dlss_subscriptions = []
++        self._ai_subscriptions = []
+         self._capture_layer_imported_sub = None
+         self._settings_push_task = None
+         self._pending_dlss_settings: set[DlssSetting] = set()
++        self._pending_ai_settings: set[AiSetting] = set()
+         self._initial_integrator_push_pending = False
+         self._is_running = False
+         self._syncing_dlss_settings = False
+@@ -240,6 +243,14 @@ class HdRemixSettingsBridge:
+                 setting.setting_path, partial(self._on_dlss_setting_changed, setting)
+             )
+             self._dlss_subscriptions.append(subscription)
++        for setting in AI_SETTINGS:
++            subscription = self._settings.subscribe_to_node_change_events(
++                setting.setting_path, partial(self._on_ai_setting_changed, setting)
++            )
++            self._ai_subscriptions.append(subscription)
++            # Persisted non-default AI settings are applied once the runtime is ready.
++            if coerce_ai_value(setting, self._settings.get(setting.setting_path)) != setting.default:
++                self._pending_ai_settings.add(setting)
+         self._sync_dlss_settings_from_capture()
+         self._schedule_settings_push()
+ 
+@@ -247,6 +258,7 @@ class HdRemixSettingsBridge:
+         """Cancel deferred work and unsubscribe from Toolkit settings."""
+         self._is_running = False
+         self._pending_dlss_settings.clear()
++        self._pending_ai_settings.clear()
+         self._initial_integrator_push_pending = False
+         self._syncing_dlss_settings = False
+         if self._dlss_neural_rendering_support_task is not None and not self._dlss_neural_rendering_support_task.done():
+@@ -267,6 +279,9 @@ class HdRemixSettingsBridge:
+         for subscription in self._dlss_subscriptions:
+             self._settings.unsubscribe_to_change_events(subscription)
+         self._dlss_subscriptions.clear()
++        for subscription in self._ai_subscriptions:
++            self._settings.unsubscribe_to_change_events(subscription)
++        self._ai_subscriptions.clear()
+ 
+     async def _poll_dlss_neural_rendering_support(self) -> None:
+         """Publish DLSS Neural Rendering availability after native capability discovery completes."""
+@@ -348,6 +363,10 @@ class HdRemixSettingsBridge:
+             self._pending_dlss_settings.clear()
+             for setting in pending_settings:
+                 self._push_dlss_setting(setting)
++            pending_ai = tuple(setting for setting in AI_SETTINGS if setting in self._pending_ai_settings)
++            self._pending_ai_settings.clear()
++            for setting in pending_ai:
++                self._push_ai_setting(setting)
+             if push_initial_integrator:
+                 if self._settings.get(SETTINGS_OVERRIDE_CAPTURE_INTEGRATOR):
+                     self._push_integrate_indirect_mode()
+@@ -396,6 +415,28 @@ class HdRemixSettingsBridge:
+             return
+         self._push_dlss_setting(setting)
+ 
++    def _defer_ai_push_until_ready(self, setting: AiSetting) -> bool:
++        """Queue a user-edited AI setting when the native extern is not ready."""
++        if not self._is_running:
++            return True
++        if is_remix_extern_ready():
++            return False
++        self._pending_ai_settings.add(setting)
++        self._schedule_settings_push()
++        return True
++
++    def _push_ai_setting(self, setting: AiSetting) -> None:
++        """Push one persisted AI/upscaling setting to dxvk-remix."""
++        value = coerce_ai_value(setting, self._settings.get(setting.setting_path))
++        for key, runtime_value in ai_setting_runtime_values(setting, value):
++            self._push_config_value(key, runtime_value, f"{setting.identifier}:{key}")
++
++    def _on_ai_setting_changed(self, setting: AiSetting, *_args, **_kwargs) -> None:
++        """Push a live AI setting change or defer it until the extern is ready."""
++        if self._defer_ai_push_until_ready(setting):
++            return
++        self._push_ai_setting(setting)
++
+     def _on_integrate_indirect_mode_changed(self, *_args, **_kwargs):
+         # Gate every runtime push -- including dropdown-change pushes -- on the
+         # override flag (REMIX-5483 review by Nicolas): if the user hasn't opted
+diff --git a/source/extensions/lightspeed.l10n/data/l10n/en.json b/source/extensions/lightspeed.l10n/data/l10n/en.json
+index 35c984a..667ff0a 100644
+--- a/source/extensions/lightspeed.l10n/data/l10n/en.json
++++ b/source/extensions/lightspeed.l10n/data/l10n/en.json
+@@ -182,12 +182,48 @@
+       ],
+       "count": 1
+     },
++    "2x (1 interpolated)": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
+     "3D UI Framework": {
+       "files": [
+         ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.ui.scene-2.0.1+6312fa25.lx64.r.cp312/config/extension.toml"
+       ],
+       "count": 1
+     },
++    "3x (2 interpolated)": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
++    "4x (3 interpolated)": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
++    "5x (4 interpolated)": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
++    "6x (5 interpolated)": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
++    "7x (6 interpolated)": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
+     "<stderr>": {
+       "files": [
+         ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.kit.pip_archive-0.0.0+6312fa25.lx64.cp312/pip_prebundle/click/testing.py"
+@@ -224,6 +260,12 @@
+       ],
+       "count": 1
+     },
++    "A build system to facilitate retrieving, building and caching of derived data like GPU-ready geometry or textures.": {
++      "files": [
++        ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.ujitso.client-0.0.0+6312fa25.lx64.r/config/extension.toml"
++      ],
++      "count": 1
++    },
+     "A bundle of Viewport extensions that creates a baseline interactive Viewport.": {
+       "files": [
+         ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.kit.viewport.bundle-107.0.0+6312fa25/config/extension.toml",
+@@ -469,6 +511,12 @@
+       ],
+       "count": 1
+     },
++    "AI Denoising & Upscaling": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/preferences.py"
++      ],
++      "count": 1
++    },
+     "AI Tools": {
+       "files": [
+         "sources/toolkit-remix/source/extensions/lightspeed.trex.ai_tools.bundle/lightspeed/trex/ai_tools/bundle/extension.py"
+@@ -698,12 +746,24 @@
+       ],
+       "count": 1
+     },
++    "Aftermath": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
+     "All references of the mesh, or only the reference that composes the selected prim.": {
+       "files": [
+         "sources/toolkit-remix/source/extensions/lightspeed.trex.comfyui.core/lightspeed/trex/comfyui/core/resolvers/meshes.py"
+       ],
+       "count": 1
+     },
++    "Allow opentelemetry metrics to be used via carb plugin carb.metrics": {
++      "files": [
++        ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.metrics.core-0.0.3+6312fa25.lx64.r/config/extension.toml"
++      ],
++      "count": 1
++    },
+     "Allows Property Widget to read and write attributes to USD": {
+       "files": [
+         ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.kit.property.adapter.usd-1.0.5+6312fa25/config/extension.toml"
+@@ -977,6 +1037,12 @@
+       ],
+       "count": 1
+     },
++    "Auto": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 2
++    },
+     "Auto Remap Joints": {
+       "files": [
+         "sources/toolkit-remix/source/extensions/lightspeed.trex.skeleton_replacements.widget/lightspeed/trex/skeleton_replacements/widget/setup_ui.py"
+@@ -989,12 +1055,24 @@
+       ],
+       "count": 1
+     },
++    "Auto-Save": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.event.autosave/lightspeed/event/autosave/preferences.py"
++      ],
++      "count": 1
++    },
+     "Auto-stash before pull": {
+       "files": [
+         "sources/toolkit-remix/source/extensions/omni.flux.utils.common/omni/flux/utils/common/git.py"
+       ],
+       "count": 1
+     },
++    "Available": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 9
++    },
+     "Available Mods": {
+       "files": [
+         "sources/toolkit-remix/source/extensions/lightspeed.trex.project_wizard.existing_mods_page.widget/lightspeed/trex/project_wizard/existing_mods_page/widget/setup_ui.py"
+@@ -1013,6 +1091,12 @@
+       ],
+       "count": 1
+     },
++    "Balanced": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
+     "Base app that regroups all extensions shared between all NVIDIA RTX Remix experiences": {
+       "files": [
+         "sources/toolkit-remix/source/apps/lightspeed.app.trex.base.kit"
+@@ -1116,6 +1200,12 @@
+       ],
+       "count": 1
+     },
++    "Build tools/native/build_windowed_render.sh to use the native Wayland/X11 demo.": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
+     "Build widgets depending of properties": {
+       "files": [
+         "sources/toolkit-remix/source/extensions/omni.flux.property_widget_builder.widget/config/extension.toml"
+@@ -1140,6 +1230,12 @@
+       ],
+       "count": 1
+     },
++    "CPU (readback)": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
+     "CPU Export:": {
+       "files": [
+         ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.kit.profiler.window-2.5.0+6312fa25/omni/kit/profiler/window/profiler.py"
+@@ -1273,6 +1369,12 @@
+       ],
+       "count": 1
+     },
++    "Checked by the native HdRemix runtime.": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
+     "Checking RTX IO Packages": {
+       "files": [
+         "sources/toolkit-remix/source/extensions/lightspeed.trex.project_wizard.window/lightspeed/trex/project_wizard/window/setup_ui.py"
+@@ -1630,6 +1732,12 @@
+       ],
+       "count": 1
+     },
++    "Contains the libraries used by other NVIDIA IndeX extensions.": {
++      "files": [
++        ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.index.libs-387500.3473.0+6312fa25.lx64.r/config/extension.toml"
++      ],
++      "count": 1
++    },
+     "Content Browser Window": {
+       "files": [
+         ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.kit.window.content_browser-3.1.8+6312fa25/config/extension.toml"
+@@ -2118,6 +2226,12 @@
+       ],
+       "count": 1
+     },
++    "Custom Hydra scene delegates for fast update of USD scene, using USDRT": {
++      "files": [
++        ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.hydra.usdrt_delegate-7.5.2+6312fa25.lx64.r.cp312/config/extension.toml"
++      ],
++      "count": 1
++    },
+     "Custom Interval": {
+       "files": [
+         "sources/toolkit-remix/source/extensions/lightspeed.event.autosave/lightspeed/event/autosave/preferences.py"
+@@ -2154,6 +2268,66 @@
+       ],
+       "count": 1
+     },
++    "DLSS Frame Generation": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 2
++    },
++    "DLSS Neural Rendering": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
++    "DLSS Quality": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
++    "DLSS Ray Reconstruction": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 2
++    },
++    "DLSS Ray Reconstruction Preset": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
++    "DLSS Ray Reconstruction denoises and upscales in one pass; DLSS Super Resolution upscales only; TAA-U and NIS are non-NVIDIA fallbacks.": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
++    "DLSS Super Resolution": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 2
++    },
++    "DLSS Super Resolution Preset": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
++    "DLSS render resolution profile. Auto selects a profile from the output resolution and graphics preset.": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
++    "Datastore caches": {
++      "files": [
++        ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.datastore-0.0.0+6312fa25.lx64.r/config/extension.toml"
++      ],
++      "count": 1
++    },
+     "Date Modified": {
+       "files": [
+         ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.kit.window.filepicker-2.15.5+6312fa25/omni/kit/window/filepicker/detail_view.py"
+@@ -2178,6 +2352,12 @@
+       ],
+       "count": 1
+     },
++    "Default": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 2
++    },
+     "Default Graph Delegate": {
+       "files": [
+         ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.kit.graph.delegate.default-1.2.5/config/extension.toml"
+@@ -2190,6 +2370,12 @@
+       ],
+       "count": 1
+     },
++    "Default UJITSO build system instance that ties together the build system and necessary processors.": {
++      "files": [
++        ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.ujitso.default-1.0.0+6312fa25.lx64.r.cp312/config/extension.toml"
++      ],
++      "count": 1
++    },
+     "Default Value": {
+       "files": [
+         ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.kit.graph.widget.variables-2.1.1/omni/kit/graph/widget/variables/graph_editor_variables_widget.py"
+@@ -2304,6 +2490,18 @@
+       ],
+       "count": 1
+     },
++    "Denoiser": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
++    "Denoising method for the path tracer. NRD is the native real-time denoiser; Reference accumulates frames for comparison; Off disables denoising.": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
+     "Dependencies (in config):": {
+       "files": [
+         ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.kit.window.extensions-1.5.7+6312fa25/omni/kit/window/extensions/ext_info_widget.py"
+@@ -2316,6 +2514,12 @@
+       ],
+       "count": 1
+     },
++    "Derived data caches to store GPU-ready data for streaming by the RTX-Renderer and other systems": {
++      "files": [
++        ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.datastore-0.0.0+6312fa25.lx64.r/config/extension.toml"
++      ],
++      "count": 1
++    },
+     "Dev app that regroups all extensions shared between all NVIDIA RTX Remix experiences": {
+       "files": [
+         "sources/toolkit-remix/source/apps/lightspeed.app.trex_dev.kit"
+@@ -2733,6 +2937,12 @@
+       ],
+       "count": 1
+     },
++    "Extension that exposes a SceneRenderer plugin as a Usd/Hydra RenderDelegate": {
++      "files": [
++        ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.hydra.rtx-1.0.3+6312fa25.lx64.r/config/extension.toml"
++      ],
++      "count": 1
++    },
+     "Extension that generates thumbnails whenever a layer is saved": {
+       "files": [
+         "sources/toolkit-remix/source/extensions/lightspeed.event.generate_thumbnail/config/extension.toml"
+@@ -3603,6 +3813,24 @@
+       ],
+       "count": 1
+     },
++    "Full Resolution (DLAA)": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
++    "GPU & Feature Availability": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings_panel.py"
++      ],
++      "count": 1
++    },
++    "GPU (external memory)": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
+     "GPU Compute plugins bundle": {
+       "files": [
+         ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.gpucompute.plugins-0.0.0+6312fa25.lx64.r/config/extension.toml"
+@@ -3621,6 +3849,12 @@
+       ],
+       "count": 1
+     },
++    "GPU Image Sharing": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
+     "Gamepad Camera Control": {
+       "files": [
+         ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.kit.viewport.menubar.settings-110.0.1+6312fa25/omni/kit/viewport/menubar/settings/setting_menu_container.py"
+@@ -3633,6 +3867,12 @@
+       ],
+       "count": 1
+     },
++    "Generated Frames": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
+     "Generic factory class used to manage plugins in a centralized way": {
+       "files": [
+         "sources/toolkit-remix/source/extensions/omni.flux.factory.base/config/extension.toml"
+@@ -3832,12 +4072,24 @@
+       ],
+       "count": 1
+     },
++    "How the HdRemix renderer shares its Vulkan image with the Kit viewport: Auto uses Vulkan/GL external memory when available and falls back to CPU readback; GPU requires GPU image sharing; CPU forces CPU readback.": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
+     "Hydra Scene Delegates": {
+       "files": [
+         ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.hydra.scene_delegate-0.3.5+6312fa25.lx64.r/config/extension.toml"
+       ],
+       "count": 1
+     },
++    "Hydra USDRT Scene Delegates": {
++      "files": [
++        ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.hydra.usdrt_delegate-7.5.2+6312fa25.lx64.r.cp312/config/extension.toml"
++      ],
++      "count": 1
++    },
+     "Icons for Stage Widget": {
+       "files": [
+         ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.kit.widget.stage_icons-1.0.8+6312fa25/config/extension.toml"
+@@ -3898,6 +4150,12 @@
+       ],
+       "count": 1
+     },
++    "Indirect Illumination": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/preferences.py"
++      ],
++      "count": 1
++    },
+     "Indirect lighting integrator used by the HdRemix renderer.\nSwitches live without re-capturing the scene.": {
+       "files": [
+         "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/preferences.py"
+@@ -3953,6 +4211,12 @@
+       ],
+       "count": 1
+     },
++    "Intel XeSS": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
+     "Invalid Project Dependencies": {
+       "files": [
+         "sources/toolkit-remix/source/extensions/lightspeed.trex.utils.widget/lightspeed/trex/utils/widget/invalid_deps_dialog.py"
+@@ -4511,6 +4775,24 @@
+       ],
+       "count": 1
+     },
++    "Low Latency": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
++    "Low Latency + Boost": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
++    "Low-latency mode. Native Linux Reflex/NvLowLatency is unavailable; this preference is saved for Windows compatibility.": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
+     "Low-level management of GPU-based resources and compute workloads.": {
+       "files": [
+         ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.gpu_foundation-0.0.0+6312fa25.lx64.r.cp312/config/extension.toml"
+@@ -4638,6 +4920,18 @@
+       ],
+       "count": 2
+     },
++    "Max Performance": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
++    "Max Quality": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
+     "Menu Core": {
+       "files": [
+         ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.kit.menu.core-1.2.0+6312fa25/config/extension.toml"
+@@ -4674,6 +4968,12 @@
+       ],
+       "count": 1
+     },
++    "Metrics Core": {
++      "files": [
++        ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.metrics.core-0.0.3+6312fa25.lx64.r/config/extension.toml"
++      ],
++      "count": 1
++    },
+     "Micro-Service MCP Server Core for NVIDIA RTX Remix": {
+       "files": [
+         "sources/toolkit-remix/source/extensions/lightspeed.trex.mcp.core/config/extension.toml"
+@@ -4698,6 +4998,18 @@
+       ],
+       "count": 1
+     },
++    "Missing libNRD.so next to HdRemix.so or in .data/native/dxvk-core.": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
++    "Missing rtx_texconv; run tools/native/build_texture_tools.sh and install_texture_tools.sh (CPU encoder, no BC6H/EXR on Linux).": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
+     "Mod File Path": {
+       "files": [
+         "sources/toolkit-remix/source/extensions/lightspeed.trex.project_setup.widget/lightspeed/trex/project_setup/widget/setup_ui.py"
+@@ -4844,6 +5156,54 @@
+       ],
+       "count": 3
+     },
++    "NGX feature library loads, but native Linux frame-generation presentation is not integrated into the Hydra viewport path.": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
++    "NGX feature library: {}": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 2
++    },
++    "NIS": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
++    "NRD (Real-time)": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
++    "NRD Denoising": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
++    "NVIDIA Aftermath GPU crash dump SDK is not integrated in the Linux runtime; Vulkan validation and logs are used.": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
++    "NVIDIA IndeX Core": {
++      "files": [
++        ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.index-1.0.1+6312fa25.lx64.r/config/extension.toml"
++      ],
++      "count": 1
++    },
++    "NVIDIA IndeX Libraries": {
++      "files": [
++        ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.index.libs-387500.3473.0+6312fa25.lx64.r/config/extension.toml"
++      ],
++      "count": 1
++    },
+     "NVIDIA RTX Remix": {
+       "files": [
+         "sources/toolkit-remix/source/apps/lightspeed.app.trex.kit"
+@@ -5206,6 +5566,30 @@
+       ],
+       "count": 1
+     },
++    "NVIDIA Reflex": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 2
++    },
++    "NVIDIA Reflex / NvLowLatency is not available in the native Linux HdRemix runtime (Windows NVAPI path only).": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
++    "NVIDIA render preset for DLSS Ray Reconstruction. Default lets the driver choose.": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
++    "NVIDIA render preset for DLSS Super Resolution. Default lets the driver choose.": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
+     "NVTT Texture Compression": {
+       "files": [
+         "sources/toolkit-remix/source/extensions/omni.flux.nvtt.core/config/extension.toml"
+@@ -5218,6 +5602,24 @@
+       ],
+       "count": 1
+     },
++    "Native NRD library: {}": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
++    "Native Texture Tools": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
++    "Native Windowed Demo (WSI)": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
+     "Navigation Speed": {
+       "files": [
+         ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.kit.viewport.menubar.settings-110.0.1+6312fa25/omni/kit/viewport/menubar/settings/setting_menu_container.py"
+@@ -5230,6 +5632,12 @@
+       ],
+       "count": 1
+     },
++    "Neural Radiance Cache (NRC)": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
+     "New Connection Types": {
+       "files": [
+         ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.kit.widget.nucleus_connector-2.3.1+6312fa25/omni/kit/widget/nucleus_connector/ui/server_type_combobox.py"
+@@ -5356,6 +5764,12 @@
+       ],
+       "count": 1
+     },
++    "No native NVIDIA NRC library for Linux; ReSTIR GI and SHaRC are used as indirect lighting caches.": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
+     "No outputs": {
+       "files": [
+         "sources/toolkit-remix/source/extensions/omni.flux.job_queue.widget/omni/flux/job_queue/widget/details.py"
+@@ -5392,6 +5806,12 @@
+       ],
+       "count": 1
+     },
++    "None": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
+     "Normal Map Convention": {
+       "files": [
+         "sources/toolkit-remix/source/extensions/omni.flux.asset_importer.widget/omni/flux/asset_importer/widget/common/normal_map_convention.py"
+@@ -5416,6 +5836,12 @@
+       ],
+       "count": 1
+     },
++    "Number of frames presented per rendered frame for DLSS 4.x multi-frame generation: 2x generates one interpolated frame, 4x generates three.": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
+     "Object Centric Navigation": {
+       "files": [
+         ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.kit.viewport.menubar.settings-110.0.1+6312fa25/omni/kit/viewport/menubar/settings/setting_menu_container.py"
+@@ -5440,6 +5866,12 @@
+       ],
+       "count": 1
+     },
++    "Off": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 2
++    },
+     "Old to New": {
+       "files": [
+         ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.kit.widget.stage-4.3.0+6312fa25/omni/kit/widget/stage/delegates/name_column_delegate.py"
+@@ -5602,6 +6034,12 @@
+       ],
+       "count": 1
+     },
++    "Omniverse UJITSO default instances": {
++      "files": [
++        ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.ujitso.default-1.0.0+6312fa25.lx64.r.cp312/config/extension.toml"
++      ],
++      "count": 1
++    },
+     "Only adjust center of interest when double clicking on an object.": {
+       "files": [
+         ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.kit.viewport.menubar.settings-110.0.1+6312fa25/omni/kit/viewport/menubar/settings/setting_menu_container.py"
+@@ -5839,6 +6277,12 @@
+       ],
+       "count": 1
+     },
++    "Partial": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
+     "Particle Properties Menu": {
+       "files": [
+         "sources/toolkit-remix/source/extensions/lightspeed.trex.properties_pane.widget/lightspeed/trex/properties_pane/widget/setup_ui.py"
+@@ -6211,12 +6655,24 @@
+       ],
+       "count": 1
+     },
++    "Protobuf Shared Libraries for Linux - a patched version of v5.26.0 that wont fail when things are registered multiple times": {
++      "files": [
++        ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.protobuf.lib-1.0.0+6312fa25.lx64.r/config/extension.toml"
++      ],
++      "count": 1
++    },
+     "Provide Python bindings to read GPU stats and performance info for rendering.": {
+       "files": [
+         ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.hydra.engine.stats-1.0.5+6312fa25.lx64.r.cp312/config/extension.toml"
+       ],
+       "count": 1
+     },
++    "Provides access to the NVIDIA IndeX library.": {
++      "files": [
++        ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.index-1.0.1+6312fa25.lx64.r/config/extension.toml"
++      ],
++      "count": 1
++    },
+     "Provides an abstraction layer between CUDA compute and D3D/Vulkan compute. It is used as fabric's gateway to CUDA": {
+       "files": [
+         ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.gpucompute.plugins-0.0.0+6312fa25.lx64.r/config/extension.toml"
+@@ -6325,12 +6781,30 @@
+       ],
+       "count": 1
+     },
++    "RTX Hydra Engine": {
++      "files": [
++        ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.hydra.rtx-1.0.3+6312fa25.lx64.r/config/extension.toml"
++      ],
++      "count": 1
++    },
++    "RTX IO": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
+     "RTX IO Core": {
+       "files": [
+         "sources/toolkit-remix/source/extensions/lightspeed.trex.rtxio.core/config/extension.toml"
+       ],
+       "count": 1
+     },
++    "RTX Projector Schemas": {
++      "files": [
++        ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.usd.schema.omni_projectors-1.0.0+6312fa25/config/extension.toml"
++      ],
++      "count": 1
++    },
+     "RTX Raycast Query": {
+       "files": [
+         ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.kit.raycast.query-1.2.0+6312fa25.lx64.r.cp312/config/extension.toml"
+@@ -6427,6 +6901,12 @@
+       ],
+       "count": 1
+     },
++    "Reference (accumulation)": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
+     "Reference Options": {
+       "files": [
+         ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.kit.window.filepicker-2.15.5+6312fa25/scripts/demo_filepicker.py"
+@@ -6809,6 +7289,36 @@
+       ],
+       "count": 1
+     },
++    "Requests DLSS Frame Generation. On Linux the NGX feature library may load, but frame generation presentation is not wired into the Hydra viewport and stays disabled by the runtime.": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
++    "Requires an NVIDIA RTX 40/50 GPU and libnvidia-ngx-dlssg.so.*; presentation integration is Windows-only in this build.": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
++    "Requires an NVIDIA RTX GPU, libnvidia-ngx.so.1 and libnvidia-ngx-dlss.so.* next to HdRemix.so.": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
++    "Requires an NVIDIA RTX GPU, libnvidia-ngx.so.1 and libnvidia-ngx-dlssd.so.* next to HdRemix.so.": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
++    "Requires the native HdRemix runtime and an NVIDIA GPU.": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
+     "Reset All": {
+       "files": [
+         ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.kit.widget.options_menu-1.1.6+6312fa25/omni/kit/widget/options_menu/popup_menu.py",
+@@ -7731,6 +8241,12 @@
+       ],
+       "count": 1
+     },
++    "TAA-U": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
+     "Table of Contents": {
+       "files": [
+         ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.services.pip_archive-0.18.13+109.0.6.lx64.cp312/pip_prebundle/botocore/docs/service.py"
+@@ -7829,12 +8345,24 @@
+       ],
+       "count": 1
+     },
++    "The Intel XeSS runtime ships Windows binaries only; TAA-U and NIS remain available as fallbacks.": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
+     "The Kit Main Window setup": {
+       "files": [
+         ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.kit.mainwindow-1.0.3+6312fa25/config/extension.toml"
+       ],
+       "count": 1
+     },
++    "The NVIDIA RTX IO runtime is Windows-only; Linux uses asynchronous CPU asset loading.": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
+     "The Omniverse 3D UI Framework": {
+       "files": [
+         ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.ui.scene-2.0.1+6312fa25.lx64.r.cp312/config/extension.toml"
+@@ -7985,6 +8513,12 @@
+       ],
+       "count": 1
+     },
++    "The public NVIDIA NGX SDK for Linux ships no DLSSNR headers or feature library.": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
+     "The selected project does not exist at the given location.": {
+       "files": [
+         "sources/toolkit-remix/source/extensions/lightspeed.trex.home.widget/lightspeed/trex/home/widget/home_widget.py"
+@@ -8279,6 +8813,12 @@
+       ],
+       "count": 1
+     },
++    "This lightweight extension loads carb.volume and its dependencies and provides the carb.volume Python bindings.": {
++      "files": [
++        ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.volume-0.5.2+6312fa25.lx64.r.cp312/config/extension.toml"
++      ],
++      "count": 1
++    },
+     "This preset contains values that do not match the workflow inputs. Update the preset in ComfyUI and try again.": {
+       "files": [
+         "sources/toolkit-remix/source/extensions/lightspeed.trex.comfyui.widget/lightspeed/trex/comfyui/widget/workflow/widget.py"
+@@ -8510,12 +9050,30 @@
+       ],
+       "count": 1
+     },
++    "UJITSO Build System Client": {
++      "files": [
++        ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.ujitso.client-0.0.0+6312fa25.lx64.r/config/extension.toml"
++      ],
++      "count": 1
++    },
+     "UP TO DATE": {
+       "files": [
+         ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.kit.window.extensions-1.5.7+6312fa25/omni/kit/window/extensions/ext_info_widget.py"
+       ],
+       "count": 1
+     },
++    "USD Animation schema": {
++      "files": [
++        ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.usd.schema.anim-0.0.1+6312fa25.lx64.r.cp312/config/extension.toml"
++      ],
++      "count": 2
++    },
++    "USD Applied API Schemas for RTX renderer": {
++      "files": [
++        ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.usd.schema.render_settings.rtx-1.0.2+6312fa25/config/extension.toml"
++      ],
++      "count": 1
++    },
+     "USD Check Validator Plugins": {
+       "files": [
+         "sources/toolkit-remix/source/extensions/omni.flux.validator.plugin.check.usd/config/extension.toml"
+@@ -8588,6 +9146,18 @@
+       ],
+       "count": 1
+     },
++    "USD Particle Field Schemas": {
++      "files": [
++        ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.usd.schema.usd_particle_field-1.0.0+6312fa25/config/extension.toml"
++      ],
++      "count": 1
++    },
++    "USD Physical Lighting Schemas": {
++      "files": [
++        ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.usd.schema.physical_lighting-0.1.0+6312fa25.lx64.r.cp312/config/extension.toml"
++      ],
++      "count": 1
++    },
+     "USD Preview Surface": {
+       "files": [
+         ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.kit.material.library-3.1.2+6312fa25/omni/kit/material/library/material_library.py"
+@@ -8618,6 +9188,12 @@
+       ],
+       "count": 1
+     },
++    "USD RTX Renderer Applied API Schemas": {
++      "files": [
++        ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.usd.schema.render_settings.rtx-1.0.2+6312fa25/config/extension.toml"
++      ],
++      "count": 1
++    },
+     "USD Reference path...": {
+       "files": [
+         "sources/toolkit-remix/source/extensions/lightspeed.trex.properties_pane.mesh.widget/lightspeed/trex/properties_pane/mesh/widget/setup_ui.py"
+@@ -8636,6 +9212,18 @@
+       ],
+       "count": 1
+     },
++    "USD Schemas for Particle Field representations including 3D Gaussian Splats": {
++      "files": [
++        ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.usd.schema.usd_particle_field-1.0.0+6312fa25/config/extension.toml"
++      ],
++      "count": 1
++    },
++    "USD Schemas for physical lighting": {
++      "files": [
++        ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.usd.schema.physical_lighting-0.1.0+6312fa25.lx64.r.cp312/config/extension.toml"
++      ],
++      "count": 1
++    },
+     "USD Selector Validator Plugins": {
+       "files": [
+         "sources/toolkit-remix/source/extensions/omni.flux.validator.plugin.resultor.file/config/extension.toml",
+@@ -8673,6 +9261,12 @@
+       ],
+       "count": 1
+     },
++    "USD schemas for projectors and decals functionality": {
++      "files": [
++        ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.usd.schema.omni_projectors-1.0.0+6312fa25/config/extension.toml"
++      ],
++      "count": 1
++    },
+     "USDRT Scenegraph API": {
+       "files": [
+         ".data/work/toolkit-build/linux-x86_64/release/extscache/usdrt.scenegraph-7.6.3+6312fa25.lx64.r.cp312/config/extension.toml"
+@@ -8685,6 +9279,12 @@
+       ],
+       "count": 1
+     },
++    "Ultra Performance": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
+     "Unable to Open IngestCraft": {
+       "files": [
+         "sources/toolkit-remix/source/extensions/lightspeed.trex.control.stagecraft/lightspeed/trex/control/stagecraft/setup.py"
+@@ -8697,6 +9297,12 @@
+       ],
+       "count": 1
+     },
++    "Unavailable": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 13
++    },
+     "Uncheck selected paths": {
+       "files": [
+         "sources/toolkit-remix/source/extensions/omni.flux.asset_importer.widget/omni/flux/asset_importer/widget/scan_folder/model/delegate.py"
+@@ -8746,6 +9352,12 @@
+       ],
+       "count": 1
+     },
++    "Upscaler": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
+     "Use Node Type": {
+       "files": [
+         ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.graph.window.core-3.10.5+110.0.0/omni/graph/window/core/graph_widget.py"
+@@ -8880,6 +9492,12 @@
+       ],
+       "count": 2
+     },
++    "Viewport Image Transfer": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
+     "Viewport Menu Bar Core API": {
+       "files": [
+         ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.kit.viewport.menubar.core-107.2.2+6312fa25/config/extension.toml"
+@@ -8958,6 +9576,18 @@
+       ],
+       "count": 1
+     },
++    "Vulkan external memory/semaphore FD with GPU blit to the presentation texture; automatic CPU readback fallback.": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
++    "Wayland/X11 VkSurface + VkSwapchain demo: {}": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
+     "When OFF (default), the loaded capture's integrator preset wins -- changing the combo below only records your preference and does NOT touch the live renderer.\nWhen ON, the global value in the combo below is pushed to the renderer (on startup and on every change) and overrides the capture's preset.": {
+       "files": [
+         "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/preferences.py"
+@@ -9199,6 +9829,12 @@
+       ],
+       "count": 1
+     },
++    "entry point to load gRPC 1.64.3 Shared Libraries (and their dependencies) for Linux": {
++      "files": [
++        ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.grpc.lib-1.0.0+6312fa25.lx64.r/config/extension.toml"
++      ],
++      "count": 1
++    },
+     "execute_tool {}": {
+       "files": [
+         ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.kit.pip_archive-0.0.0+6312fa25.lx64.cp312/pip_prebundle/sentry_sdk/integrations/google_genai/utils.py",
+@@ -9212,6 +9848,12 @@
+       ],
+       "count": 1
+     },
++    "gRPC Library": {
++      "files": [
++        ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.grpc.lib-1.0.0+6312fa25.lx64.r/config/extension.toml"
++      ],
++      "count": 1
++    },
+     "generic AIOHTTP request": {
+       "files": [
+         ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.kit.pip_archive-0.0.0+6312fa25.lx64.cp312/pip_prebundle/sentry_sdk/integrations/aiohttp.py"
+@@ -9285,6 +9927,12 @@
+       ],
+       "count": 1
+     },
++    "omni.hydra.rtx shader caches for Vulkan": {
++      "files": [
++        ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.hydra.rtx.shadercache.vulkan-1.0.0+6312fa25.lx64.r/config/extension.toml"
++      ],
++      "count": 1
++    },
+     "omni.kit.menu.utils - Alive": {
+       "files": [
+         ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.kit.menu.utils-2.2.3+6312fa25/omni/kit/menu/utils/debug_window.py"
+@@ -9333,6 +9981,18 @@
+       ],
+       "count": 1
+     },
++    "protocol buffers (protobuf) shared libraries": {
++      "files": [
++        ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.protobuf.lib-1.0.0+6312fa25.lx64.r/config/extension.toml"
++      ],
++      "count": 1
++    },
++    "rtx_texconv: {} (BC4/BC5/BC7/DDS/KMG, mipmaps, linear/sRGB, normal maps; CPU encoder, no BC6H/EXR on Linux)": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
+     "schemaFrame": {
+       "files": [
+         ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.kit.property.usd-4.8.1+6312fa25/omni/kit/property/usd/usd_property_widget.py"
+@@ -9550,12 +10210,6 @@
+         "sources/toolkit-remix/source/extensions/lightspeed.trex.stage_manager.plugin.widget.usd/lightspeed/trex/stage_manager/plugin/widget/usd/info_remap_skeleton.py"
+       ],
+       "count": 1
+-    },
+-    "Requires the native HdRemix library (HdRemix.so), which is not installed.": {
+-      "files": [
+-        "sources/toolkit-remix/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/backend.py"
+-      ],
+-      "count": 1
+     }
+   }
+ }
+diff --git a/source/extensions/lightspeed.l10n/data/l10n/pl.json b/source/extensions/lightspeed.l10n/data/l10n/pl.json
+index 79dbd2b..3f71237 100644
+--- a/source/extensions/lightspeed.l10n/data/l10n/pl.json
++++ b/source/extensions/lightspeed.l10n/data/l10n/pl.json
+@@ -109,6 +109,8 @@
+     "  {}   Create Compound Subgraph From Selected": "  {}   Utwórz podgraf grupowy z zaznaczenia",
+     "  {}  Add ": "  {}  Dodaj ",
+     " .. Minimize Node - Only show connected ports.": " .. Zminimalizuj węzeł — pokazuj tylko podłączone porty.",
++    " Override Material (Multiple ({})) ": " Nadpisz materiał (wiele ({})) ",
++    " Shared Material (Multiple ({})) ": " Wspólny materiał (wiele ({})) ",
+     "\"{}\" Mapping": "Przypisanie „{}”",
+     "###copy_to_clipboard": "###kopiuj_do_schowka",
+     "(deprecated) - When this setting is enabled the callback is enabled which will affect performance.": "(przestarzałe) — włączenie tej opcji uruchamia wywołanie zwrotne, co obniża wydajność.",
+@@ -125,7 +127,13 @@
+     "... Expand Node - Full node display.": "... Rozwiń węzeł — pełny widok węzła.",
+     "1. Open Chrome -> 'chrome://tracing' -> drag unzipped trace (json file)": "1. Otwórz Chrome → „chrome://tracing” → przeciągnij rozpakowany ślad (plik JSON)",
+     "2. Tracy (Button)": "2. Tracy (przycisk)",
++    "2x (1 interpolated)": "2x (1 interpolowana)",
+     "3D UI Framework": "Framework interfejsu 3D",
++    "3x (2 interpolated)": "3x (2 interpolowane)",
++    "4x (3 interpolated)": "4x (3 interpolowane)",
++    "5x (4 interpolated)": "5x (4 interpolowane)",
++    "6x (5 interpolated)": "6x (5 interpolowanych)",
++    "7x (6 interpolated)": "7x (6 interpolowanych)",
+     "<stderr>": "<stderr>",
+     "<stdin>": "<stdin>",
+     "<stdout>": "<stdout>",
+@@ -172,6 +180,7 @@
+     "A widget to switch icon/detail mode and change icon size.": "Widżet przełączający tryb ikon i szczegółów oraz zmieniający rozmiar ikon.",
+     "A window for browsing Omniverse content.": "Okno przeglądania zasobów Omniverse.",
+     "A window which allows users to change preference settings": "Okno zmiany ustawień preferencji",
++    "AI Denoising & Upscaling": "Odszumianie i skalowanie AI",
+     "AI Tools": "Narzędzia AI",
+     "API to Interact with Material Property Values": "API do pracy z wartościami właściwości materiałów",
+     "API to install pip modules": "API do instalowania modułów pip",
+@@ -214,6 +223,7 @@
+     "Adds lighting control into the Viewport's menubar": "Dodaje sterowanie oświetleniem do paska menu widoku 3D",
+     "Advanced Fabric Scene Delegate Settings": "Zaawansowane ustawienia delegata sceny Fabric",
+     "Advanced Settings": "Ustawienia zaawansowane",
++    "Aftermath": "Aftermath (analiza awarii GPU)",
+     "All": "Wszystko",
+     "All references of the mesh, or only the reference that composes the selected prim.": "Wszystkie odwołania do siatki albo tylko odwołanie tworzące wybrany prim.",
+     "Allows Property Widget to read and write attributes to USD": "Pozwala widżetowi właściwości odczytywać i zapisywać atrybuty USD",
+@@ -261,20 +271,24 @@
+     "Asset Scale Factor": "Współczynnik skali zasobu",
+     "Assets": "Zasoby",
+     "Assets plugins bundle": "Zestaw wtyczek zasobów",
++    "Assign Render Categories to prim": "Przypisz kategorie renderowania do primu",
+     "Assign Texture Sets": "Przypisz zestawy tekstur",
+     "Assigned Tags": "Przypisane znaczniki",
+     "Attribute Name": "Nazwa atrybutu",
+     "Audio Device Enumerator": "Moduł wyliczania urządzeń audio",
+     "Author": "Autor",
+     "Author the new joint influences to the bound mesh prim": "Zapisz nowe wpływy stawów w primie powiązanej siatki",
++    "Auto": "Automatyczny",
+     "Auto Remap Joints": "Automatyczne przypisanie stawów",
+     "Auto framing mode": "Tryb automatycznego kadrowania",
++    "Auto-Save": "Autozapis",
+     "Auto-stash before pull": "Automatyczne odłożenie zmian przed pobraniem",
+     "Available": "Dostępny",
+     "Available Mods": "Dostępne mody",
+     "Available Tags": "Dostępne znaczniki",
+     "Available in the Python variable omni.graph.core.DEBUG_DATA - (RMB to copy contents to clipboard)": "Dostępne w zmiennej Pythona omni.graph.core.DEBUG_DATA — kliknij prawym przyciskiem, aby skopiować zawartość do schowka",
+     "Back": "Tył",
++    "Balanced": "Zrównoważony",
+     "Base app that regroups all extensions shared between all NVIDIA RTX Remix experiences": "Aplikacja bazowa grupująca wszystkie rozszerzenia wspólne dla środowisk NVIDIA RTX Remix",
+     "Base extension to hold test arguments and dependencies": "Rozszerzenie bazowe z argumentami i zależnościami testów",
+     "Base implementation to implement a server to serve Kit microservices": "Implementacja bazowa serwera mikroserwisów Kit",
+@@ -295,10 +309,12 @@
+     "Browser Bar Widget": "Pasek przeglądarki",
+     "Browser Core APIs": "Podstawowe API przeglądarki",
+     "Browser Folder APIs": "API katalogów przeglądarki",
++    "Build tools/native/build_windowed_render.sh to use the native Wayland/X11 demo.": "Zbuduj tools/native/build_windowed_render.sh, aby korzystać z natywnego demo Wayland/X11.",
+     "Build widgets depending of properties": "Buduje widżety na podstawie właściwości",
+     "Bultin Extensions: {}": "Wbudowane rozszerzenia: {}",
+     "Bundle extension that loads all AI Tools widgets for NVIDIA RTX Remix": "Rozszerzenie ładujące wszystkie widżety narzędzi AI dla NVIDIA RTX Remix",
+     "Bundles common 3rd party pip packages used by many extensions in Kit": "Grupuje popularne pakiety pip używane przez wiele rozszerzeń Kita",
++    "CPU (readback)": "CPU (odczyt zwrotny)",
+     "CPU Export:": "Eksport CPU:",
+     "Camera": "Kamera",
+     "Camera F Stop": "Przysłona kamery",
+@@ -315,6 +331,8 @@
+     "Cancel": "Anuluj",
+     "Capture Directory": "Katalog przechwytywania",
+     "Capture directory path...": "Ścieżka katalogu przechwytywania…",
++    "Captured Joint": "Przechwycony staw",
++    "Captured Skeleton": "Przechwycony szkielet",
+     "Categories:": "Kategorie: ",
+     "Categories: ": "Kategorie: ",
+     "Centralized SQLite database lifecycle, session management, and change events for RTX Remix extensions": "Scentralizowany cykl życia bazy SQLite, sesje i zdarzenia zmian dla rozszerzeń RTX Remix",
+@@ -325,18 +343,21 @@
+     "Check plugin {}": "Sprawdź wtyczkę {}",
+     "Check plugin(s)": "Sprawdź wtyczki",
+     "Check selected paths": "Sprawdź wybrane ścieżki",
++    "Checked by the native HdRemix runtime.": "Sprawdzane przez natywny runtime HdRemix.",
+     "Checking RTX IO Packages": "Sprawdzanie pakietów RTX IO",
+     "Checkpoint Description": "Opis punktu kontrolnego",
+     "Checkpoint comments:": "Komentarze punktu kontrolnego:",
+     "Choose File": "Wybierz plik",
+     "Choose Folder": "Wybierz katalog",
+     "Choose a capture from the list if applicable.": "Jeśli to możliwe, wybierz przechwycenie z listy.",
++    "Choose a location where your project will be saved.": "Wybierz lokalizację, w której zostanie zapisany projekt.",
+     "Choose how this output changes the current project.": "Wybierz, jak ten wynik zmieni bieżący projekt.",
+     "Choose the 3D viewport renderer. The change takes effect after restarting the application. When a backend is unavailable, the application falls back to Pixar Storm.": "Wybierz mechanizm renderowania widoku 3D. Zmiana zostanie zastosowana po ponownym uruchomieniu aplikacji. Przy niedostępnym mechanizmie aplikacja automatycznie użyje Pixar Storm.",
+     "Choose the best joint match for the captured joint on the replacement skeleton": "Wybierz najlepsze dopasowanie stawu z przechwycenia w szkielecie zamiennika",
+     "Choose the game's \"{}\" directory.": "Wybierz katalog gry „{}”.",
+     "Choose the type used to process this texture output.": "Wybierz typ przetwarzania tego wyniku tekstury.",
+     "Choose which replacement source layers to find edits. Non-mod layers remain visible for context.": "Wybierz warstwy źródłowe podmiany do wyszukiwania zmian. Warstwy inne niż moda pozostają widoczne dla kontekstu.",
++    "Choose your existing project's location.": "Wybierz lokalizację istniejącego projektu.",
+     "Clamp animation to this maximum number of seconds": "Ogranicz animację do tej maksymalnej liczby sekund",
+     "Class {} is not defined": "Klasa {} nie jest zdefiniowana",
+     "Clear After Execute": "Wyczyść po wykonaniu",
+@@ -345,8 +366,10 @@
+     "Clear Connection History": "Wyczyść historię połączeń",
+     "Click on gradient area to create keyframes": "Kliknij obszar gradientu, aby utworzyć klatki kluczowe",
+     "Click to add keyframe": "Kliknij, aby dodać klatkę kluczową",
++    "Click to open the gradient editor": "Kliknij, aby otworzyć edytor gradientu",
+     "Click to pin these properties": "Kliknij, aby przypiąć te właściwości",
+     "Click to reset value": "Kliknij, aby przywrócić wartość",
++    "Click to switch between relative and absolute completion times.": "Kliknij, aby przełączyć między względnym a bezwzględnym czasem zakończenia.",
+     "Clipboard Utilities": "Narzędzia schowka",
+     "Clipping Range": "Zakres przycinania",
+     "Close": "Zamknij",
+@@ -483,6 +506,7 @@
+     "Cross-platform clipboard utilities for copy & paste functionality.": "Wieloplatformowe narzędzia schowka do kopiowania i wklejania.",
+     "Current Transform Space: World": "Bieżąca przestrzeń transformacji: globalna",
+     "Current opened stage is used": "Używana jest bieżąca otwarta scena USD",
++    "Curve Editor": "Edytor krzywych",
+     "Custom": "Niestandardowe",
+     "Custom Hydra scene delegates for fast update of USD scene": "Niestandardowe delegaty scen Hydry do szybkiej aktualizacji scen USD",
+     "Custom Interval": "Interwał niestandardowy",
+@@ -492,6 +516,15 @@
+     "Customizable wizard window where users sequentially go through pages": "Konfigurowalne okno kreatora z sekwencją stron",
+     "Customize and personalize Kit with extensions": "Dostosuj Kit za pomocą rozszerzeń",
+     "Cut": "Wytnij",
++    "DLSS Frame Generation": "DLSS – generowanie klatek",
++    "DLSS Neural Rendering": "DLSS – renderowanie neuronowe",
++    "DLSS Quality": "Jakość DLSS",
++    "DLSS Ray Reconstruction": "DLSS – rekonstrukcja promieni",
++    "DLSS Ray Reconstruction Preset": "Preset DLSS Ray Reconstruction",
++    "DLSS Ray Reconstruction denoises and upscales in one pass; DLSS Super Resolution upscales only; TAA-U and NIS are non-NVIDIA fallbacks.": "DLSS Ray Reconstruction odszumia i skaluje w jednym przebiegu; DLSS Super Resolution tylko skaluje; TAA-U i NIS to rozwiązania zastępcze spoza NVIDIA.",
++    "DLSS Super Resolution": "DLSS – superrozdzielczość",
++    "DLSS Super Resolution Preset": "Preset DLSS Super Resolution",
++    "DLSS render resolution profile. Auto selects a profile from the output resolution and graphics preset.": "Profil rozdzielczości renderowania DLSS. Automatyczny wybiera profil na podstawie rozdzielczości wyjściowej i presetu grafiki.",
+     "Date": "Data",
+     "Date Modified": "Data modyfikacji",
+     "Date:": "Data:",
+@@ -520,6 +553,8 @@
+     "Delete the prim": "Usuń prim",
+     "Delete variable": "Usuń zmienną",
+     "Deleting this override will remove all XForm overrides for this object. Do you want to proceed?": "Usunięcie tego nadpisania usunie wszystkie nadpisania transformacji tego obiektu. Kontynuować?",
++    "Denoiser": "Odszumiacz",
++    "Denoising method for the path tracer. NRD is the native real-time denoiser; Reference accumulates frames for comparison; Off disables denoising.": "Metoda odszumiania śledzenia ścieżek. NRD to natywny odszumiacz czasu rzeczywistego; Referencja akumuluje klatki do porównania; Wyłączone wyłącza odszumianie.",
+     "Dependencies (in config):": "Zależności (w konfiguracji):",
+     "Deprecated API to draw gizmos in the viewport.": "Przestarzałe API rysowania manipulatorów w widoku 3D.",
+     "Description": "Opis",
+@@ -761,12 +796,17 @@
+     "Free Rotation Type": "Typ swobodnego obrotu",
+     "Front": "Przód",
+     "Full RTX Remix experience with IngestCraft and StageCraft loaded at startup": "Pełne środowisko RTX Remix z IngestCraft i StageCraft ładowanymi przy starcie",
++    "Full Resolution (DLAA)": "Pełna rozdzielczość (DLAA)",
++    "GPU & Feature Availability": "GPU i dostępność funkcji",
++    "GPU (external memory)": "GPU (pamięć zewnętrzna)",
+     "GPU Compute plugins bundle": "Zestaw wtyczek obliczeń GPU",
+     "GPU Export:": "Eksport GPU:",
+     "GPU Foundation": "Fundament GPU",
++    "GPU Image Sharing": "Współdzielenie obrazu GPU",
+     "Game": "Gra",
+     "Gamepad Camera Control": "Sterowanie kamerą gamepadem",
+     "General Viewport Actions and Hotkeys": "Ogólne działania i skróty widoku 3D",
++    "Generated Frames": "Generowane klatki",
+     "Generic factory class used to manage plugins in a centralized way": "Ogólna klasa fabryki do scentralizowanego zarządzania wtyczkami",
+     "Generic pipeline framework — PipelineStep ABC, PipelineContext, PipelineItem": "Ogólny framework przetwarzania — PipelineStep ABC, PipelineContext, PipelineItem",
+     "GitHub": "GitHub",
+@@ -779,6 +819,7 @@
+     "Global Style for NVIDIA RTX Remix App": "Globalny styl aplikacji NVIDIA RTX Remix",
+     "Global amount to scale lighting by.": "Globalny współczynnik skalowania oświetlenia.",
+     "Go to AI Tools > ComfyUI Setup to configure the connection": "Przejdź do Narzędzia AI → Konfiguracja ComfyUI, aby ustawić połączenie",
++    "Gradient Editor": "Edytor gradientu",
+     "Gradient presets and options": "Ustawienia wstępne i opcje gradientu",
+     "Graph Editor Core": "Rdzeń edytora grafów",
+     "Graph Usd UI Commands": "Polecenia interfejsu grafów USD",
+@@ -808,6 +849,7 @@
+     "High Quality": "Wysoka jakość",
+     "Highlight widgets": "Podświetl widżety",
+     "Hotkey Core APIs": "Podstawowe API skrótów klawiszowych",
++    "How the HdRemix renderer shares its Vulkan image with the Kit viewport: Auto uses Vulkan/GL external memory when available and falls back to CPU readback; GPU requires GPU image sharing; CPU forces CPU readback.": "Sposób współdzielenia obrazu Vulkan renderera HdRemix z viewportem Kitu: Automatyczny używa zewnętrznej pamięci Vulkan/GL, gdy jest dostępna, i przechodzi na odczyt zwrotny CPU; GPU wymaga współdzielenia obrazu GPU; CPU wymusza odczyt zwrotny CPU.",
+     "Hydra Scene Delegates": "Delegaty scen Hydry",
+     "Icons for Stage Widget": "Ikony widżetu sceny",
+     "If no lights are present when you open a stage, use a default lighting rig.": "Jeśli po otwarciu sceny nie ma świateł, użyj domyślnego zestawu oświetlenia.",
+@@ -822,6 +864,7 @@
+     "Import menu": "Menu importu",
+     "Imported Layer...": "Zaimportowana warstwa…",
+     "In-process DDS encoding through the NVTT 3 C library.": "Kodowanie DDS w procesie za pomocą biblioteki NVTT 3.",
++    "Indirect Illumination": "Oświetlenie pośrednie",
+     "Indirect lighting integrator used by the HdRemix renderer.\nSwitches live without re-capturing the scene.": "Integrator oświetlenia pośredniego używany przez renderer HdRemix.\nPrzełącza się bez ponownego przechwytywania sceny.",
+     "Inertia For Other Movements": "Bezwładność pozostałych ruchów",
+     "Inertia Mode": "Tryb bezwładności",
+@@ -833,6 +876,8 @@
+     "Input File Paths": "Ścieżki plików wejściowych",
+     "Installed Extensions: {}": "Zainstalowane rozszerzenia: {}",
+     "Integrate Indirect Illumination Mode": "Tryb integracji oświetlenia pośredniego",
++    "Intel XeSS": "Intel XeSS",
++    "Invalid Layer": "Nieprawidłowa warstwa",
+     "Invalid Project Dependencies": "Nieprawidłowe zależności projektu",
+     "Invalid Selected Project": "Nieprawidłowy wybrany projekt",
+     "Invalid Selection": "Nieprawidłowe zaznaczenie",
+@@ -926,6 +971,7 @@
+     "Load Settings": "Wczytaj ustawienia",
+     "Load Settings File": "Wczytaj plik ustawień",
+     "Load USD File": "Wczytaj plik USD",
++    "Loading available captures...": "Wczytywanie dostępnych przechwyceń…",
+     "Loading material actions…": "Wczytywanie działań materiału…",
+     "Loading mods...": "Wczytywanie modów…",
+     "Loading...": "Wczytywanie…",
+@@ -935,12 +981,16 @@
+     "Locate File": "Wskaż plik",
+     "Lock": "Zablokuj",
+     "Lock Navigation Height": "Zablokuj wysokość nawigacji",
++    "Lock the layer": "Zablokuj warstwę",
+     "Logic Graph": "Graf logiki",
+     "Logic Properties Menu": "Menu właściwości logiki",
+     "Long-lived headless RTX Remix process bound to MCP and REST. Boots without a window and holds the service stack alive for MCP clients and HTTP scripts.": "Długotrwały proces RTX Remix bez okna, powiązany z MCP i REST. Uruchamia się bez okna i utrzymuje usługi dla klientów MCP i skryptów HTTP.",
+     "Look Speed Horizontal": "Szybkość rozglądania w poziomie",
+     "Look Speed Vertical": "Szybkość rozglądania w pionie",
+     "Loop Runner": "Pętla uruchamiania",
++    "Low Latency": "Niskie opóźnienie",
++    "Low Latency + Boost": "Niskie opóźnienie + Boost",
++    "Low-latency mode. Native Linux Reflex/NvLowLatency is unavailable; this preference is saved for Windows compatibility.": "Tryb niskich opóźnień. Natywny Reflex/NvLowLatency na Linuksie jest niedostępny; to ustawienie jest zapisywane dla zgodności z Windows.",
+     "Low-level management of GPU-based resources and compute workloads.": "Niskopoziomowe zarządzanie zasobami GPU i obciążeniami obliczeniowymi.",
+     "MDL Material Backend Python Bindings": "Wiązania Python backendu materiałów MDL",
+     "MDL Python Bindings": "Wiązania Python MDL",
+@@ -963,6 +1013,8 @@
+     "MaterialX + OpenPBR libraries.": "Biblioteki MaterialX i OpenPBR.",
+     "Materials": "Materiały",
+     "Max Concurrent Conversions": "Maksymalna liczba równoczesnych konwersji",
++    "Max Performance": "Maksymalna wydajność",
++    "Max Quality": "Maksymalna jakość",
+     "Menu": "Menu",
+     "Menu Core": "Rdzeń menu",
+     "Menu Utils": "Narzędzia menu",
+@@ -975,6 +1027,9 @@
+     "Micro-Service for NVIDIA RTX Remix Core": "Usługa mikroserwisowa rdzenia NVIDIA RTX Remix",
+     "Micro-Service to drive the Flux Mass Validation": "Usługa mikroserwisowa sterująca walidacją masową Flux",
+     "Missing Project Metadata Detected": "Wykryto brak metadanych projektu",
++    "Missing libNRD.so next to HdRemix.so or in .data/native/dxvk-core.": "Brakuje libNRD.so obok HdRemix.so lub w .data/native/dxvk-core.",
++    "Missing rtx_texconv; run tools/native/build_texture_tools.sh and install_texture_tools.sh (CPU encoder, no BC6H/EXR on Linux).": "Brakuje rtx_texconv; uruchom tools/native/build_texture_tools.sh oraz install_texture_tools.sh (enkoder CPU, brak BC6H/EXR na Linuksie).",
++    "Missing rtx_texconv; run tools/native/build_texture_tools.sh and install_texture_tools.sh.": "Brakuje rtx_texconv; uruchom tools/native/build_texture_tools.sh oraz install_texture_tools.sh.",
+     "Mod File Path": "Ścieżka pliku moda",
+     "Mod Packaging Core": "Rdzeń pakowania modów",
+     "Mod Packaging Core implementation": "Implementacja rdzenia pakowania modów",
+@@ -1000,7 +1055,14 @@
+     "Move Top": "Przenieś na początek",
+     "Move Up": "Przenieś w górę",
+     "Multiple selection": "Zaznaczenie wielokrotne",
++    "Multiple values are selected.\n\nHover over value widget to see them.": "Wybrano wiele wartości.\n\nNajedź kursorem na pole wartości, aby je zobaczyć.",
+     "Mute": "Wycisz",
++    "NGX feature library loads, but native Linux frame-generation presentation is not integrated into the Hydra viewport path.": "Biblioteka funkcji NGX ładuje się, ale natywna prezentacja generowania klatek w Linuksie nie jest podłączona do ścieżki viewportu Hydra.",
++    "NGX feature library: {}": "Biblioteka funkcji NGX: {}",
++    "NIS": "NIS",
++    "NRD (Real-time)": "NRD (czas rzeczywisty)",
++    "NRD Denoising": "Odszumianie NRD",
++    "NVIDIA Aftermath GPU crash dump SDK is not integrated in the Linux runtime; Vulkan validation and logs are used.": "SDK NVIDIA Aftermath do zrzutów awarii GPU nie jest zintegrowane w runtime Linuksa; używane są walidacja Vulkan i logi.",
+     "NVIDIA RTX Remix": "NVIDIA RTX Remix",
+     "NVIDIA RTX Remix (Full)": "NVIDIA RTX Remix (pełny)",
+     "NVIDIA RTX Remix AI Tools Bundle": "Zestaw narzędzi AI NVIDIA RTX Remix",
+@@ -1061,12 +1123,20 @@
+     "NVIDIA RTX Remix splash screen": "Ekran powitalny NVIDIA RTX Remix",
+     "NVIDIA RTX Remix widget utils": "Narzędzia widżetów NVIDIA RTX Remix",
+     "NVIDIA RTX Remix workfile menu": "Menu pliku roboczego NVIDIA RTX Remix",
++    "NVIDIA Reflex": "NVIDIA Reflex",
++    "NVIDIA Reflex / NvLowLatency is not available in the native Linux HdRemix runtime (Windows NVAPI path only).": "NVIDIA Reflex / NvLowLatency nie jest dostępny w natywnym runtime HdRemix na Linuksie (wyłącznie ścieżka NVAPI w Windows).",
++    "NVIDIA render preset for DLSS Ray Reconstruction. Default lets the driver choose.": "Preset renderowania NVIDIA dla DLSS Ray Reconstruction. Domyślny pozwala sterownikowi wybrać.",
++    "NVIDIA render preset for DLSS Super Resolution. Default lets the driver choose.": "Preset renderowania NVIDIA dla DLSS Super Resolution. Domyślny pozwala sterownikowi wybrać.",
+     "NVTT Texture Compression": "Kompresja tekstur NVTT",
+     "Name": "Nazwa",
+     "Name of the archive member.": "Nazwa elementu archiwum.",
++    "Native NRD library: {}": "Natywna biblioteka NRD: {}",
++    "Native Texture Tools": "Natywne narzędzia tekstur",
++    "Native Windowed Demo (WSI)": "Natywne demo okienkowe (WSI)",
+     "Navigation": "Nawigacja",
+     "Navigation Speed": "Szybkość nawigacji",
+     "Navigation Speed Scalar": "Współczynnik szybkości nawigacji",
++    "Neural Radiance Cache (NRC)": "Neuronowa pamięć podręczna radiancji (NRC)",
+     "New": "Nowy",
+     "New Connection Types": "Nowe typy połączeń",
+     "New Graph": "Nowy graf",
+@@ -1092,18 +1162,23 @@
+     "No interactions enabled.": "Brak włączonych interakcji.",
+     "No jobs in queue": "Brak zadań w kolejce",
+     "No logs available": "Brak dostępnych dzienników",
++    "No native NVIDIA NRC library for Linux; ReSTIR GI and SHaRC are used as indirect lighting caches.": "Brak natywnej biblioteki NVIDIA NRC dla Linuksa; jako pamięci podręczne oświetlenia pośredniego używane są ReSTIR GI i SHaRC.",
+     "No outputs": "Brak wyjść",
+     "No prims found": "Nie znaleziono primów",
++    "No skinned replacement scale repair was needed.": "Nie było potrzebne naprawianie skali zamiany dla szkieletowych siatek.",
+     "No texture to preview": "Brak tekstury do podglądu",
+     "No versions available for this extension anymore.": "Ta wersja rozszerzenia nie jest już dostępna.",
++    "No writable target layer is available.": "Brak dostępnej zapisywalnej warstwy docelowej.",
+     "Node Display - Toggles between the three different methods of displaying the node.": "Widok węzła — przełącza między trzema sposobami wyświetlania węzła.",
+     "Node Type": "Typ węzła",
+     "None": "Brak",
+     "Normal Map Convention": "Konwencja mapy normalnych",
++    "Not detected": "Nie wykryto",
+     "Note that some effects only appear in game and not the Toolkit Viewport!": "Niektóre efekty są widoczne tylko w grze, a nie w widoku 3D Toolkit!",
+     "Notification Manager": "Menedżer powiadomień",
+     "Notifications": "Powiadomienia",
+     "Nucleus Connector": "Łącznik Nucleus",
++    "Number of frames presented per rendered frame for DLSS 4.x multi-frame generation: 2x generates one interpolated frame, 4x generates three.": "Liczba klatek prezentowanych na każdą wyrenderowaną klatkę w wieloklatkowym generowaniu DLSS 4.x: 2x generuje jedną klatkę interpolowaną, 4x generuje trzy.",
+     "OK": "OK",
+     "Object Centric Navigation": "Nawigacja wokół obiektu",
+     "Object Inspection Capabilities": "Możliwości inspekcji obiektów",
+@@ -1172,6 +1247,7 @@
+     "Output Directory": "Katalog wynikowy",
+     "Output Extension": "Rozszerzenie pliku wynikowego",
+     "Override Capture Value": "Nadpisz wartość z przechwycenia",
++    "Override Material (Multiple ({}))": " Nadpisz materiał (wiele ({})) ",
+     "Override across project (applies to all cameras)": "Nadpisanie w całym projekcie (dotyczy wszystkich kamer)",
+     "Override output path": "Nadpisz ścieżkę wynikową",
+     "Package Mod": "Spakuj mod",
+@@ -1186,6 +1262,7 @@
+     "Panel widget with a custom background and a tree": "Widżet panelu z niestandardowym tłem i drzewem",
+     "Panel widget with tabs": "Widżet panelu z kartami",
+     "Parent": "Rodzic",
++    "Partial": "Częściowo",
+     "Particle Properties Menu": "Menu właściwości cząsteczek",
+     "Particle System gizmos extension": "Rozszerzenie manipulatorów systemu cząsteczek",
+     "Particle Systems can only be created on material or mesh prims.": "Systemy cząsteczek można tworzyć tylko na primach materiału lub siatki.",
+@@ -1280,6 +1357,7 @@
+     "Quit": "Zakończ",
+     "Quit application": "Zamknij aplikację",
+     "RESTART APP": "URUCHOM PONOWNIE",
++    "RTX IO": "RTX IO",
+     "RTX IO Core": "Rdzeń RTX IO",
+     "RTX Raycast Query": "Zapytanie raycast RTX",
+     "RTX Remix Aftermath Preload": "Wstępne wczytywanie Aftermath RTX Remix",
+@@ -1299,6 +1377,7 @@
+     "Rebuild Menus": "Odbuduj menu",
+     "Recent Projects": "Ostatnie projekty",
+     "Redo": "Ponów",
++    "Reference (accumulation)": "Referencja (akumulacja)",
+     "Reference Options": "Opcje odwołania",
+     "Reference USD path": "Ścieżka USD odwołania",
+     "Reference prim": "Prim odwołania",
+@@ -1369,13 +1448,21 @@
+     "Repair Complete": "Poprawianie zakończone",
+     "Repair Scale": "Skala poprawki",
+     "Repair oversized skinned replacement scale for the Toolkit viewport": "Popraw zbyt dużą skalę zamiennika szkieletowego w widoku 3D Toolkit",
++    "Repaired {} skinned replacement scale override{}.": "Naprawiono {} nadpisanie skali zamiany dla szkieletowych siatek{}.",
++    "Replacement Joint": "Staw zamiany",
++    "Replacement Skeleton": "Szkielet zamiany",
+     "Report an Issue": "Zgłoś problem",
+     "Reports the services that are available from a Nucleus server": "Raportuje usługi dostępne na serwerze Nucleus",
+     "Reports the services that are available from a Nucleus server.": "Raportuje usługi dostępne na serwerze Nucleus.",
+     "Request timed out": "Przekroczono limit czasu żądania",
++    "Requests DLSS Frame Generation. On Linux the NGX feature library may load, but frame generation presentation is not wired into the Hydra viewport and stays disabled by the runtime.": "Żąda generowania klatek DLSS. W Linuksie biblioteka funkcji NGX może się załadować, ale prezentacja generowania klatek nie jest podłączona do viewportu Hydra i pozostaje wyłączona przez runtime.",
+     "Required": "Wymagane",
++    "Requires an NVIDIA RTX 40/50 GPU and libnvidia-ngx-dlssg.so.*; presentation integration is Windows-only in this build.": "Wymaga karty NVIDIA RTX 40/50 i libnvidia-ngx-dlssg.so.*; integracja prezentacji w tej kompilacji jest tylko dla Windows.",
++    "Requires an NVIDIA RTX GPU, libnvidia-ngx.so.1 and libnvidia-ngx-dlss.so.* next to HdRemix.so.": "Wymaga karty NVIDIA RTX, biblioteki libnvidia-ngx.so.1 oraz libnvidia-ngx-dlss.so.* obok HdRemix.so.",
++    "Requires an NVIDIA RTX GPU, libnvidia-ngx.so.1 and libnvidia-ngx-dlssd.so.* next to HdRemix.so.": "Wymaga karty NVIDIA RTX, biblioteki libnvidia-ngx.so.1 oraz libnvidia-ngx-dlssd.so.* obok HdRemix.so.",
+     "Requires the HdRemix library, which is available only on Windows.": "Wymaga biblioteki HdRemix, dostępnej tylko w systemie Windows.",
+     "Requires the native HdRemix library (HdRemix.so), which is not installed.": "Wymaga natywnej biblioteki HdRemix (HdRemix.so), która nie jest zainstalowana.",
++    "Requires the native HdRemix runtime and an NVIDIA GPU.": "Wymaga natywnego runtime HdRemix i karty NVIDIA.",
+     "Requires the omni.hydra.rtx extension, which is not installed.": "Wymaga rozszerzenia omni.hydra.rtx, które nie jest zainstalowane.",
+     "Reset": "Resetuj",
+     "Reset All": "Resetuj wszystko",
+@@ -1453,6 +1540,7 @@
+     "Select Upstream Nodes": "Zaznacz węzły powyżej",
+     "Select a graph or job to view details": "Wybierz graf lub zadanie, aby zobaczyć szczegóły",
+     "Select a material, or a mesh with a bound material, to create a material emitter.": "Wybierz materiał lub siatkę z przypisanym materiałem, aby utworzyć emiter materiału.",
++    "Select a valid \"{}\" directory to view available captures.": "Wybierz prawidłowy katalog \"{}\", aby zobaczyć dostępne przechwycenia.",
+     "Select all": "Zaznacz wszystko",
+     "Select an extension": "Wybierz rozszerzenie",
+     "Select and copy the details below for troubleshooting.": "Zaznacz i skopiuj poniższe szczegóły do diagnozy problemu.",
+@@ -1504,6 +1592,7 @@
+     "Settings Widget": "Widżet ustawień",
+     "Settings to an external Hydra delegate": "Ustawienia zewnętrznego delegata Hydra",
+     "Shaded": "Cieniowane",
++    "Shared Material (Multiple ({}))": " Wspólny materiał (wiele ({})) ",
+     "Shared RTX IO probing, compression, and extraction helpers": "Wspólne narzędzia wykrywania, kompresji i rozpakowywania RTX IO",
+     "Shared RTX Remix UI for transferring authored USD values between replacement layers": "Wspólny interfejs RTX Remix do przenoszenia wartości USD między warstwami podmiany",
+     "Shared framework for OmniGraph-based editors": "Wspólny framework edytorów opartych na OmniGraph",
+@@ -1559,6 +1648,7 @@
+     "Submit jobs to get started": "Dodaj zadania, aby rozpocząć",
+     "Success": "Sukces",
+     "Super Cool Button": "Przycisk",
++    "TAA-U": "TAA-U",
+     "Table of Contents": "Spis treści",
+     "Tags assigned to the selected Prims.\n\nWhen multiple prims are selected, this tree will only contain the tags that are assigned to every prim in the selection.\n\nDrag the desired tags to the \"Available Tags\" list to unassign them from the selected Prims.": "Znaczniki przypisane do wybranych primów.\n\nPrzy zaznaczeniu wielu primów drzewo zawiera tylko znaczniki przypisane do każdego z nich.\n\nPrzeciągnij wybrane znaczniki do listy „Dostępne znaczniki”, aby je odpiąć.",
+     "Tags available to be assigned to the selected Prims.\n\nDrag the desired tags to the \"Assigned Tags\" list to assign them to the selected Prims.": "Znaczniki dostępne do przypisania wybranym primom.\n\nPrzeciągnij wybrane znaczniki do listy „Przypisane znaczniki”, aby je przypisać.",
+@@ -1577,7 +1667,9 @@
+     "The ClassManager.deferred_scalar_loader attribute is now named expired_attribute_loader": "Atrybut ClassManager.deferred_scalar_loader nazywa się teraz expired_attribute_loader",
+     "The ComfyUI connection changed before this job could be updated. No changes were made.": "Połączenie z ComfyUI zmieniło się przed aktualizacją zadania. Nie wprowadzono zmian.",
+     "The Hotkeys Core extension is a framework for creating, registering, and discovering hotkeys.": "Rozszerzenie Hotkeys Core to framework tworzenia, rejestrowania i wykrywania skrótów klawiszowych.",
++    "The Intel XeSS runtime ships Windows binaries only; TAA-U and NIS remain available as fallbacks.": "Runtime Intel XeSS jest dostarczany wyłącznie jako binaria dla Windows; TAA-U i NIS pozostają dostępne jako rozwiązania zastępcze.",
+     "The Kit Main Window setup": "Konfiguracja głównego okna Kit",
++    "The NVIDIA RTX IO runtime is Windows-only; Linux uses asynchronous CPU asset loading.": "Runtime NVIDIA RTX IO jest wyłącznie dla Windows; Linux używa asynchronicznego wczytywania zasobów przez CPU.",
+     "The Omniverse 3D UI Framework": "Framework interfejsu 3D Omniverse",
+     "The Omniverse Kit Resolver allows USD to work with files in Omniverse.": "Resolver Omniverse Kit umożliwia USD pracę z plikami w Omniverse.",
+     "The Omniverse UI Framework": "Framework interfejsu Omniverse",
+@@ -1586,6 +1678,7 @@
+     "The activity and the progress processor": "Procesor aktywności i postępu",
+     "The annotation {} contains the {} type qualifier, which is invalid in the context it is defined.": "Adnotacja {} zawiera kwalifikator typu {}, który jest nieprawidłowy w miejscu jej zdefiniowania.",
+     "The asset converter API for converting assets. It supports conversion between assets like OBJ, GLTF, FBX and USD.": "API konwersji zasobów. Obsługuje konwersję między formatami OBJ, GLTF, FBX i USD.",
++    "The attribute is read-only": "Atrybut jest tylko do odczytu",
+     "The core plugin responsible for getting and setting feature flags": "Wtyczka odpowiadająca za odczyt i ustawianie flag funkcji",
+     "The core plugin responsible for orchestrating the Stage Manager": "Wtyczka odpowiadająca za koordynację menedżera sceny",
+     "The core plugin responsible for the Sentry telemetry integration": "Wtyczka odpowiadająca za integrację telemetrii Sentry",
+@@ -1602,7 +1695,10 @@
+     "The omni.usd extension is the python frontend of omni.usd.core extension. It provides both synchronous/asynchronous interfaces in C++ and Python to manage UsdContext, and do state query. It also provides common utitlies and undoable commands for wrapped USD operations. omni.usd is the foundation component for all other extentions that need to access USD.": "Rozszerzenie omni.usd to frontend Pythona dla omni.usd.core. Udostępnia synchroniczne i asynchroniczne interfejsy w C++ i Pythonie do zarządzania UsdContext i odpytywania stanu. Zawiera też typowe narzędzia i polecenia z możliwością cofnięcia dla operacji USD. omni.usd jest podstawą wszystkich rozszerzeń korzystających z USD.",
+     "The omni.usd.core extension loads and initializes USD and Hydra. It provides managed UsdContext for easy USD Stage access, and life-cycle management.": "Rozszerzenie omni.usd.core wczytuje i inicjalizuje USD oraz Hydrę. Zapewnia zarządzany UsdContext ułatwiający dostęp do scen USD i zarządzanie cyklem życia.",
+     "The output directory is not empty.\n\nDeleting the existing package can take a while and cannot be cancelled once it starts.\n\nWould you like to delete the directory content or cancel the packaging process?": "Katalog wynikowy nie jest pusty.\n\nUsuwanie istniejącego pakietu może potrwać, a po rozpoczęciu nie można go anulować.\n\nUsunąć zawartość katalogu czy anulować pakowanie?",
++    "The prim is not visible because the following {} not rendered in the viewport: \n- {}": "Prim nie jest widoczny, ponieważ następujące {} nie są renderowane w viewporcie: \n- {}",
+     "The prim originates from a {} layer.": "Prim pochodzi z warstwy {}.",
++    "The prim's visibility is not affected by the assigned categories": "Widoczność primu nie zależy od przypisanych kategorii",
++    "The public NVIDIA NGX SDK for Linux ships no DLSSNR headers or feature library.": "Publiczne SDK NVIDIA NGX dla Linuksa nie zawiera nagłówków DLSSNR ani biblioteki funkcji.",
+     "The selected project does not exist at the given location.": "Wybrany projekt nie istnieje we wskazanym miejscu.",
+     "The selected project is invalid. Please check the project details.": "Wybrany projekt jest nieprawidłowy. Sprawdź szczegóły projektu.",
+     "The selected project was not setup correctly for this environment.": "Wybrany projekt nie został poprawnie skonfigurowany dla tego środowiska.",
+@@ -1675,6 +1771,8 @@
+     "Transfer This Property Modification to Layer...": "Przenieś tę modyfikację właściwości do warstwy…",
+     "Transfer definition to...": "Przenieś definicję do…",
+     "Transfer the {} to the selected layer": "Przenieś {} do wybranej warstwy",
++    "Transfer this logic graph definition to another layer.": "Przenieś tę definicję grafu logicznego do innej warstwy.",
++    "Transfer this stage light definition to another layer.": "Przenieś tę definicję światła sceny do innej warstwy.",
+     "Transform": "Transformacja",
+     "Transform Manipulator": "Manipulator transformacji",
+     "Transform Manipulator Extension": "Rozszerzenie manipulatora transformacji",
+@@ -1725,8 +1823,10 @@
+     "USD schema for adding properties to control animated textures.": "Schemat USD dodający właściwości sterujące animowanymi teksturami.",
+     "USDRT Scenegraph API": "API scenografu USDRT",
+     "Udim menu": "Menu UDIM",
++    "Ultra Performance": "Ultra wydajność",
+     "Unable to Open IngestCraft": "Nie można otworzyć IngestCraft",
+     "Unable to load material actions.": "Nie można wczytać działań materiału.",
++    "Unavailable": "Niedostępne",
+     "Uncheck selected paths": "Odznacz wybrane ścieżki",
+     "Undo": "Cofnij",
+     "Undo Capture Change": "Cofnij zmianę przechwycenia",
+@@ -1734,15 +1834,18 @@
+     "Unknown": "Nieznane",
+     "Unknown token '='": "Nieznany token „=”",
+     "Unlock": "Odblokuj",
++    "Unlock the layer": "Odblokuj warstwę",
+     "Unmute": "Wyłącz wyciszenie",
+     "Unsupported version: {}": "Nieobsługiwana wersja: {}",
+     "Updating Menu": "Aktualizowanie menu",
+     "Updating capture list": "Aktualizowanie listy przechwyceń",
+     "Updating stage layer tree": "Aktualizowanie drzewa warstw sceny",
++    "Upscaler": "Skaler",
+     "Use Node Type": "Użyj typu węzła",
+     "Use Prim Name": "Użyj nazwy primu",
+     "Use a basic name and ordering heuristic to populate joint mapping": "Użyj prostej heurystyki nazw i kolejności do wypełnienia przypisań stawów",
+     "Use a fully managed ComfyUI server with automatic setup.": "Użyj w pełni zarządzanego serwera ComfyUI z automatyczną konfiguracją.",
++    "Use a modified logic graph property's action menu to transfer it.": "Użyj menu akcji zmodyfikowanej właściwości grafu logicznego, aby ją przenieść.",
+     "Use default prim instead": "Użyj primu domyślnego",
+     "Use {} for this graph instead of {}?\n\nOnly this graph's waiting ComfyUI generation step will change.": "Użyć {} zamiast {} dla tego grafu?\n\nZmieni się tylko oczekujący krok generowania ComfyUI w tym grafie.",
+     "Utilities for common file operations": "Narzędzia typowych operacji na plikach",
+@@ -1765,6 +1868,7 @@
+     "Viewport / SceneUI selection box and shape manipulator": "Manipulator zaznaczenia i kształtu w widoku 3D / SceneUI",
+     "Viewport Actions and Hotkeys": "Działania i skróty widoku 3D",
+     "Viewport Bundle": "Zestaw widoku 3D",
++    "Viewport Image Transfer": "Transfer obrazu viewportu",
+     "Viewport Menu Bar": "Pasek menu widoku 3D",
+     "Viewport Menu Bar Core API": "Podstawowe API paska menu widoku 3D",
+     "Viewport Registry": "Rejestr widoków 3D",
+@@ -1780,9 +1884,12 @@
+     "Viewports implementation for NVIDIA RTX Remix App": "Implementacja widoków 3D dla aplikacji NVIDIA RTX Remix",
+     "Viewports implementation for NVIDIA RTX Remix StageCraft App": "Implementacja widoków 3D dla aplikacji NVIDIA RTX Remix StageCraft",
+     "Visible": "Widoczne",
++    "Vulkan external memory/semaphore FD with GPU blit to the presentation texture; automatic CPU readback fallback.": "Zewnętrzna pamięć/semafor Vulkan FD z blitem GPU do tekstury prezentacji; automatyczne przejście awaryjne na odczyt zwrotny CPU.",
+     "Warning": "Ostrzeżenie",
++    "Wayland/X11 VkSurface + VkSwapchain demo: {}": "Demo Wayland/X11 VkSurface + VkSwapchain: {}",
+     "Wersja": "Wersja",
+     "When OFF (default), the loaded capture's integrator preset wins -- changing the combo below only records your preference and does NOT touch the live renderer.\nWhen ON, the global value in the combo below is pushed to the renderer (on startup and on every change) and overrides the capture's preset.": "Gdy opcja jest wyłączona (domyślnie), obowiązuje ustawienie integratora z wczytanego przechwycenia — zmiana poniższego pola tylko zapisuje preferencję i NIE wpływa na działający renderer.\nGdy opcja jest włączona, wartość z poniższego pola jest przekazywana do renderera (przy starcie i przy każdej zmianie) i zastępuje ustawienie przechwycenia.",
++    "When highlighted, multiple values are selected.": "Po podświetleniu wybrano wiele wartości.",
+     "When highlighted, the displayed value has modifications.": "Po podświetleniu wyświetlana wartość zawiera modyfikacje.",
+     "When off, Fabric Scene Delegate will not read any lights from USD.\nThis does NOT affect the USD stage, only the Fabric representation.": "Po wyłączeniu delegat sceny Fabric nie odczyta świateł z USD.\nNIE wpływa to na scenę USD, tylko na reprezentację Fabric.",
+     "When off, Fabric Scene Delegate will not read any material from USD, which can speed up load time.\nThis does NOT affect the USD stage, only the Fabric representation.": "Po wyłączeniu delegat sceny Fabric nie odczyta materiałów z USD, co skraca wczytywanie.\nNIE wpływa to na scenę USD, tylko na reprezentację Fabric.",
+@@ -1852,6 +1959,8 @@
+     "omni.kit.ui.get_editor_menu() -> omni.kit.menu.utils: {}": "omni.kit.ui.get_editor_menu() → omni.kit.menu.utils: {}",
+     "omni.ui Query API": "API zapytań omni.ui",
+     "or scan the qrcode above, and enter the code below:": "lub zeskanuj kod QR powyżej i wpisz kod poniżej:",
++    "rtx_texconv: {} (BC4/BC5/BC7/DDS/KMG, mipmaps, linear/sRGB, normal maps)": "rtx_texconv: {} (BC4/BC5/BC7/DDS/KMG, mipmapy, liniowy/sRGB, mapy normalnych)",
++    "rtx_texconv: {} (BC4/BC5/BC7/DDS/KMG, mipmaps, linear/sRGB, normal maps; CPU encoder, no BC6H/EXR on Linux)": "rtx_texconv: {} (BC4/BC5/BC7/DDS/KMG, mipmapy, liniowy/sRGB, mapy normalnych; enkoder CPU, brak BC6H/EXR na Linuksie)",
+     "schemaFrame": "ramka schematu",
+     "serialize response": "serializuj odpowiedź",
+     "subFrame": "podramka",
+@@ -1874,6 +1983,9 @@
+     "{}  Collect": "{}  Zbierz",
+     "{}  Copy URL Link": "{}  Kopiuj odnośnik URL",
+     "{} ('Space')": "{} (spacja)",
++    "{} (unavailable)": "{} (niedostępne)",
++    "{} - Curve Editor": "{} – edytor krzywych",
++    "{} - Gradient Editor": "{} – edytor gradientu",
+     "{} - ReDoc": "{} — ReDoc",
+     "{} - Swagger UI": "{} — Swagger UI",
+     "{} Add": "{} Dodaj",
+@@ -1883,6 +1995,7 @@
+     "{} Cannot Enable": "{} Nie można włączyć",
+     "{} Collect": "Zbierz: {}",
+     "{} Group": "Grupa: {}",
++    "{} MiB": "{} MiB",
+     "{} Reset to Default Settings": "{} Przywróć ustawienia domyślne",
+     "{} Restart so changes can take effect": "{} Uruchom ponownie, aby zmiany odniosły skutek",
+     "{} Tangent": "Styczna: {}",
+diff --git a/source/extensions/omni.flux.nvtt.core/omni/flux/nvtt/core/library.py b/source/extensions/omni.flux.nvtt.core/omni/flux/nvtt/core/library.py
+index 73861f4..1640371 100644
+--- a/source/extensions/omni.flux.nvtt.core/omni/flux/nvtt/core/library.py
++++ b/source/extensions/omni.flux.nvtt.core/omni/flux/nvtt/core/library.py
+@@ -39,7 +39,9 @@ import ctypes
+ import enum
+ import os
+ import pathlib
++import shutil
+ import struct
++import subprocess
+ import threading
+ 
+ import carb
+@@ -137,6 +139,10 @@ _lock = threading.Lock()
+ _library: ctypes.CDLL | None = None
+ _load_error: str | None = None
+ _freeimage: ctypes.CDLL | None = None
++# Linux: natywny konwerter rtx_texconv (BC4/BC5/BC7/DDS/KMG) zastepujacy
++# biblioteke NVTT dostepna tylko jako Windows DLL.
++_native_texconv: pathlib.Path | None = None
++_native_texconv_checked = False
+ # None until a thread that has pinned its device asks. nvtt_lowlevel.h documents
+ # nvttIsCudaSupported as able to choose a device and call cudaSetDevice, so loading the library
+ # must never ask, or is_available() would move the GPU of whatever thread called it.
+@@ -290,6 +296,51 @@ def _nvtt_directory() -> pathlib.Path:
+     return pathlib.Path(str(carb.tokens.get_tokens_interface().resolve(_NVTT_DIR_TOKEN)))
+ 
+ 
++def _find_native_texconv() -> pathlib.Path | None:
++    """Return the Linux native rtx_texconv executable, or None when unavailable.
++
++    The native tool is searched via RTX_TEXCONV, PATH, the NVTT tools directory,
++    the project data directory and ancestors of this extension file. The result
++    is cached for the process so repeated encodes do not stat the filesystem.
++    """
++    global _native_texconv, _native_texconv_checked
++    if _native_texconv_checked:
++        return _native_texconv
++    with _lock:
++        if _native_texconv_checked:
++            return _native_texconv
++        candidates: list[pathlib.Path] = []
++        env_path = os.environ.get("RTX_TEXCONV")
++        if env_path:
++            candidates.append(pathlib.Path(env_path))
++        which = shutil.which("rtx_texconv")
++        if which:
++            candidates.append(pathlib.Path(which))
++        def _native_candidates(base: pathlib.Path) -> list[pathlib.Path]:
++            native = base / ".data" / "native"
++            return [
++                native / "textures" / "rtx_texconv",
++                native / "hdremix" / "rtx_texconv",
++                native / "dxvk-core" / "rtx_texconv",
++            ]
++
++        project_root = os.environ.get("RTX_REMIX_ROOT")
++        if project_root:
++            candidates.extend(_native_candidates(pathlib.Path(project_root)))
++        here = pathlib.Path(__file__).resolve()
++        for parent in list(here.parents)[:8] + list(pathlib.Path.cwd().resolve().parents)[:6]:
++            candidates.extend(_native_candidates(parent))
++        for candidate in candidates:
++            try:
++                if candidate.is_file() and os.access(candidate, os.X_OK):
++                    _native_texconv = candidate
++                    break
++            except OSError:
++                continue
++        _native_texconv_checked = True
++        return _native_texconv
++
++
+ def _load() -> ctypes.CDLL:
+     """Load the NVTT shared library once per process.
+ 
+@@ -305,6 +356,13 @@ def _load() -> ctypes.CDLL:
+             return _library
+         if _load_error is not None:
+             raise NvttUnavailableError(_load_error)
++        if os.name != "nt" and _find_native_texconv() is not None:
++            _load_error = (
++                "The NVTT/FreeImage C API is Windows-only; on Linux the native rtx_texconv "
++                "encoder supports BC4/BC5/BC7/RGBA8 DDS and KMG. OpenEXR/BC6H float helpers "
++                "and BC6H encoding are not available in the native Linux build."
++            )
++            raise NvttUnavailableError(_load_error)
+         directory = _nvtt_directory()
+         candidates = sorted(directory.glob(_LIBRARY_GLOB))
+         if not candidates:
+@@ -327,7 +385,9 @@ def _load() -> ctypes.CDLL:
+ 
+ 
+ def is_available() -> bool:
+-    """Return whether in-process encoding can run."""
++    """Return whether encoding can run (NVTT on Windows or native rtx_texconv on Linux)."""
++    if _find_native_texconv() is not None:
++        return True
+     try:
+         _load()
+     except NvttUnavailableError:
+@@ -335,17 +395,17 @@ def is_available() -> bool:
+     return True
+ 
+ 
+-def is_openexr(source: pathlib.Path) -> bool:
+-    """Return whether the file header marks an OpenEXR image. The encoder reads the same header.
++_OPENEXR_MAGIC = b"\x76\x2f\x31\x01"
+ 
+-    Args:
+-        source: Image file to read.
+ 
+-    Raises:
+-        NvttUnavailableError: If the library is missing or cannot be loaded.
+-    """
+-    _load()
+-    return _freeimage.FreeImage_GetFileTypeU(str(source), 0) == _FIF_EXR
++def is_openexr(source: pathlib.Path) -> bool:
++    """Return whether the file header marks an OpenEXR image. The encoder reads the same header."""
++    try:
++        with source.open("rb") as file:
++            header = file.read(4)
++        return header == _OPENEXR_MAGIC
++    except OSError:
++        return False
+ 
+ 
+ def is_dds(source: pathlib.Path) -> bool:
+@@ -392,15 +452,18 @@ def is_linear_image(source: pathlib.Path) -> bool:
+     """Return whether the file header marks an image that holds linear values.
+ 
+     OpenEXR, Radiance HDR, and DDS files with a BC6H_UF16 or BC6H_SF16 DX10 format hold linear values.
+-
+-    Args:
+-        source: Image file to read.
+-
+-    Raises:
+-        NvttUnavailableError: If the library is missing or cannot be loaded.
++    The header check does not need the NVTT/FreeImage library and works on Linux too.
+     """
+-    _load()
+-    return _is_linear_source(source, _freeimage.FreeImage_GetFileTypeU(str(source), 0))
++    try:
++        with source.open("rb") as file:
++            header = file.read(16)
++        if header[:4] == _OPENEXR_MAGIC:
++            return True
++        if header.startswith(b"#?RADIANCE") or header.startswith(b"#?RGBE"):
++            return True
++    except OSError:
++        return False
++    return read_dds_format(source) in _LINEAR_DXGI_FORMATS
+ 
+ 
+ def convert_to_openexr(
+@@ -590,6 +653,17 @@ def encode_dds(
+     """
+     if block_format == BlockFormat.BC6H_UF16 and gamma_encoded:
+         raise ValueError("BC6H_UF16 requires linear output (gamma_encoded=False)")
++    native = _find_native_texconv()
++    if native is not None:
++        _encode_dds_native(
++            native,
++            source,
++            destination,
++            block_format=block_format,
++            gamma_encoded=gamma_encoded,
++            mip_filter=mip_filter,
++        )
++        return
+     library = _load()
+     context = _context(library, use_cuda)
+     # Built per call. A create and destroy pair costs well under a microsecond against roughly
+@@ -638,6 +712,69 @@ def encode_dds(
+         library.nvttDestroySurface(surface)
+ 
+ 
++def _encode_dds_native(
++    native: pathlib.Path,
++    source: pathlib.Path,
++    destination: pathlib.Path,
++    *,
++    block_format: BlockFormat,
++    gamma_encoded: bool,
++    mip_filter: MipmapFilter,
++) -> None:
++    """Encode one texture through the native Linux rtx_texconv executable.
++
++    Raises:
++        RuntimeError: If the native encoder does not support the requested
++            format or fails to read the source or write the destination.
++    """
++    if block_format == BlockFormat.BC6H_UF16:
++        raise RuntimeError(
++            "BC6H_UF16 is not supported by native rtx_texconv on Linux; "
++            "use BC4, BC5 or BC7"
++        )
++    format_names = {
++        BlockFormat.BC4: "bc4",
++        BlockFormat.BC5: "bc5",
++        BlockFormat.BC7: "bc7",
++    }
++    expected_dxgi = {
++        BlockFormat.BC4: DxgiFormat.BC4_UNORM,
++        BlockFormat.BC5: DxgiFormat.BC5_UNORM,
++        BlockFormat.BC7: DxgiFormat.BC7_UNORM,
++    }
++    fmt = format_names.get(block_format)
++    if fmt is None:
++        raise RuntimeError(f"Unsupported block format for native rtx_texconv: {block_format}")
++    filter_names = {
++        MipmapFilter.BOX: "box",
++        MipmapFilter.TRIANGLE: "triangle",
++        MipmapFilter.KAISER: "kaiser",
++        MipmapFilter.MITCHELL: "mitchell",
++        MipmapFilter.MIN: "min",
++        MipmapFilter.MAX: "max",
++    }
++    command = [
++        str(native),
++        str(source),
++        "-f", fmt,
++        "--srgb" if gamma_encoded else "--linear",
++        "--gamma-correct-mipmaps" if gamma_encoded else "--no-mip-gamma-correct",
++        "--mip-filter", filter_names[mip_filter],
++        "-o", str(destination),
++    ]
++    result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
++    if result.returncode != 0:
++        raise RuntimeError(
++            f"Native rtx_texconv failed for {source} ({result.returncode}): {result.stdout.strip()}"
++        )
++    actual = read_dds_format(destination)
++    if actual != expected_dxgi[block_format]:
++        raise RuntimeError(
++            f"Native rtx_texconv wrote unexpected DDS format for {destination}: "
++            f"expected {int(expected_dxgi[block_format])}, got {actual}"
++        )
++
++
+ def _load_surface(library: ctypes.CDLL, surface: ctypes.c_void_p, source: pathlib.Path, source_format: int) -> None:
+     """Load an image into a surface. FreeImage reads OpenEXR as exact floats, and NVTT reads every other type.
+ 

@@ -1,0 +1,98 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RTX Remix Linux port <port@localhost>
+Date: Sun, 13 Dec 2026 17:31:59 +0100
+Subject: [PATCH 01/30] usdg: Linux portability fixes for native OpenUSD plugin
+
+- Guard Windows COM headers in util/thread.h and util/util_string.h.
+- Replace MSVC-only Type::Unknown and static inline template specializations.
+- Add a Linux Logger adapter used by the native usdg plugin build.
+---
+ src/usd-plugins/usdg/include/usdg.h | 12 ++++++------
+ src/util/thread.h                   |  2 ++
+ src/util/util_string.h              |  4 ++++
+ 3 files changed, 12 insertions(+), 6 deletions(-)
+
+diff --git a/src/usd-plugins/usdg/include/usdg.h b/src/usd-plugins/usdg/include/usdg.h
+index ac666e6..d20679f 100644
+--- a/src/usd-plugins/usdg/include/usdg.h
++++ b/src/usd-plugins/usdg/include/usdg.h
+@@ -267,11 +267,11 @@ static size_t GetPackedSize(usdg::Type type, size_t count) {
+ 
+ template<typename T>
+ static inline usdg::Type GetVectorType(char digit) {
+-  return usdg::Type::Unknown;
++  return usdg::Type::Undefined;
+ }
+ 
+ template<>
+-static inline usdg::Type GetVectorType<int32_t>(char digit) {
++inline usdg::Type GetVectorType<int32_t>(char digit) {
+   switch (digit - '0') {
+   case 1:
+   default:
+@@ -294,7 +294,7 @@ static inline usdg::Type GetVectorType<int32_t>(char digit) {
+ }
+ 
+ template<>
+-static inline usdg::Type GetVectorType<uint32_t>(char digit) {
++inline usdg::Type GetVectorType<uint32_t>(char digit) {
+   switch (digit - '0') {
+   case 1:
+   default:
+@@ -317,7 +317,7 @@ static inline usdg::Type GetVectorType<uint32_t>(char digit) {
+ }
+ 
+ template<>
+-static inline usdg::Type GetVectorType<float>(char digit) {
++inline usdg::Type GetVectorType<float>(char digit) {
+   switch (digit - '0') {
+   case 1:
+   default:
+@@ -340,7 +340,7 @@ static inline usdg::Type GetVectorType<float>(char digit) {
+ }
+ 
+ template<>
+-static inline usdg::Type GetVectorType<double>(char digit) {
++inline usdg::Type GetVectorType<double>(char digit) {
+   switch (digit - '0') {
+   case 1:
+   default:
+@@ -363,7 +363,7 @@ static inline usdg::Type GetVectorType<double>(char digit) {
+ }
+ 
+ template<>
+-static inline usdg::Type GetVectorType<short>(char digit) {
++inline usdg::Type GetVectorType<short>(char digit) {
+   // Using short for half here
+   switch (digit - '0') {
+   case 1:
+diff --git a/src/util/thread.h b/src/util/thread.h
+index 278928a..5028622 100644
+--- a/src/util/thread.h
++++ b/src/util/thread.h
+@@ -31,7 +31,9 @@
+ 
+ #include "util_error.h"
+ 
++#ifdef _WIN32
+ #include "./com/com_include.h"
++#endif
+ 
+ #include "./rc/util_rc.h"
+ #include "./rc/util_rc_ptr.h"
+diff --git a/src/util/util_string.h b/src/util/util_string.h
+index 1ea5e45..f44f71b 100644
+--- a/src/util/util_string.h
++++ b/src/util/util_string.h
+@@ -32,7 +32,11 @@
+ // NV-DXVK end
+ #include <vector>
+ 
++#ifdef _WIN32
+ #include "./com/com_include.h"
++#else
++using WCHAR = wchar_t;
++#endif
+ 
+ // Converts a string defined by a macro e.g. #define FOO "bar" to a wide string, e.g. L"bar"
+ #define WIDEN_MACRO_LITERAL2(x) L ## x

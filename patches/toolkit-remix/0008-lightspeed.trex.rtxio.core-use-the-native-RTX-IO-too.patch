@@ -1,0 +1,116 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RTX Remix Linux port <port@localhost>
+Date: Wed, 16 Dec 2026 00:14:43 +0100
+Subject: [PATCH 08/11] lightspeed.trex.rtxio.core: use the native RTX IO tools
+ on Linux
+
+The RTX IO SDK ships RtxIoResourcePackager/Extractor for Windows only. On
+Linux the extension now runs the native builds of the same tools (RTX IO
+samples + GDeflate 1.0 codec, built by tools/native/build_rtxio_tools.sh),
+found through RTX_REMIX_RTXIO_TOOLS_DIR or deps/rtxio-linux/bin. Windows
+behaviour is unchanged.
+---
+ .../config/extension.toml                     |  2 +-
+ .../docs/CHANGELOG.md                         |  4 +++
+ .../lightspeed/trex/rtxio/core/core.py        | 30 ++++++++++++++++---
+ 3 files changed, 31 insertions(+), 5 deletions(-)
+
+diff --git a/source/extensions/lightspeed.trex.rtxio.core/config/extension.toml b/source/extensions/lightspeed.trex.rtxio.core/config/extension.toml
+index 1ab2343..6357a84 100644
+--- a/source/extensions/lightspeed.trex.rtxio.core/config/extension.toml
++++ b/source/extensions/lightspeed.trex.rtxio.core/config/extension.toml
+@@ -1,6 +1,6 @@
+ [package]
+ kit_sdk_version = "110.*"
+-version = "1.0.3"
++version = "1.0.4"
+ authors = ["Pierre-Olivier Trottier <ptrottier@nvidia.com>"]
+ title = "RTX IO Core"
+ description = "Shared RTX IO probing, compression, and extraction helpers"
+diff --git a/source/extensions/lightspeed.trex.rtxio.core/docs/CHANGELOG.md b/source/extensions/lightspeed.trex.rtxio.core/docs/CHANGELOG.md
+index da2675a..d0cdeba 100644
+--- a/source/extensions/lightspeed.trex.rtxio.core/docs/CHANGELOG.md
++++ b/source/extensions/lightspeed.trex.rtxio.core/docs/CHANGELOG.md
+@@ -1,5 +1,9 @@
+ # Changelog
+ 
++## [1.0.4]
++### Added
++- Linux: use the native RTX IO packager and extractor builds (`RTX_REMIX_RTXIO_TOOLS_DIR` or `deps/rtxio-linux/bin`).
++
+ ## [1.0.3]
+ ### Fixed
+ - Prevented RTX IO package discovery from entering nested symlink and junction directories.
+diff --git a/source/extensions/lightspeed.trex.rtxio.core/lightspeed/trex/rtxio/core/core.py b/source/extensions/lightspeed.trex.rtxio.core/lightspeed/trex/rtxio/core/core.py
+index c75ed64..72171d9 100644
+--- a/source/extensions/lightspeed.trex.rtxio.core/lightspeed/trex/rtxio/core/core.py
++++ b/source/extensions/lightspeed.trex.rtxio.core/lightspeed/trex/rtxio/core/core.py
+@@ -18,7 +18,9 @@
+ from __future__ import annotations
+ 
+ import asyncio
++import os
+ import subprocess
++import sys
+ import tempfile
+ import threading
+ from collections.abc import Callable
+@@ -39,6 +41,11 @@ from pxr import Sdf, Usd, UsdUtils
+ _PACKAGING_TEXTURE_SUFFIXES = frozenset(suffix.lower() for suffix in _SUPPORTED_TEXTURE_EXTENSIONS)
+ _RTXIO_PACKAGER_EXE_RELATIVE = Path("deps") / "rtxio" / "bin" / "RtxIoResourcePackager.exe"
+ _RTXIO_EXTRACTOR_EXE_RELATIVE = Path("deps") / "rtxio" / "bin" / "RtxIoResourceExtractor.exe"
++# Linux: the RTX IO SDK ships Windows binaries only. The native builds of the same
++# tools (RTX IO samples + GDeflate 1.0 codec, tools/native/build_rtxio_tools.sh)
++# are found through RTX_REMIX_RTXIO_TOOLS_DIR or deps/rtxio-linux/bin.
++_RTXIO_TOOLS_DIR_ENV = "RTX_REMIX_RTXIO_TOOLS_DIR"
++_RTXIO_LINUX_BIN_RELATIVE = Path("deps") / "rtxio-linux" / "bin"
+ _RTXIO_PACKAGE_MAGIC = b"\x0d\xd0\xad\xba"
+ 
+ 
+@@ -114,11 +121,26 @@ class RtxIoCore:
+         resolved_path = Path(ext_root_str) / relative_path
+         return resolved_path if resolved_path.is_file() else None
+ 
++    @classmethod
++    def _find_tool(cls, windows_relative_path: Path) -> Path | None:
++        if sys.platform == "win32":
++            return cls._resolve_extension_path(windows_relative_path)
++        tool_name = windows_relative_path.stem
++        tools_dir = os.environ.get(_RTXIO_TOOLS_DIR_ENV)
++        if tools_dir:
++            candidate = Path(tools_dir) / tool_name
++            if candidate.is_file() and os.access(candidate, os.X_OK):
++                return candidate
++        candidate = cls._resolve_extension_path(_RTXIO_LINUX_BIN_RELATIVE / tool_name)
++        if candidate and os.access(candidate, os.X_OK):
++            return candidate
++        return None
++
+     def _find_packager_exe(self) -> Path | None:
+-        return self._resolve_extension_path(_RTXIO_PACKAGER_EXE_RELATIVE)
++        return self._find_tool(_RTXIO_PACKAGER_EXE_RELATIVE)
+ 
+     def _find_extractor_exe(self) -> Path | None:
+-        return self._resolve_extension_path(_RTXIO_EXTRACTOR_EXE_RELATIVE)
++        return self._find_tool(_RTXIO_EXTRACTOR_EXE_RELATIVE)
+ 
+     @staticmethod
+     def is_rtxio_package_file(path: Path) -> bool:
+@@ -296,7 +318,7 @@ class RtxIoCore:
+         self._cancel_token = False
+         exe = self._find_packager_exe()
+         if not exe:
+-            return ["RtxIoResourcePackager.exe was not found in the RTX IO extension directory."]
++            return [f"{_RTXIO_PACKAGER_EXE_RELATIVE.name if sys.platform == 'win32' else _RTXIO_PACKAGER_EXE_RELATIVE.stem} was not found in the RTX IO extension directory."]
+ 
+         dds_files = list(Path(output_directory).rglob("*.dds"))
+         if not dds_files:
+@@ -398,7 +420,7 @@ class RtxIoCore:
+         self._cancel_token = False
+         exe = self._find_extractor_exe()
+         if not exe:
+-            return ["RtxIoResourceExtractor.exe was not found in the RTX IO extension directory."]
++            return [f"{_RTXIO_EXTRACTOR_EXE_RELATIVE.name if sys.platform == 'win32' else _RTXIO_EXTRACTOR_EXE_RELATIVE.stem} was not found in the RTX IO extension directory."]
+ 
+         pkg_files = self.find_rtxio_package_files(Path(mod_directory))
+         if not pkg_files:

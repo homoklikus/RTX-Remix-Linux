@@ -9,6 +9,8 @@
 set -euo pipefail
 
 _ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+# shellcheck source=/dev/null
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/native_flags.sh"
 SRC="$_ROOT/sources/dxvk-remix"
 OUT="${NATIVE_BUILD_DIR:-$_ROOT/.data/native/dxvk-core}"
 OBJ="$OUT/obj"
@@ -26,7 +28,7 @@ INC=(
   -I"$SRC/submodules/dlss/include" -I"$SRC/submodules/nrc/Include"
   -I"$SRC/submodules/nvapi" -I"$SRC/src/tracy"
   -I"$_ROOT/.data/src/OpenUSD-25.11" -I"$_ROOT/.data/src/oneTBB-2021.13.0/include"
-  -I"$_ROOT/sources/nrd/Include" -I/tmp/usdinc
+  -I"$_ROOT/sources/nrd/Include" -I"$USD_CONFIG_INC"
   -I"$OUT" -I"$_ROOT/.data/native/dxvk-shaders" -I"$_ROOT/.data/native/dxvk-fonts"
   -I"$_ROOT/.data/native/dxvk-mdl"
 )
@@ -43,8 +45,7 @@ if [[ "${NATIVE_SANITIZE:-0}" != "0" && "${NATIVE_SANITIZE:-0}" != "false" && -n
   unset _san
 fi
 CXXFLAGS=(-std=c++17 -fPIC -O2 -g -DNDEBUG -w -Wno-changes-meaning
-          -mavx2 -mavx512f -mavx512bw -mavx512vl -msse3 -mssse3 -msse4.1
-          -mbmi -mbmi2 -mlzcnt -mpopcnt
+          "${NATIVE_ARCH_FLAGS[@]}"
           "${SAN_FLAGS[@]}"
           -include "$SRC/src/util/platform/win32_compat.h" "${INC[@]}")
 
@@ -57,8 +58,8 @@ mapfile -t USD_ARR < <(ls "$USDLIB"/libusd_*.so)
 echo "== Linkowanie renderera offscreen"
 g++ "${CXXFLAGS[@]}" "$_ROOT/tools/native/remix_offscreen_render.cpp" \
   "$OUT/libdxvk_native.a" "$NGX_LIB" -o "$OUT/remix_offscreen_render" \
-  "${USD_ARR[@]}" "$USDPKG" -L"$USDLIB" -ltbb -L"$PYPLUG" -lpython3.12 \
-  -Wl,-rpath,"$USDLIB" -Wl,-rpath,"$PYPLUG" \
+  "${USD_ARR[@]}" "$USDPKG" -Wl,-rpath,"$(native_rel_rpath "$OUT" "$(dirname "$USDPKG")")" -L"$USDLIB" -ltbb -L"$PYPLUG" -lpython3.12 \
+  -Wl,-rpath,"$(native_rel_rpath "$OUT" "$USDLIB"):$(native_rel_rpath "$OUT" "$PYPLUG")" \
   -lpthread -ldl -lvulkan -lz
 
 if [[ -x "$_ROOT/tools/native/install_ai_runtime_libs.sh" ]]; then

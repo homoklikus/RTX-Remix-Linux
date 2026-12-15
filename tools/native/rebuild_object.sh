@@ -9,6 +9,8 @@
 set -euo pipefail
 
 _SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+# shellcheck source=/dev/null
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/native_flags.sh"
 ROOT="$(cd "$_SCRIPT_DIR/../.." && pwd -P)"
 SRC="$ROOT/sources/dxvk-remix"
 OUT="${NATIVE_BUILD_DIR:-$ROOT/.data/native/dxvk-core}"
@@ -39,14 +41,17 @@ INC=(
   -I"$ROOT/.data/src/OpenUSD-25.11"
   -I"$ROOT/.data/src/oneTBB-2021.13.0/include"
   -I"$ROOT/sources/nrd/Include"
-  -I/tmp/usdinc
+  -I"$USD_CONFIG_INC"
   -I"$OUT"
   -I"$SHADERS"
   -I"$ROOT/.data/native/dxvk-fonts"
   -I"$ROOT/.data/native/dxvk-mdl"
 )
 DEFS=(-DNOMINMAX -D_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR -DNDEBUG)
-SIMD=(-mavx2 -mavx512f -mavx512bw -mavx512vl -msse3 -mssse3 -msse4.1 -mbmi -mbmi2 -mlzcnt -mpopcnt)
+# Jak w build_dxvk_native.sh: RTX IO GDeflate na CPU.
+INC+=(-I"$ROOT/.data/src/DirectStorage/GDeflate/3rdparty/libdeflate")
+DEFS+=(-DWITH_GDEFLATE_CPU)
+SIMD=("${NATIVE_ARCH_FLAGS[@]}")
 SAN_FLAGS=()
 if [[ "${NATIVE_SANITIZE:-0}" != "0" && "${NATIVE_SANITIZE:-0}" != "false" && -n "${NATIVE_SANITIZE:-}" ]]; then
   _san="${NATIVE_SANITIZE}"
