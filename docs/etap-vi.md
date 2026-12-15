@@ -11,6 +11,8 @@ KDE Plasma Wayland + XWayland, Kit 110.1.1, OpenUSD 25.11).
   (root, `sources/dxvk-remix`, `sources/toolkit-remix`).
 * Etap V zamknięty tagiem `native-remaster-milestone-1`:
   root `bb21dcb`, `dxvk-remix` `e42f935`, `toolkit-remix` `3fa9ea2`.
+* Commity etapu VI: root `9994a90` (dokumentacja i narzędzia),
+  `sources/dxvk-remix` `b1e9d82`, `sources/toolkit-remix` `73beedc`.
 * Zachowano trzy backendy (`remix`, `storm`, `rtx`), PL/EN, ComfyUI, USDG,
   REST/MCP oraz kompatybilność ścieżki Windows (D3D9/D3D11/NVAPI/NVTT —
   nie usuwano plików ani ifdefów Windows).
