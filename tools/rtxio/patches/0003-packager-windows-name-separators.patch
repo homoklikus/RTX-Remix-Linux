@@ -1,0 +1,18 @@
+--- a/RtxIoResourcePackager.cpp
++++ b/RtxIoResourcePackager.cpp
+@@ -314,7 +314,15 @@
+                     {
+                         // Make resource name relative to the base path
+                         auto relativePath = std::filesystem::relative(filename, opBaseDir->value());
++#ifdef WIN32
+                         resources.emplace_back(relativePath.string(), filename, ts);
++#else
++                        // Linux port: store names with '\\' like the Windows tool does,
++                        // so packages are byte-compatible and resolve in both runtimes.
++                        auto packageName = relativePath.string();
++                        std::replace(packageName.begin(), packageName.end(), '/', '\\');
++                        resources.emplace_back(packageName, filename, ts);
++#endif
+                     }
+                     else
+                     {

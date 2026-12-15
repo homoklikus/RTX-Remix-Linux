@@ -1,0 +1,16 @@
+tools/rtxio - Linux build of the RTX IO resource tools
+
+upstream-samples/ is an unmodified copy of the RTX IO SDK sample sources
+(RtxIoResourcePackager.cpp, RtxIoResourceExtractor.cpp, common/*.h) shipped
+with the lightspeed.trex.rtxio.core extension of RTX Remix Toolkit. Those
+files carry NVIDIA's MIT-style permission notice (see the file headers).
+This software contains source code provided by NVIDIA Corporation.
+
+popl/ (MIT, Johannes Pohl) and tinyddsloader/ (MIT, benikabocha) are the
+third-party helpers bundled with those samples.
+
+compat/ and rtxio_gdeflate.cpp are an independent implementation of the
+compression helpers the samples call, written for this port on top of
+GDeflate (Apache-2.0, NVIDIA + Microsoft, github.com/microsoft/DirectStorage)
+and NVIDIA's libdeflate fork (MIT). No rtxio.dll/rtxio.lib code or the
+proprietary RTX IO SDK headers are used.

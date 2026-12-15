@@ -1,0 +1,42 @@
+--- a/RtxIoResourceExtractor.cpp
++++ b/RtxIoResourceExtractor.cpp
+@@ -227,6 +227,31 @@
+     append(data, header10);
+ }
+ 
++#ifndef WIN32
++// Linux port: package names written on Windows use '\\' separators, and the
++// folder tree is created while holding the lock, so that a worker never opens
++// a file in a folder another worker has only registered.
++static std::filesystem::path makeFullPath(const std::string& filename)
++{
++    std::string name = filename;
++    std::replace(name.begin(), name.end(), '\\', '/');
++
++    std::filesystem::path fullPath = GOutputFolder / std::filesystem::path(name);
++
++    std::lock_guard<std::mutex> _(GGlobalMutex);
++    std::error_code err;
++    std::filesystem::create_directories(fullPath.parent_path(), err);
++    if (err)
++    {
++        printf("Unable to create folder: %s\n", fullPath.parent_path().string().c_str());
++
++        if (GBreakOnFailure)
++            exit(-1);
++    }
++
++    return fullPath;
++}
++#else
+ static std::filesystem::path makeFullPath(const std::string& filename)
+ {
+     std::filesystem::path path(filename);
+@@ -277,6 +302,7 @@
+ 
+     return fullPath;
+ }
++#endif
+ 
+ static void writeFile(const std::string& filename, const std::vector<uint8_t>& data)
+ {
