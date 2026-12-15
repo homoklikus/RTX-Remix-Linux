@@ -67,9 +67,12 @@ install_plugin() {
         echo "Nie znaleziono katalogu pluginu $name w pakiecie hdremix." >&2
         return 1
     fi
-    cp "$OUT_DIR/$name/$name.so" "$target/$name.so"
+    # Symlink zachowuje wspólną tożsamość biblioteki (i-węzeł) między
+    # katalogiem natywnym a pakietem hdremix. Dzięki temu biblioteka usdg.so
+    # linkowana do HdRemix.so nie jest ładowana po raz drugi przez USD.
+    ln -sfn "$OUT_DIR/$name/$name.so" "$target/$name.so"
     if [[ -d "$target/resources" ]]; then
-        cp "$OUT_DIR/$name/$name.so" "$target/resources/$name.so"
+        ln -sfn "$OUT_DIR/$name/$name.so" "$target/resources/$name.so"
     fi
     # USD ładuje bibliotekę wskazaną w LibraryPath; na Linuksie to .so.
     local pluginfo="$target/plugInfo.json"

@@ -11,5 +11,6 @@
   "Omniverse RTX": "Omniverse RTX",
   "Pixar Storm": "Pixar Storm",
   "Requires the HdRemix library, which is available only on Windows.": "Wymaga biblioteki HdRemix, dostępnej tylko w systemie Windows.",
-  "Requires the omni.hydra.rtx extension, which is not installed.": "Wymaga rozszerzenia omni.hydra.rtx, które nie jest zainstalowane."
+  "Requires the omni.hydra.rtx extension, which is not installed.": "Wymaga rozszerzenia omni.hydra.rtx, które nie jest zainstalowane.",
+  "Requires the native HdRemix library (HdRemix.so), which is not installed.": "Wymaga natywnej biblioteki HdRemix (HdRemix.so), która nie jest zainstalowana."
 }

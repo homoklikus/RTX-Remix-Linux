@@ -408,7 +408,6 @@ remixapi_Transform makeTransform(float x, float y, float z, float scale = 1.f) {
   transform.matrix[0][3] = x;
   transform.matrix[1][3] = y;
   transform.matrix[2][3] = z;
-  transform.matrix[3][3] = 1.f;
   return transform;
 }
 
@@ -594,7 +593,6 @@ bool createLights(Scene& scene, remixapi_TextureHandle skyTexture, bool alternat
   domeTransform.matrix[0][0] = 1.f;
   domeTransform.matrix[1][1] = 1.f;
   domeTransform.matrix[2][2] = 1.f;
-  domeTransform.matrix[3][3] = 1.f;
 
   remixapi_LightInfoDomeEXT dome = {};
   dome.sType = REMIXAPI_STRUCT_TYPE_LIGHT_INFO_DOME_EXT;
