@@ -14,6 +14,7 @@ BIN="${HDREMIX_BENCHMARK_BIN:-$OUT/hdremix_benchmark}"
 USDLIB="$(ls -d "$RTX_REMIX_BUILD_DIR"/linux-x86_64/release/extscache/omni.usd.libs-*/bin 2>/dev/null | head -1)"
 PYPLUG="$(ls -d "$RTX_REMIX_DATA_DIR"/packman/chk/kit-kernel/*/kernel/plugins 2>/dev/null | head -1)"
 USDPKG="$RTX_REMIX_DATA_DIR/native/usd-plugins/usdg/usdg.so"
+NGX_LIB="$SRC/submodules/dlss/lib/Linux_x86_64/libnvsdk_ngx.a"
 
 build() {
   if [[ -z "$USDLIB" || ! -d "$USDLIB" ]]; then
@@ -48,11 +49,14 @@ build() {
   g++ "${CXXFLAGS[@]}" \
     "$HDSRC/hdremixRuntime.cpp" \
     "$_ROOT/tools/native/tests/hdremix_benchmark_test.cpp" \
-    "$OUT/libdxvk_native.a" \
+    "$OUT/libdxvk_native.a" "$NGX_LIB" \
     "${USD_ARR[@]}" "$USDPKG" \
     -o "$BIN" \
     -L"$USDLIB" -L"$PYPLUG" -ltbb -lpython3.12 -lX11 -lGL -lz -ldl -lpthread -lvulkan \
     -Wl,-rpath,"$USDLIB" -Wl,-rpath,"$PYPLUG"
+  if [[ -x "$_ROOT/tools/native/install_ai_runtime_libs.sh" ]]; then
+    "$_ROOT/tools/native/install_ai_runtime_libs.sh" "$OUT"
+  fi
   echo "Gotowe: $BIN"
 }
 

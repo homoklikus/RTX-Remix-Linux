@@ -25,6 +25,7 @@ if [[ "${NATIVE_SANITIZE:-0}" != "0" && "${NATIVE_SANITIZE:-0}" != "false" && -n
 fi
 USDLIB="$_ROOT/.data/work/toolkit-build/linux-x86_64/release/extscache/omni.usd.libs-1.0.3+6312fa25.lx64.r.cp312/bin"
 PYPLUG="$_ROOT/.data/packman/chk/kit-kernel/110.1.1+production.manylinux_2_35_x86_64.release/kernel/plugins"
+NGX_LIB="$SRC/submodules/dlss/lib/Linux_x86_64/libnvsdk_ngx.a"
 
 INC=(
   -I"$SRC/src" -I"$SRC/src/d3d9" -I"$SRC/src/util" -I"$SRC/src/dxvk"
@@ -48,7 +49,7 @@ g++ "${CXXFLAGS[@]}" -shared "$_ROOT/tools/native/remix_native_runtime.cpp" \
 echo "== Klasyfikacja brakujacych symboli pelnego runtime"
 mapfile -t USD_ARR < <(ls "$USDLIB"/libusd_*.so)
 g++ "${CXXFLAGS[@]}" -shared "$_ROOT/tools/native/remix_device_probe.cpp" \
-  "$OUT/libdxvk_native.a" -o "$OUT/libdxvk_native_full.so" -Wl,--no-undefined \
+  "$OUT/libdxvk_native.a" "$NGX_LIB" -o "$OUT/libdxvk_native_full.so" -Wl,--no-undefined \
   "${USD_ARR[@]}" "$_ROOT/.data/native/usd-plugins/usdg/usdg.so" -L"$USDLIB" -ltbb -L"$PYPLUG" -lpython3.12 \
   -Wl,-rpath,"$USDLIB" -Wl,-rpath,"$PYPLUG" -lpthread -ldl -lvulkan \
   > "$OUT/link-report.txt" 2>&1 || true

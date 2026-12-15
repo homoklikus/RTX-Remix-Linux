@@ -102,3 +102,20 @@ done
 # Audit reproduction tests (on patched tree invert only the in-tree pool test)
 EXPECT_FIXED=1 docs/upstream-contributions/tests/run_tests.sh
 ```
+
+## Etap VI verification (2026-12-15)
+
+Environment: Linux x86_64, NVIDIA GeForce RTX 5090, driver 620.70.10,
+KDE Plasma Wayland + XWayland, native Vulkan runtime built from
+`sources/dxvk-remix` branch `stage-vi-nvidia-stability`.
+
+| Item | Status in this environment |
+| --- | --- |
+| `issue-14` / NRDContext destructor | Fixed in port (`destroyResources`, `destroyPipelines`, `DestroyInstance`, then unload); lifecycle 100 cycles + active workers + concurrent shutdown passed with `fd_delta=0`, `101/101` teardowns; plugin test 5 render cycles passed. Windows path not built. |
+| `issue-15` / NVTT Linux portability | Ported with native `rtx_texconv` fallback and explicit BC6H/EXR errors; `tools/native/tests/texture_tools_test.py` and `tools/tests/texture_tools_test.py` PASS. Windows NVTT/FreeImage path unchanged by review. |
+| `issue-16` / NRD v4.14 + MathLib v11 | Patch applied in `sources/nrd`; `build_nrd.sh` built embedded-SPIR-V `libNRD.so`; offscreen/benchmark/plugin runs loaded it and rendered real NRD; 4 mode images distinct. |
+| `issue-17` / Wayland FIFO stall | Reproduced 100% with native windowed demo on Wayland FIFO (backtrace: `vkQueuePresentKHR` -> `wl_display_dispatch_queue`); MAILBOX workaround verified (5 frames, fullscreen 2991x1252, screenshot, clean shutdown); X11 FIFO resize/close verified. External driver issue. |
+| `issue-18` / Linux NGX eventfd leak | Reproduced with `strace` + lifecycle counter (`6 fd/cycle`, 100 cycles `fd_delta=600`); lazy NGX initialization on Linux eliminated leak in no-render lifecycle cycles (`fd_delta=0`, RSS growth 23.8 MiB/100 cycles); render paths still initialize NGX (plugin/offscreen/benchmarks). External driver/SDK issue. |
+| Native NGX/DLSS | Official SDK + Linux feature libs v310.9.16; SR/RR available and distinct images; FG library loads but presentation not integrated (frames_generated=0); DLSS-NR/Reflex/NRC/RTXIO/Aftermath/XeSS unavailable with concrete reasons in UI/report. |
+| Toolkit AI/GPU status | `tools/tests/ai_settings_test.py` PASS (GPU detection, statuses, settings persistence, runtime mapping, PL/EN, panel, bridge). l10n audit: 0 missing Toolkit strings, 98.2% total. |
+| Regression | POSIX 155/155; offscreen 20/20 identical + validation 0 errors; HdRemix plugin PASS; Toolkit integration/scene/backends/ComfyUI/REST/MCP/USDG assets PASS (one transient Kit startup crash in libnvidia-glcore on first integration launch, clean rerun PASS; scene alpha thresholds recalibrated for native NRD/DLSS output). |

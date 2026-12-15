@@ -87,7 +87,7 @@ _SKIP_PATTERNS = (
 )
 
 
-def _looks_like_ui_text(value: str) -> bool:
+def _looks_like_ui_text(value: str, allow_single_word: bool = False) -> bool:
     """Sprawdza, czy literał wygląda na tekst widoczny dla użytkownika."""
     text = value.strip()
     if len(text) < 2 or len(text) > 600:
@@ -96,7 +96,13 @@ def _looks_like_ui_text(value: str) -> bool:
         return False
     if "\n" in text and len(text.split()) < 2:
         return False
-    for pattern in _SKIP_PATTERNS:
+    patterns = _SKIP_PATTERNS
+    if allow_single_word:
+        # Opisy ustawień/statusów w deskryptorach mogą być pojedynczymi słowami
+        # ("Available", "Auto", "Off"), które nadal wymagają tłumaczenia.
+        patterns = tuple(p for p in _SKIP_PATTERNS if p.pattern not in
+                         (r"^[A-Z][A-Za-z0-9_]*$", r"^[A-Z0-9_]+$"))
+    for pattern in patterns:
         if pattern.match(text):
             return False
     # Klucze ustawień i nazwy rozszerzeń mają kropki bez spacji.
@@ -127,13 +133,25 @@ def _string_constants(node: ast.AST):
     return values
 
 
+def _string_constants_deep(node: ast.AST):
+    """Rozszerzona ekstrakcja literałów dla deskryptorów ustawień (także IfExp/kolekcje)."""
+    if isinstance(node, ast.IfExp):
+        return _string_constants_deep(node.body) + _string_constants_deep(node.orelse)
+    if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+        values = []
+        for element in node.elts:
+            values.extend(_string_constants_deep(element))
+        return values
+    return _string_constants(node)
+
+
 class _Extractor(ast.NodeVisitor):
     def __init__(self, path: pathlib.Path):
         self.path = path
         self.hits: list[tuple[str, int]] = []
 
-    def _add(self, value: str, lineno: int) -> None:
-        if _looks_like_ui_text(value):
+    def _add(self, value: str, lineno: int, allow_single_word: bool = False) -> None:
+        if _looks_like_ui_text(value, allow_single_word):
             self.hits.append((value, lineno))
 
     def visit_Call(self, node: ast.Call) -> None:
@@ -150,10 +168,24 @@ class _Extractor(ast.NodeVisitor):
                 for value in _string_constants(keyword.value):
                     self._add(value, node.lineno)
 
-        if func_name in UI_CALLS or func_name.endswith("MessageDialog"):
+        if (func_name in UI_CALLS
+                or (func_name == "add_frame" and "/extscache/" not in self.path.as_posix())
+                or func_name.endswith("MessageDialog")):
             if node.args:
                 for value in _string_constants(node.args[0]):
                     self._add(value, node.lineno)
+
+        # Deskryptory ustawień i statusów funkcji w renderer_settings niosą
+        # etykiety, podpowiedzi, opcje i opisy wyświetlane w UI.
+        if func_name in ("AiSetting", "DlssSetting", "FeatureStatus"):
+            for argument in node.args:
+                for value in _string_constants_deep(argument):
+                    self._add(value, node.lineno, allow_single_word=True)
+            for keyword in node.keywords:
+                if keyword.arg in ("identifier", "setting_path", "runtime_key"):
+                    continue
+                for value in _string_constants_deep(keyword.value):
+                    self._add(value, node.lineno, allow_single_word=True)
 
         self.generic_visit(node)
 

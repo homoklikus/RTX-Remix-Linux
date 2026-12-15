@@ -626,31 +626,50 @@ int main(int argc, char** argv) {
   uint32_t width = 640;
   uint32_t height = 360;
   uint32_t frameCount = 40;
+  uint32_t warmupFrames = 0;
   const char* outputPath = "rtx-remix/captures/offscreen.png";
 
-  if (argc > 1) width = uint32_t(std::atoi(argv[1]));
-  if (argc > 2) height = uint32_t(std::atoi(argv[2]));
-  if (argc > 3) frameCount = uint32_t(std::atoi(argv[3]));
-  if (argc > 4) outputPath = argv[4];
+  std::vector<std::string> positional;
+  for (int i = 1; i < argc; ++i) {
+    const std::string arg = argv[i];
+    if (arg == "--warmup" && i + 1 < argc) {
+      warmupFrames = uint32_t(std::max(0, std::atoi(argv[++i])));
+    } else if (arg == "--help" || arg == "-h") {
+      std::printf("Uzycie: %s [szerokosc] [wysokosc] [klatki] [plik.png] "
+                  "[kamera:domyslna|alternatywna] [swiatlo:domyslne|alternatywne] [--warmup N]\n", argv[0]);
+      return 0;
+    } else if (!arg.empty() && arg[0] == '-' && arg[1] == '-') {
+      std::fprintf(stderr, "Nieznana opcja: %s\n", arg.c_str());
+      return 13;
+    } else {
+      positional.push_back(arg);
+    }
+  }
+
+  if (positional.size() > 0) width = uint32_t(std::atoi(positional[0].c_str()));
+  if (positional.size() > 1) height = uint32_t(std::atoi(positional[1].c_str()));
+  if (positional.size() > 2) frameCount = uint32_t(std::atoi(positional[2].c_str()));
+  if (positional.size() > 3) outputPath = positional[3].c_str();
 
   bool alternateCamera = false;
   bool alternateLighting = false;
-  if (argc > 5) {
-    if (std::strcmp(argv[5], "alternatywna") == 0) {
+  if (positional.size() > 4) {
+    if (positional[4] == "alternatywna") {
       alternateCamera = true;
-    } else if (std::strcmp(argv[5], "domyslna") != 0) {
-      std::fprintf(stderr, "Nieznany wariant kamery: %s\n", argv[5]);
+    } else if (positional[4] != "domyslna") {
+      std::fprintf(stderr, "Nieznany wariant kamery: %s\n", positional[4].c_str());
       return 13;
     }
   }
-  if (argc > 6) {
-    if (std::strcmp(argv[6], "alternatywne") == 0) {
+  if (positional.size() > 5) {
+    if (positional[5] == "alternatywne") {
       alternateLighting = true;
-    } else if (std::strcmp(argv[6], "domyslne") != 0) {
-      std::fprintf(stderr, "Nieznany wariant oswietlenia: %s\n", argv[6]);
+    } else if (positional[5] != "domyslne") {
+      std::fprintf(stderr, "Nieznany wariant oswietlenia: %s\n", positional[5].c_str());
       return 13;
     }
   }
+  if (warmupFrames > frameCount) warmupFrames = frameCount;
 
   dxvk::Logger::initRtxLog();
 
@@ -801,7 +820,10 @@ int main(int argc, char** argv) {
       }
     }
 
+    std::vector<double> measuredFrameMs;
+    measuredFrameMs.reserve(frameCount > warmupFrames ? frameCount - warmupFrames : 0);
     for (uint32_t frame = 0; frame < frameCount; ++frame) {
+      const auto frameStart = std::chrono::steady_clock::now();
       // Zwieksza numer klatki tak jak prezentacja w prawdziwej aplikacji:
       // RtxContext pomija klatke, ktora juz zostala wstrzyknieta, a kamera
       // jest wazna tylko dla biezacego numeru klatki.
@@ -845,6 +867,14 @@ int main(int argc, char** argv) {
       context->endFrame(frame, target, true);
       context->flushCommandList();
       device->waitForIdle();
+      const auto frameEnd = std::chrono::steady_clock::now();
+      const double frameMs = std::chrono::duration<double, std::milli>(frameEnd - frameStart).count();
+      if (frame >= warmupFrames) {
+        measuredFrameMs.push_back(frameMs);
+        if (std::getenv("OFFSCREEN_BENCHMARK_TRACE") != nullptr) {
+          std::printf("BENCH_TRACE frame=%u ms=%.4f\n", frame + 1, frameMs);
+        }
+      }
 
       auto& sceneManager = context->getSceneManager();
       const bool cameraValid = sceneManager.getCamera().isValid(device->getCurrentFrameId());
@@ -856,6 +886,28 @@ int main(int argc, char** argv) {
         cameraValid ? "ok" : "brak",
         device->getCurrentFrameId(),
         compiling);
+    }
+
+    if (!measuredFrameMs.empty()) {
+      std::vector<double> sorted = measuredFrameMs;
+      std::sort(sorted.begin(), sorted.end());
+      double totalMs = 0.0;
+      for (double ms : measuredFrameMs) totalMs += ms;
+      const double meanMs = totalMs / double(measuredFrameMs.size());
+      auto percentile = [&](double p) {
+        const size_t index = std::min(sorted.size() - 1,
+          size_t(std::ceil(p * double(sorted.size()))) - size_t(1));
+        return sorted[index];
+      };
+      const double fps = meanMs > 0.0 ? 1000.0 / meanMs : 0.0;
+      std::printf("BENCHMARK_JSON {\"width\":%u,\"height\":%u,\"frames_total\":%u,"
+                  "\"warmup_frames\":%u,\"frames_rendered\":%zu,\"frames_generated\":0,"
+                  "\"mean_ms\":%.4f,\"median_ms\":%.4f,\"p95_ms\":%.4f,\"p99_ms\":%.4f,"
+                  "\"min_ms\":%.4f,\"max_ms\":%.4f,\"total_ms\":%.4f,\"fps\":%.3f,"
+                  "\"rendered_frames_only\":true}\n",
+        width, height, frameCount, warmupFrames, measuredFrameMs.size(),
+        meanMs, percentile(0.50), percentile(0.95), percentile(0.99),
+        sorted.front(), sorted.back(), totalMs, fps);
     }
 
     if (std::getenv("OFFSCREEN_DUMP_RTX") != nullptr) {

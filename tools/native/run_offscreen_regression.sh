@@ -48,8 +48,8 @@ run_render() {
     cp -p "$_ROOT/rtx-remix/captures/sky_gradient.dds" "$workdir/rtx-remix/captures/"
   fi
   local rc=0
-  (cd "$workdir" && timeout 300 "$BIN" "$width" "$height" "$frames" "$outpng" "$cam" "$light") \
-    >"$OUT/logs/$name.log" 2>&1 || rc=$?
+  (cd "$workdir" && "$_ROOT/tools/native/run_with_backtrace.sh" 300 "$OUT/logs/$name" "$OUT/logs/$name.log" -- \
+    "$BIN" "$width" "$height" "$frames" "$outpng" "$cam" "$light") || rc=$?
   local logfile="$workdir/rtx-remix/logs/remix-dxvk.log"
   if [[ -f "$logfile" ]]; then
     cp -p "$logfile" "$OUT/logs/$name.dxvk.log"

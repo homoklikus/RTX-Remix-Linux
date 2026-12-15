@@ -36,6 +36,30 @@ with `git apply --check` against both `a64c875` and `99ef323`.
 | `patches/0012-rtx-option-static-getOptionType.patch` | extra: UB member call before base construction (UBSan) | `issues/issue-12-*.md` | `prs/pr-08-*.md` | UBSan runtime startup/render |
 | `patches/0013-util-sha1-skip-empty-update.patch` | extra: `memcpy` null pointer for zero-length SHA1 update (UBSan) | `issues/issue-13-*.md` | `prs/pr-09-*.md` | UBSan runtime startup |
 
+## Stage VI findings (2026-12-15, local drafts only)
+
+Stage VI added four further audit notes (not patches; drafts only, not published):
+
+- `issues/issue-14-nrd-context-instance-destroy.md` — `NRDContext::~NRDContext()`
+  did not destroy the NRD instance before unloading the module; fixed in the
+  Linux port (device-resource cleanup and plugin/lifecycle shutdown verified).
+- `issues/issue-15-nvtt-linux-portability.md` — `omni.flux.nvtt.core` hard-codes
+  Windows NVTT/FreeImage DLL loading (`os.add_dll_directory`, `FreeImage.dll`,
+  `nvcuda.dll`); Linux port adds native `rtx_texconv` backend and explicit
+  BC6H/EXR errors.
+- `issues/issue-16-nrd-mathlib-v11-compat.md` — NRD v4.14.0 does not compile
+  against official MathLib v11 (`col2` / `GetRow0`); compatibility patch is in
+  `tools/patches/nrd-4.14.0-mathlib-compat.patch`.
+- `issues/issue-18-ngx-linux-reinit-eventfd-leak.md` — external NVIDIA Linux NGX
+  driver leak of six `eventfd` handles per repeated Init/Shutdown1 cycle;
+  mitigated by lazy NGX initialization on Linux (lifecycle no-render cycles now
+  report `fd_delta=0`).
+- `issues/issue-17-wayland-fifo-present-stall.md` — external NVIDIA driver
+  620.70.10 Wayland FIFO `vkQueuePresentKHR` stall (reproduced on KDE Plasma
+  Wayland; MAILBOX workaround implemented in the native windowed demo).
+
+These remain local drafts for later independent review; nothing was published.
+
 ## Tests
 
 Run the reproductions against this checkout:

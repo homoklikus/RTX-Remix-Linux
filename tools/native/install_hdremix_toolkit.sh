@@ -21,6 +21,14 @@ fi
 TARGET_DIR="$(readlink -f "$EXT_DIR")"
 ln -sfn "$NATIVE_DIR/HdRemix.so" "$TARGET_DIR/HdRemix.so"
 
+# Biblioteki AI (NRD + oficjalne feature NGX) obok HdRemix.so.
+if [[ -x "$_ROOT/tools/native/install_ai_runtime_libs.sh" ]]; then
+  "$_ROOT/tools/native/install_ai_runtime_libs.sh" "$NATIVE_DIR"
+fi
+for lib in "$NATIVE_DIR"/libNRD.so "$NATIVE_DIR"/libnvidia-ngx-dlss.so.* "$NATIVE_DIR"/libnvidia-ngx-dlssd.so.* "$NATIVE_DIR"/libnvidia-ngx-dlssg.so.*; do
+  [[ -e "$lib" ]] && ln -sfn "$lib" "$TARGET_DIR/$(basename "$lib")"
+done
+
 # HdRemix.so jest konsolidowany z biblioteką usdg.so z katalogu natywnego.
 # USD automatycznie ładuje plugin USDGFileFormat z pakietu hdremix
 # (usd/plugins/usdg/resources/plugInfo.json). Wskazanie tej samej instancji

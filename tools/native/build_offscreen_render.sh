@@ -15,6 +15,7 @@ OBJ="$OUT/obj"
 USDLIB="$_ROOT/.data/work/toolkit-build/linux-x86_64/release/extscache/omni.usd.libs-1.0.3+6312fa25.lx64.r.cp312/bin"
 PYPLUG="$_ROOT/.data/packman/chk/kit-kernel/110.1.1+production.manylinux_2_35_x86_64.release/kernel/plugins"
 USDPKG="$_ROOT/.data/native/usd-plugins/usdg/usdg.so"
+NGX_LIB="$SRC/submodules/dlss/lib/Linux_x86_64/libnvsdk_ngx.a"
 
 INC=(
   -I"$SRC/src" -I"$SRC/src/d3d9" -I"$SRC/src/lssusd" -I"$SRC/src/util"
@@ -47,13 +48,20 @@ CXXFLAGS=(-std=c++17 -fPIC -O2 -g -DNDEBUG -w -Wno-changes-meaning
           "${SAN_FLAGS[@]}"
           -include "$SRC/src/util/platform/win32_compat.h" "${INC[@]}")
 
+if [[ ! -f "$NGX_LIB" ]]; then
+  echo "Brak biblioteki NGX SDK: $NGX_LIB" >&2
+  exit 1
+fi
 mapfile -t USD_ARR < <(ls "$USDLIB"/libusd_*.so)
 
 echo "== Linkowanie renderera offscreen"
 g++ "${CXXFLAGS[@]}" "$_ROOT/tools/native/remix_offscreen_render.cpp" \
-  "$OUT/libdxvk_native.a" -o "$OUT/remix_offscreen_render" \
+  "$OUT/libdxvk_native.a" "$NGX_LIB" -o "$OUT/remix_offscreen_render" \
   "${USD_ARR[@]}" "$USDPKG" -L"$USDLIB" -ltbb -L"$PYPLUG" -lpython3.12 \
   -Wl,-rpath,"$USDLIB" -Wl,-rpath,"$PYPLUG" \
   -lpthread -ldl -lvulkan -lz
 
+if [[ -x "$_ROOT/tools/native/install_ai_runtime_libs.sh" ]]; then
+  "$_ROOT/tools/native/install_ai_runtime_libs.sh" "$OUT"
+fi
 echo "Gotowe: $OUT/remix_offscreen_render"

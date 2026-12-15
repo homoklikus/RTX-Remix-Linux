@@ -19,6 +19,7 @@ OUT="${NATIVE_BUILD_DIR:-$_ROOT/.data/native/dxvk-core}"
 USDLIB="$_ROOT/.data/work/toolkit-build/linux-x86_64/release/extscache/omni.usd.libs-1.0.3+6312fa25.lx64.r.cp312/bin"
 PYPLUG="$_ROOT/.data/packman/chk/kit-kernel/110.1.1+production.manylinux_2_35_x86_64.release/kernel/plugins"
 USDPKG="$_ROOT/.data/native/usd-plugins/usdg/usdg.so"
+NGX_LIB="$SRC/submodules/dlss/lib/Linux_x86_64/libnvsdk_ngx.a"
 BIN="$OUT/runtime_lifecycle_tests"
 CYCLES="${LIFECYCLE_CYCLES:-100}"
 ACTIVE_ITERS="${LIFECYCLE_ACTIVE_ITERS:-5}"
@@ -57,10 +58,14 @@ mapfile -t USD_ARR < <(ls "$USDLIB"/libusd_*.so)
 
 echo "== Budowa testow cyklu zycia: $BIN"
 g++ "${CXXFLAGS[@]}" "$_ROOT/tools/native/tests/runtime_lifecycle_tests.cpp" \
-  "$OUT/libdxvk_native.a" -o "$BIN" \
+  "$OUT/libdxvk_native.a" "$NGX_LIB" -o "$BIN" \
   "${USD_ARR[@]}" "$USDPKG" -L"$USDLIB" -ltbb -L"$PYPLUG" -lpython3.12 \
   -Wl,-rpath,"$USDLIB" -Wl,-rpath,"$PYPLUG" \
   -lpthread -ldl -lvulkan -lz
+
+if [[ -x "$_ROOT/tools/native/install_ai_runtime_libs.sh" ]]; then
+  "$_ROOT/tools/native/install_ai_runtime_libs.sh" "$OUT"
+fi
 
 # Srodowisko testow: pelna diagnostyka i opcjonalne warstwy walidacji.
 if [[ "$VALIDATION" == "1" ]]; then
@@ -100,15 +105,14 @@ run_scenario() {
   local out="$dir/output.log"
   local rc=0
   echo "== Scenariusz: $name"
-  (
-    cd "$dir"
-    if [[ -n "${LIFECYCLE_EXTRA_ENV:-}" ]]; then
-      # shellcheck disable=SC2086
-      env $LIFECYCLE_EXTRA_ENV timeout "$SCENARIO_TIMEOUT" "$BIN" "$@"
-    else
-      timeout "$SCENARIO_TIMEOUT" "$BIN" "$@"
-    fi
-  ) >"$out" 2>&1 || rc=$?
+  if [[ -n "${LIFECYCLE_EXTRA_ENV:-}" ]]; then
+    # shellcheck disable=SC2086
+    (cd "$dir" && "$_ROOT/tools/native/run_with_backtrace.sh" "$SCENARIO_TIMEOUT" "$dir/scenario" "$out" -- \
+      env $LIFECYCLE_EXTRA_ENV "$BIN" "$@") || rc=$?
+  else
+    (cd "$dir" && "$_ROOT/tools/native/run_with_backtrace.sh" "$SCENARIO_TIMEOUT" "$dir/scenario" "$out" -- \
+      "$BIN" "$@") || rc=$?
+  fi
   local dxvkLog="$dir/rtx-remix/logs/remix-dxvk.log"
   echo "   katalog: $dir, rc=$rc"
   grep -E "SCENARIO|SUMMARY|RESOURCE (baseline|final)|FAIL|FATAL" "$out" | tail -20 || true

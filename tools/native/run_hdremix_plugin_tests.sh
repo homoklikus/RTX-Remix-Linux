@@ -21,6 +21,9 @@ USDLIB="$(ls -d "$RTX_REMIX_BUILD_DIR"/linux-x86_64/release/extscache/omni.usd.l
 PYPLUG="$(ls -d "$RTX_REMIX_DATA_DIR"/packman/chk/kit-kernel/*/kernel/plugins 2>/dev/null | head -1)"
 USDPKG="$RTX_REMIX_DATA_DIR/native/usd-plugins/usdg/usdg.so"
 
+if [[ -x "$_ROOT/tools/native/install_ai_runtime_libs.sh" ]]; then
+  "$_ROOT/tools/native/install_ai_runtime_libs.sh" "$PLUGIN_DIR"
+fi
 if [[ ! -f "$PLUGIN_DIR/HdRemix.so" ]]; then
   echo "Brak $PLUGIN_DIR/HdRemix.so (uruchom tools/native/build_hdremix_plugin.sh)" >&2
   exit 1
@@ -48,8 +51,9 @@ export PXR_PLUGINPATH_NAME="$RTX_REMIX_DATA_DIR/native/usd-plugins/usdg${PXR_PLU
 echo "== Uruchomienie testu HdRemix (cykle=$CYCLES)"
 LOG="$OUT_DIR/plugin_test.log"
 set +e
-timeout 180 "$BIN" "$PLUGIN_DIR" "$SCENE" "$PNG" \
-  "$FRAMES" "$WIDTH" "$HEIGHT" "$CYCLES" 1 > "$LOG" 2>&1
+"$_ROOT/tools/native/run_with_backtrace.sh" 180 "$OUT_DIR/plugin_test" "$LOG" -- \
+  "$BIN" "$PLUGIN_DIR" "$SCENE" "$PNG" \
+  "$FRAMES" "$WIDTH" "$HEIGHT" "$CYCLES" 1
 rc=$?
 set -e
 cat "$LOG"
