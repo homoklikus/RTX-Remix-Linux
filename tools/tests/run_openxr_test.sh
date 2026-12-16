@@ -14,7 +14,7 @@
 #   2. RTX_OPENXR=0 with runtime -> query skipped;
 #   3. simulated HMD           -> runtime and system reported, instance and
 #      device extension lists received and requested, render without errors;
-#   4. runtime without HMD     -> reported, render continues without VR extensions.
+#   4. RTX_OPENXR=1, no runtime -> reported, render continues without VR extensions.
 #
 # Usage: tools/tests/run_openxr_test.sh [out dir]
 set -uo pipefail
@@ -54,8 +54,13 @@ check "simulated HMD: runtime + system" "$OUT/simulated.dxvk.log" "OpenXR: runti
 check "simulated HMD: instance extensions" "$OUT/simulated.dxvk.log" "OpenXR: runtime requires Vulkan instance extensions: "
 check "simulated HMD: device extensions" "$OUT/simulated.dxvk.log" "OpenXR: runtime requires Vulkan device extensions: "
 
-run nohmd XR_RUNTIME_JSON="$MANIFEST" SIMULATED_ENABLE=0 XRT_COMPOSITOR_NULL=1 RTX_OPENXR_LOADER="$LOADER/libopenxr_loader.so.1"
-check "runtime without HMD: reported, render continues" "$OUT/nohmd.dxvk.log" "OpenXR: (no head-mounted display|system )"
+# Forced query with no runtime available (no manifest anywhere, RTX_OPENXR=1):
+# the loader finds no runtime; this must be reported and the render must go on.
+# (Monado itself cannot serve "runtime without HMD": with no hardware it falls
+# back to its simulated HMD even with SIMULATED_ENABLE=0.)
+run forced-noruntime RTX_OPENXR=1 RTX_OPENXR_LOADER="$LOADER/libopenxr_loader.so.1"
+check "forced query, no runtime: reported, render continues" "$OUT/forced-noruntime.dxvk.log" "OpenXR: the runtime could not be loaded|OpenXR: xrCreateInstance failed" "OpenXR: runtime requires"
+[[ -s "$OUT/forced-noruntime.png" ]] && echo "PASS forced query, no runtime: image written" || { echo "FAIL forced query, no runtime: no image"; fail=1; }
 
 for f in "$OUT"/*.openxr.txt; do echo "== $(basename "$f")"; sed 's/^\[[^]]*\] //' "$f"; done
 exit $fail
