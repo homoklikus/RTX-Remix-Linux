@@ -30,6 +30,7 @@
 #include "dxvk_buffer.h"
 #include "rtx_context.h"
 #include "rtx_reflex.h"
+#include "rtx_dlfg.h"
 #include "dxvk_objects.h"
 #include "dxvk_native_runtime.h"
 #include "rtx_initializer.h"
@@ -650,6 +651,8 @@ struct WindowArgs {
   rtxwsi::LinuxWindow::Backend backend = rtxwsi::LinuxWindow::Backend::Auto;
   std::string title = "RTX Remix Linux - WSI";
   std::string screenshotPath;
+  bool dlfg = false;              // present through DxvkDLFGPresenter (DLSS Frame Generation)
+  uint32_t generatedFrames = 1;   // generated frames per rendered frame (2+ = Multi Frame Generation)
 };
 
 bool parseWindowArgs(int argc, char** argv, WindowArgs& args) {
@@ -662,6 +665,11 @@ bool parseWindowArgs(int argc, char** argv, WindowArgs& args) {
       args.backend = rtxwsi::LinuxWindow::Backend::Wayland;
     } else if (arg == "--fullscreen") {
       args.fullscreen = true;
+    } else if (arg == "--dlfg") {
+      args.dlfg = true;
+    } else if (arg == "--dlfg-frames" && i + 1 < argc) {
+      args.dlfg = true;
+      args.generatedFrames = uint32_t(std::max<long>(std::atol(argv[++i]), 1));
     } else if (arg == "--screenshot" && i + 1 < argc) {
       args.screenshotPath = argv[++i];
     } else if (arg == "--title" && i + 1 < argc) {
@@ -767,10 +775,11 @@ dxvk::Rc<dxvk::DxvkImageView> createSwapchainView(
   return device->createImageView(wrapped, viewInfo);
 }
 
-dxvk::vk::PresenterDesc makePresenterDesc(uint32_t width, uint32_t height, bool mailbox) {
+dxvk::vk::PresenterDesc makePresenterDesc(uint32_t width, uint32_t height, bool mailbox, uint32_t generatedFrames = 0) {
   dxvk::vk::PresenterDesc desc = {};
   desc.imageExtent = { std::max(width, 1u), std::max(height, 1u) };
-  desc.imageCount = 3;
+  // Frame generation presents 1 + generatedFrames images per rendered frame.
+  desc.imageCount = std::max(3u, generatedFrames + 2u);
   // Target jest juz w sRGB (format B8G8R8A8_SRGB), wiec preferujemy UNORM,
   // aby blit prezentacji nie wykonal podwojnej konwersji koloru.
   static const VkSurfaceFormatKHR formats[] = {
@@ -809,7 +818,7 @@ dxvk::vk::PresenterDesc makePresenterDesc(uint32_t width, uint32_t height, bool 
 int main(int argc, char** argv) {
   WindowArgs args;
   if (!parseWindowArgs(argc, argv, args)) {
-    std::fprintf(stderr, "Uzycie: %s [szerokosc] [wysokosc] [klatki] [--x11|--wayland] [--fullscreen] [--screenshot plik.png] [--title tekst]\n", argv[0]);
+    std::fprintf(stderr, "Uzycie: %s [szerokosc] [wysokosc] [klatki] [--x11|--wayland] [--fullscreen] [--screenshot plik.png] [--title tekst] [--dlfg] [--dlfg-frames N]\n", argv[0]);
     return 2;
   }
 
@@ -930,10 +939,40 @@ int main(int argc, char** argv) {
     }
     dxvk::Logger::info(dxvk::str::format("[WSI] Tryb prezentacji: ",
       mailbox ? "MAILBOX" : "FIFO", " (backend ", window->backendName(), ")"));
-    dxvk::Rc<dxvk::vk::Presenter> presenter = new dxvk::vk::Presenter(
-      static_cast<HWND>(windowHandle.get()),
-      instance->vki(), device->vkd(), presenterDevice,
-      makePresenterDesc(width, height, mailbox));
+    // DLSS Frame Generation: DxvkDLFGPresenter owns the swapchain, runs DLSS-G on
+    // the present queue and presents the generated frames before each rendered one.
+    dxvk::DxvkDLFGPresenter* dlfgPresenter = nullptr;
+    uint32_t dlfgFrames = 0;
+    if (args.dlfg) {
+      // NGX is initialised lazily (first ray-traced frame); query its capabilities now.
+      device->getCommon()->metaNGXContext().waitForInitialization();
+      if (!context->isDLFGEnabled()) {
+        std::fprintf(stderr, "DLFG RESULT: unavailable (%s)\n",
+                     device->getCommon()->metaDLFG().getDLFGNotSupportedReason().c_str());
+        return 10;
+      }
+      const uint32_t maxFrames = context->dlfgMaxSupportedInterpolatedFrameCount();
+      dlfgFrames = std::min(args.generatedFrames, std::max(maxFrames, 1u));
+      dxvk::DxvkDLFG::maxInterpolatedFrames.setDeferred(dlfgFrames);
+      presenterDevice.queueFamily = device->queues().present.queueFamily;
+      presenterDevice.queue = device->queues().present.queueHandle;
+      // Frame generation requires vsync off (MAILBOX/IMMEDIATE).
+      mailbox = true;
+      dxvk::Logger::info(dxvk::str::format("[DLFG] Frame generation: ", dlfgFrames,
+        " generated frame(s) per rendered frame (driver maximum ", maxFrames, ")"));
+    }
+    dxvk::Rc<dxvk::vk::Presenter> presenter;
+    if (args.dlfg) {
+      dlfgPresenter = new dxvk::DxvkDLFGPresenter(device, context,
+        static_cast<HWND>(windowHandle.get()), instance->vki(), device->vkd(), presenterDevice,
+        makePresenterDesc(width, height, mailbox, dlfgFrames));
+      presenter = dlfgPresenter;
+    } else {
+      presenter = new dxvk::vk::Presenter(
+        static_cast<HWND>(windowHandle.get()),
+        instance->vki(), device->vkd(), presenterDevice,
+        makePresenterDesc(width, height, mailbox));
+    }
 
     dxvk::Rc<dxvk::DxvkSwapchainBlitter> blitter = new dxvk::DxvkSwapchainBlitter(device);
     dxvk::Rc<dxvk::DxvkContext> blitContext = new dxvk::DxvkContext(device);
@@ -1003,7 +1042,7 @@ int main(int argc, char** argv) {
       const uint32_t requestedWidth = window->width();
       const uint32_t requestedHeight = window->height();
 
-      dxvk::vk::PresenterDesc desc = makePresenterDesc(requestedWidth, requestedHeight, mailbox);
+      dxvk::vk::PresenterDesc desc = makePresenterDesc(requestedWidth, requestedHeight, mailbox, dlfgFrames);
       VkResult result = presenter->recreateSwapChain(desc);
       if (result == VK_SUCCESS && presenter->hasSwapChain()) {
         const dxvk::vk::PresenterInfo info = presenter->info();
@@ -1076,7 +1115,13 @@ int main(int argc, char** argv) {
       dxvk::vk::PresenterSync sync = {};
       uint32_t imageIndex = 0;
       VkResult acquireResult = presenter->acquireNextImage(sync, imageIndex, false);
-      if (acquireResult == VK_ERROR_OUT_OF_DATE_KHR) {
+      // The DLFG presenter reports a suboptimal present through the next acquire
+      // and drops frames until its swapchain is recreated.
+      if (acquireResult == VK_ERROR_OUT_OF_DATE_KHR ||
+          (dlfgPresenter != nullptr && acquireResult == VK_SUBOPTIMAL_KHR)) {
+        if (dlfgPresenter != nullptr) {
+          dxvk::Logger::info(dxvk::str::format("[DLFG] swapchain recreated after ", acquireResult));
+        }
         recreateForResize();
         continue;
       }
@@ -1098,12 +1143,19 @@ int main(int argc, char** argv) {
         targetView,
         { {0, 0}, { width, height } });
       dxvk::Rc<dxvk::DxvkCommandList> recorded = blitContext->endRecording();
+      if (std::getenv("RTX_DLFG_TRACE")) {
+        dxvk::Logger::info(dxvk::str::format("[DLFG trace] app blit into backbuffer ", imageIndex, " wait ", (void*) sync.acquire, " signal ", (void*) sync.present));
+      }
       device->submitCommandList(recorded, sync.acquire, sync.present);
 
       dxvk::DxvkSubmitStatus presentStatus;
+      // In-band present markers bracket the application's present call, also with
+      // frame generation; the DLFG presenter adds out-of-band markers for its queue.
       device->presentImage(reflexFrameId, reflex.reflexInitialized(), imageIndex, presenter, &presentStatus);
       VkResult presentResult = device->waitForSubmission(&presentStatus);
-      if (presentResult != VK_SUCCESS && presentResult != VK_SUBOPTIMAL_KHR) {
+      // VK_EVENT_SET: the DLFG presenter queued the frame for its present thread.
+      if (presentResult != VK_SUCCESS && presentResult != VK_SUBOPTIMAL_KHR &&
+          !(dlfgPresenter != nullptr && presentResult == VK_EVENT_SET)) {
         dxvk::Logger::warn(dxvk::str::format("[WSI] present: ", presentResult));
       }
       // Prezentacja w naszym demo jest synchroniczna: target i swapchain images
@@ -1112,6 +1164,13 @@ int main(int argc, char** argv) {
 
       renderedFrames++;
       loopIteration++;
+      if (dlfgPresenter != nullptr && renderedFrames % 60 == 0) {
+        std::printf("[DLFG] rendered=%llu presented: rendered=%llu generated=%llu\n",
+          (unsigned long long) renderedFrames,
+          (unsigned long long) dlfgPresenter->presentedRenderedFrames(),
+          (unsigned long long) dlfgPresenter->presentedGeneratedFrames());
+        std::fflush(stdout);
+      }
       if (std::getenv("RTX_REFLEX_STATS") && reflex.reflexInitialized() && renderedFrames % 60 == 0) {
         const dxvk::LatencyStats stats = reflex.getLatencyStats();
         std::printf("[Reflex] frames=%llu ids=[%llu..%llu] gpuRender=%.3f..%.3f ms renderSubmit=%.3f..%.3f ms present=%.3f..%.3f ms gameToRender=%.3f..%.3f ms\n",
@@ -1180,6 +1239,23 @@ int main(int argc, char** argv) {
       window->backendName(), static_cast<unsigned long long>(renderedFrames),
       width, height, window->fullscreen() ? "tak" : "nie");
 
+    int exitCode = 0;
+    if (dlfgPresenter != nullptr) {
+      device->waitForIdle();
+      presenter->synchronize();
+      const uint64_t presentedRendered = dlfgPresenter->presentedRenderedFrames();
+      const uint64_t presentedGenerated = dlfgPresenter->presentedGeneratedFrames();
+      std::printf("DLFG RESULT: backend=%s rendered=%llu presented_rendered=%llu presented_generated=%llu "
+                  "generated_per_rendered=%.2f (requested %u) failed=%d\n",
+        window->backendName(), (unsigned long long) renderedFrames,
+        (unsigned long long) presentedRendered, (unsigned long long) presentedGenerated,
+        presentedRendered ? double(presentedGenerated) / double(presentedRendered) : 0.0, dlfgFrames,
+        device->getCommon()->metaDLFG().hasDLFGFailed() ? 1 : 0);
+      if (presentedGenerated == 0 || device->getCommon()->metaDLFG().hasDLFGFailed()) {
+        exitCode = 11;
+      }
+    }
+
     // Kolejnosc zwalniania: najpierw zasoby korzystajace z urzadzenia i
     // prezentera, potem shutdown natywnego runtime, na koncu urzadzenie i okno.
     device->waitForIdle();
@@ -1197,10 +1273,13 @@ int main(int argc, char** argv) {
     device = nullptr;
     windowHandle.reset();
     window.reset();
-    return 0;
+    return exitCode;
   } catch (const std::exception& e) {
     std::fprintf(stderr, "wyjatek: %s\n", e.what());
     return 11;
+  } catch (const dxvk::DxvkError& e) {
+    std::fprintf(stderr, "wyjatek DXVK: %s\n", e.message().c_str());
+    return 12;
   } catch (...) {
     std::fprintf(stderr, "nieznany wyjatek\n");
     return 12;
