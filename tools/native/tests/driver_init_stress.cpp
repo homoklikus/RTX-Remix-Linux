@@ -31,6 +31,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <shared_mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -59,6 +60,7 @@ namespace {
     std::string ngxPath = ".";
     bool exitDuringCompile = false;
     bool destroyEarly = false;    // destroy pipelines as soon as each is created
+    bool serializeDestroy = false; // workaround test: vkDestroyPipeline excludes pipeline creation
     int loops = 1;
     unsigned seed = 0;
   };
@@ -90,6 +92,7 @@ namespace {
       else if (a == "--ngx-path") o.ngxPath = next();
       else if (a == "--exit-during-compile") o.exitDuringCompile = true;
       else if (a == "--destroy-early") o.destroyEarly = true;
+      else if (a == "--serialize-destroy") o.serializeDestroy = true;
       else if (a == "--loops") o.loops = std::max(1, std::atoi(next()));
       else if (a == "--seed") o.seed = unsigned(std::strtoul(next(), nullptr, 10));
       else { std::fprintf(stderr, "unknown option %s\n", a.c_str()); return false; }
@@ -110,6 +113,7 @@ namespace {
     PFN_vkGetDeferredOperationResultKHR deferredResult = nullptr;
     PFN_vkDestroyDeferredOperationKHR destroyDeferred = nullptr;
     std::mutex mutex;
+    std::shared_mutex createDestroy;  // used with --serialize-destroy
     std::vector<VkPipeline> pipelines;
     bool rt = false;
   };
@@ -288,9 +292,20 @@ namespace {
       workers.emplace_back([&] {
         for (int i = next++; i < o.pipelines; i = next++) {
           started = true;
-          VkPipeline p = compilePipeline(d, o, uint32_t(i));
+          VkPipeline p;
+          if (o.serializeDestroy) {
+            std::shared_lock<std::shared_mutex> lock(d.createDestroy);
+            p = compilePipeline(d, o, uint32_t(i));
+          } else {
+            p = compilePipeline(d, o, uint32_t(i));
+          }
           if (o.destroyEarly) {
-            vkDestroyPipeline(d.device, p, nullptr);
+            if (o.serializeDestroy) {
+              std::unique_lock<std::shared_mutex> lock(d.createDestroy);
+              vkDestroyPipeline(d.device, p, nullptr);
+            } else {
+              vkDestroyPipeline(d.device, p, nullptr);
+            }
           } else {
             std::lock_guard<std::mutex> lock(d.mutex);
             d.pipelines.push_back(p);

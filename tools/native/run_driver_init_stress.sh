@@ -49,12 +49,24 @@ g++ -std=c++17 -O2 -g -DWITH_NGX -I"$OUT/gen" -I"$SRC/submodules/dlss/include" \
 total_sig=0
 config() { # name runs args...
   local name="$1" runs="$2"; shift 2
-  local ok=0 sig=0 fail=0 sigs=""
+  if [[ -n "${STRESS_ONLY:-}" && ! " $STRESS_ONLY " == *" $name "* ]]; then return; fi
+  local ok=0 sig=0 fail=0 hang=0 sigs=""
   for ((i = 1; i <= runs; i++)); do
     "$OUT/driver_init_stress" --seed "$i" "$@" > "$RES/$name-$i.log" 2>&1 &
     local pid=$!
+    # Watchdog: a run that does not finish in RUN_TIMEOUT seconds is a hang; a core
+    # is taken with gdb (kept under $RES) before the process is killed.
+    ( sleep "${RUN_TIMEOUT:-120}"; if kill -0 "$pid" 2>/dev/null; then
+        echo "hang" > "$RES/$name-$i.hang"
+        timeout 120 gdb -p "$pid" -batch -ex "thread apply all bt 12" > "$RES/$name-$i.hang-bt.txt" 2>&1
+        [[ "${HANG_CORE:-1}" == 1 ]] && timeout 120 gdb -p "$pid" -batch -ex "generate-core-file $RES/$name-$i.core" > /dev/null 2>&1
+        kill -9 "$pid" 2>/dev/null; fi ) &
+    local watchdog=$!
     wait "$pid"; local rc=$?
-    if (( rc == 0 )); then ok=$((ok + 1))
+    kill "$watchdog" 2>/dev/null; wait "$watchdog" 2>/dev/null
+    if [[ -f "$RES/$name-$i.hang" ]]; then
+      hang=$((hang + 1)); sigs="$sigs; run $i HANG pid $pid (backtrace $name-$i.hang-bt.txt)"
+    elif (( rc == 0 )); then ok=$((ok + 1))
     elif (( rc > 128 )); then
       sig=$((sig + 1))
       sleep 1
@@ -64,8 +76,8 @@ config() { # name runs args...
     else fail=$((fail + 1)); sigs="$sigs; run $i exit $rc"
     fi
   done
-  total_sig=$((total_sig + sig))
-  printf '%-28s ok %3d  signal %3d  other %3d   args: %s%s\n' "$name" "$ok" "$sig" "$fail" "$*" "$sigs" | tee -a "$RES/summary.txt"
+  total_sig=$((total_sig + sig + hang))
+  printf '%-28s ok %3d  signal %3d  hang %2d  other %3d   args: %s%s\n' "$name" "$ok" "$sig" "$hang" "$fail" "$*" "$sigs" | tee -a "$RES/summary.txt"
 }
 
 P="${STRESS_PIPELINES:-192}"
@@ -79,6 +91,12 @@ config deferred-ops         "$RUNS" --threads 8 --pipelines "$P" --deferred
 config no-cache-16-threads  "$RUNS" --threads 16 --pipelines "$P" --no-cache
 config destroy-early        "$RUNS" --threads 8 --pipelines "$P" --destroy-early
 config device-loops         "$RUNS" --threads 8 --pipelines 32 --devices 2 --loops 5
+# Isolation of the destroy-early crashes (pipelines destroyed while other threads compile).
+config destroy-early-rt-only     "$RUNS" --threads 8 --pipelines "$P" --destroy-early --no-compute
+config destroy-early-compute     "$RUNS" --threads 8 --pipelines "$P" --destroy-early --no-rt
+config destroy-early-no-cache    "$RUNS" --threads 8 --pipelines "$P" --destroy-early --no-cache
+config destroy-early-1-thread    "$RUNS" --threads 1 --pipelines "$P" --destroy-early
+config destroy-early-serialized  "$RUNS" --threads 8 --pipelines "$P" --destroy-early --serialize-destroy
 # Process exit while compiler threads run (seen with the RTX IO benchmark):
 # limited to a few runs, every crash leaves a core dump.
 config exit-during-compile  ${EXIT_RUNS:-5}        --threads 8 --pipelines 256 --exit-during-compile
