@@ -489,15 +489,25 @@ remixapi_MeshHandle createMesh(Scene& scene, const MeshBuilder& mesh, remixapi_M
   return handle;
 }
 
+// Camera orbit around the target (radians), set per frame from OFFSCREEN_CAMERA_ORBIT
+// (degrees per frame) to test reprojection and disocclusion.
+float g_cameraOrbit = 0.f;
+
 bool setupCamera(Scene& scene, float width, float height, bool alternateCamera) {
   // Drugi wariant kamery: inny punkt widzenia (lewa strona, nizej i blizej),
   // ten sam cel, aby weryfikowac geometrie, cienie i odbicia z innej strony.
-  const float px = alternateCamera ? -5.2f : 5.5f;
+  const float px0 = alternateCamera ? -5.2f : 5.5f;
   const float py = alternateCamera ? 2.35f : 3.2f;
-  const float pz = alternateCamera ? 6.8f : 7.5f;
+  const float pz0 = alternateCamera ? 6.8f : 7.5f;
   const float tx = alternateCamera ? 0.35f : 0.f;
   const float ty = alternateCamera ? 0.85f : 1.f;
   const float tz = alternateCamera ? 0.35f : 0.f;
+  float px = px0, pz = pz0;
+  if (g_cameraOrbit != 0.f) {
+    const float c = std::cos(g_cameraOrbit), s = std::sin(g_cameraOrbit);
+    px = tx + (px0 - tx) * c - (pz0 - tz) * s;
+    pz = tz + (px0 - tx) * s + (pz0 - tz) * c;
+  }
 
   // Kierunek patrzenia (od kamery do celu), normalizowany.
   float fx = tx - px, fy = ty - py, fz = tz - pz;
@@ -861,6 +871,8 @@ int main(int argc, char** argv) {
       // jest wazna tylko dla biezacego numeru klatki.
       device->incrementPresentCount();
 
+      if (const char* orbit = std::getenv("OFFSCREEN_CAMERA_ORBIT"))
+        g_cameraOrbit = float(frame) * float(std::atof(orbit)) * 3.14159265f / 180.f;
       if (!setupCamera(scene, float(width), float(height), alternateCamera)) {
         return 8;
       }
