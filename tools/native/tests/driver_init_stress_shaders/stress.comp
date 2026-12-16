@@ -1,0 +1,25 @@
+#version 460
+// Enough work for the compiler to take a while; the specialization constant
+// makes every pipeline a distinct compile.
+layout(local_size_x = 64) in;
+layout(constant_id = 0) const uint SEED = 1u;
+layout(set = 0, binding = 0, std430) buffer Data { vec4 v[]; } data;
+layout(push_constant) uniform Push { uvec4 p; } push;
+
+vec4 mixStep(vec4 a, uint k) {
+  for (uint i = 0u; i < 24u; ++i) {
+    a = sin(a * float((SEED >> (i & 7u)) & 15u) + vec4(i)) * cos(a.yzwx + float(k ^ i));
+    a += vec4(dot(a, a.wzyx), length(a), float(SEED % (i + 3u)), 1.0);
+  }
+  return a;
+}
+
+void main() {
+  uint id = gl_GlobalInvocationID.x;
+  vec4 a = data.v[id % 4096u];
+  for (uint k = 0u; k < push.p.x; ++k) {
+    a = mixStep(a, k + SEED);
+    if (((SEED >> (k & 31u)) & 1u) != 0u) a = a.wzyx * 0.5;
+  }
+  data.v[id % 4096u] = a;
+}
