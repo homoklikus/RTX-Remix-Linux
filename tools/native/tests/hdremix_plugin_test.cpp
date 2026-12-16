@@ -28,6 +28,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -194,6 +196,69 @@ int main(int argc, char** argv) {
                 for (int frame = 0; frame < frames; ++frame) {
                     HdTaskSharedPtrVector tasks = taskController.GetRenderingTasks();
                     engine.Execute(renderIndex, &tasks);
+                }
+
+                // HDREMIX_TEST_TEXTURE_OPS=<file>: texture hot reload test. Each
+                // line is "<op>\t<path>[\t<source>]" with op modify (overwrite in
+                // place), atomic (write <path>.tmp, rename over <path>), rename
+                // (<path> -> <source>), create (copy <source> to <path>) or delete.
+                // After every operation the scene keeps rendering (no reload of
+                // the stage) and a capture <out>.stepN.png is written.
+                if (const char* opsFile = std::getenv("HDREMIX_TEST_TEXTURE_OPS"); opsFile && cycle == cycles - 1) {
+                    auto capture = [&](const std::string& png, const char* label) {
+                        for (int frame = 0; frame < frames; ++frame) {
+                            HdTaskSharedPtrVector tasks = taskController.GetRenderingTasks();
+                            engine.Execute(renderIndex, &tasks);
+                        }
+                        HdRenderBuffer* rb = taskController.GetRenderOutput(HdAovTokens->color);
+                        if (!rb) return;
+                        rb->Resolve();
+                        const uint8_t* px = static_cast<const uint8_t*>(rb->Map());
+                        if (!px) return;
+                        std::vector<uint8_t> img(size_t(width) * height * 4);
+                        for (int y = 0; y < height; ++y)
+                            std::memcpy(img.data() + size_t(y) * width * 4, px + size_t(height - 1 - y) * width * 4, size_t(width) * 4);
+                        rb->Unmap();
+                        writePng(png.c_str(), width, height, img.data());
+                        std::printf("PROBE hotreload %s capture=%s\n", label, png.c_str());
+                        std::fflush(stdout);
+                    };
+                    capture(outFile + ".step0.png", "initial");
+                    std::ifstream ops(opsFile);
+                    std::string line;
+                    int step = 0;
+                    while (std::getline(ops, line)) {
+                        if (line.empty() || line[0] == '#') continue;
+                        std::vector<std::string> f;
+                        size_t start = 0;
+                        for (size_t tab; (tab = line.find('\t', start)) != std::string::npos; start = tab + 1)
+                            f.push_back(line.substr(start, tab - start));
+                        f.push_back(line.substr(start));
+                        std::error_code ec;
+                        namespace fs = std::filesystem;
+                        const std::string& op = f[0];
+                        const fs::path target = f.size() > 1 ? fs::u8path(f[1]) : fs::path();
+                        const fs::path source = f.size() > 2 ? fs::u8path(f[2]) : fs::path();
+                        if (op == "modify") {
+                            std::ifstream in(source, std::ios::binary);
+                            std::ofstream out(target, std::ios::binary | std::ios::trunc);
+                            out << in.rdbuf();
+                        } else if (op == "atomic") {
+                            fs::path tmp = target;
+                            tmp += ".tmp";
+                            fs::copy_file(source, tmp, fs::copy_options::overwrite_existing, ec);
+                            fs::rename(tmp, target, ec);
+                        } else if (op == "rename") {
+                            fs::rename(target, source, ec);
+                        } else if (op == "create") {
+                            fs::copy_file(source, target, fs::copy_options::overwrite_existing, ec);
+                        } else if (op == "delete") {
+                            fs::remove(target, ec);
+                        }
+                        ++step;
+                        std::printf("PROBE hotreload step=%d op=%s ok=%d\n", step, op.c_str(), ec ? 0 : 1);
+                        capture(outFile + ".step" + std::to_string(step) + ".png", op.c_str());
+                    }
                 }
 
                 HdRenderBuffer* color =
