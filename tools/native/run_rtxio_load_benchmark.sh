@@ -31,7 +31,7 @@ NGX_LIB="$SRC/submodules/dlss/lib/Linux_x86_64/libnvsdk_ngx.a"
 BIN="$OUT/rtxio_load_benchmark"
 TOOLS="$_ROOT/.data/native/rtxio-tools/bin"
 WORK="$RTX_REMIX_DATA_DIR/tmp/rtxio-bench"
-RUN="$WORK/run-$(date +%Y%m%d-%H%M%S)"
+RUN="${RTX_TEST_RUN_DIR:+$RTX_TEST_RUN_DIR/rtxio-load}"; RUN="${RUN:-$WORK/run-$(date +%Y%m%d-%H%M%S)}"
 mkdir -p "$WORK" "$RUN"
 echo "== Results: $RUN"
 

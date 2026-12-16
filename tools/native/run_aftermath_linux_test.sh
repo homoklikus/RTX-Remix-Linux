@@ -17,7 +17,7 @@ PYPLUG="$_ROOT/.data/packman/chk/kit-kernel/110.1.1+production.manylinux_2_35_x8
 USDPKG="$_ROOT/.data/native/usd-plugins/usdg/usdg.so"
 NGX_LIB="$SRC/submodules/dlss/lib/Linux_x86_64/libnvsdk_ngx.a"
 BIN="$OUT/aftermath_linux_test"
-RUN="$RTX_REMIX_DATA_DIR/tmp/aftermath-test/run-$(date +%Y%m%d-%H%M%S)"
+RUN="${RTX_TEST_RUN_DIR:+$RTX_TEST_RUN_DIR/aftermath-linux}"; RUN="${RUN:-$RTX_REMIX_DATA_DIR/tmp/aftermath-test/run-$(date +%Y%m%d-%H%M%S)}"
 mkdir -p "$RUN"
 
 INC=(

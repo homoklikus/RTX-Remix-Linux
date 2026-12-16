@@ -16,7 +16,7 @@ source "$_ROOT/tools/env.sh"
 
 FRAMES="${1:-600}"
 BIN="$RTX_REMIX_DATA_DIR/native/dxvk-core/remix_windowed_render"
-RES="$RTX_REMIX_DATA_DIR/tmp/dlfg-test/run-$(date +%Y%m%d-%H%M%S)"
+RES="${RTX_TEST_RUN_DIR:+$RTX_TEST_RUN_DIR/dlfg}"; RES="${RES:-$RTX_REMIX_DATA_DIR/tmp/dlfg-test/run-$(date +%Y%m%d-%H%M%S)}"
 mkdir -p "$RES"
 
 uid="$(id -u)"

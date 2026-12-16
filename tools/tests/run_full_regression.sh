@@ -25,9 +25,13 @@ step lifecycle          "$N/run_runtime_lifecycle_tests.sh"
 step offscreen          "$N/run_offscreen_regression.sh"
 step hdremix_plugin     "$N/run_hdremix_plugin_tests.sh"
 step asset_packages     "$N/run_asset_package_tests.sh"
-step rtxio_roundtrip    "$ROOT/tools/tests/rtxio_roundtrip_test.sh"
+step rtxio_roundtrip    env RTXIO_ROUNDTRIP_DIR="$RTX_TEST_RUN_DIR/rtxio-roundtrip-standalone" "$ROOT/tools/tests/rtxio_roundtrip_test.sh"
 step rtxio_gpu_probe    "$RTX_REMIX_DATA_DIR/native/rtxio-tools/bin/rtxio_gpu_decompress_probe"
+step rtxio_load        "$N/run_rtxio_load_benchmark.sh"
+step aftermath_linux   "$N/run_aftermath_linux_test.sh"
+step dlfg              "$N/run_dlfg_test.sh" 600
 step toolkit            "$ROOT/tools/tests/run_toolkit_regression.sh"
+step aftermath_kit     "$ROOT/tools/tests/run_aftermath_kit_check.sh"
 
 # Kit unit tests of every extension touched by the port.
 EXTS=(lightspeed.aftermath.preload lightspeed.hdremix.renderer_settings lightspeed.hydra.remix.core
@@ -47,7 +51,7 @@ for e in "${EXTS[@]}"; do
 done
 echo
 echo "== Summary ($OUT)"
-for k in posix lifecycle offscreen hdremix_plugin asset_packages rtxio_roundtrip rtxio_gpu_probe toolkit; do
+for k in posix lifecycle offscreen hdremix_plugin asset_packages rtxio_roundtrip rtxio_gpu_probe rtxio_load aftermath_linux dlfg toolkit aftermath_kit; do
   echo "$k: ${R[$k]}"
 done
 grep -E "^(remix_features|scene_features|depth|integration|rtx_|ai_settings|l10n|texture_tools|rtxio|usdg|services|comfyui) " "$OUT/toolkit.log" | sed 's/^/  /'
