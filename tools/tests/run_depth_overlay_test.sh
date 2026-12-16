@@ -6,7 +6,7 @@
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 source "$ROOT/tools/env.sh"
-OUT="$RTX_REMIX_DATA_DIR/tmp/toolkit-regression"
+OUT="${1:-$RTX_REMIX_DATA_DIR/tmp/toolkit-regression}"  # optional output dir (default kept for run_toolkit_regression.sh)
 for mode in on off storm; do
   O="$OUT/overlay-$mode"
   mkdir -p "$O"

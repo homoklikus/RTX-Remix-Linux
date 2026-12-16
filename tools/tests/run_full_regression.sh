@@ -41,6 +41,9 @@ step hdremix_hotreload "$ROOT/tools/tests/run_hdremix_hotreload_test.sh"
 step fg_quality        "$ROOT/tools/tests/run_fg_quality_eval.sh"
 step openxr_sim        "$ROOT/tools/tests/run_openxr_test.sh"
 step stage5_validation "$ROOT/tools/tests/run_stage5_validation.sh"
+step pipeline_lifetime "$ROOT/tools/native/run_pipeline_lifetime_test.sh"
+step rtxio_project     "$ROOT/tools/tests/run_rtxio_project_test.sh"
+step toolkit_nrc       "$ROOT/tools/tests/run_toolkit_nrc_test.sh"
 
 # Kit unit tests of every extension touched by the port.
 EXTS=(lightspeed.aftermath.preload lightspeed.hdremix.renderer_settings lightspeed.hydra.remix.core
@@ -60,7 +63,7 @@ for e in "${EXTS[@]}"; do
 done
 echo
 echo "== Summary ($OUT)"
-for k in posix lifecycle offscreen hdremix_plugin asset_packages rtxio_roundtrip rtxio_gpu_probe rtxio_load aftermath_linux dlfg toolkit aftermath_kit nrc_linux nrc_eval upscaler_eval privacy hdremix_hotreload fg_quality openxr_sim stage5_validation; do
+for k in posix lifecycle offscreen hdremix_plugin asset_packages rtxio_roundtrip rtxio_gpu_probe rtxio_load aftermath_linux dlfg toolkit aftermath_kit nrc_linux nrc_eval upscaler_eval privacy hdremix_hotreload fg_quality openxr_sim stage5_validation pipeline_lifetime rtxio_project toolkit_nrc; do
   echo "$k: ${R[$k]}"
 done
 grep -E "^(remix_features|scene_features|depth|integration|rtx_|ai_settings|l10n|texture_tools|rtxio|usdg|services|comfyui) " "$OUT/toolkit.log" | sed 's/^/  /'

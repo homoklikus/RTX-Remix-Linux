@@ -71,7 +71,14 @@ async def main() -> None:
         await capture.wait_for_result()
         print("PROBE captured:", out_path, os.path.getsize(out_path) if os.path.exists(out_path) else 0)
 
-    omni.kit.app.get_app().post_quit(0)
+    # An opened project leaves a dirty layer; the Toolkit's unsaved-changes
+    # interrupter cancels post_quit, so the uncancellable quit is used (as in
+    # stability_cycle.py).
+    app = omni.kit.app.get_app()
+    if hasattr(app, "post_uncancellable_quit"):
+        app.post_uncancellable_quit(0)
+    else:
+        app.post_quit(0)
 
 
 asyncio.ensure_future(main())
