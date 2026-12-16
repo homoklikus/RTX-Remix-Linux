@@ -11,8 +11,19 @@ Sporadic `SIGSEGV` inside `libnvidia-glcore.so.620.70.10` (offset `0xe7234b`) in
 thread, a few seconds after an application creates its Vulkan device and starts compiling ray
 tracing and compute pipelines on several threads. Observed while running the RTX Remix runtime
 (a DXVK-based Vulkan renderer) as a Hydra render delegate inside NVIDIA Omniverse Kit 110.1 on
-Linux. Frequency: 3 crashes out of roughly 40 Kit start-ups on 15–16 Dec 2026. The faulting
-instruction reads through a NULL pointer stored at offset `0x2a8` of a driver object.
+Linux. Frequency: 3 crashes in about 40 Kit start-ups on 15–16 Dec 2026 (2 of ~30 after an
+application-side fix of deferred operation handling). The faulting instruction reads through a
+NULL pointer stored at offset `0x2a8` of a driver object.
+
+A stand-alone reproducer (Vulkan only) shows that **destroying pipelines on one thread while other
+threads create ray tracing pipelines through one shared `VkPipelineCache`** corrupts driver
+memory: 24 failed processes out of 150 (SIGSEGV in `libnvidia-glcore` at `+0xe38518` and
+`+0xe72de9` — the same code area as the Kit crash at `+0xe7234b` —, in `libnvidia-rtcore`, in
+`libnvidia-eglcore`, heap-corruption aborts, and one livelock). Without the shared pipeline cache:
+1 of 150. With the same workload but `vkDestroyPipeline` excluded while a ray tracing pipeline is
+being created: 0 of 150. As far as we can tell this usage is valid Vulkan (no external
+synchronisation is required between creating pipelines through a cache and destroying an
+unrelated, idle pipeline).
 
 ## Environment
 
@@ -102,9 +113,60 @@ Build and run (Debian 13, packages: `glslc`, `libvulkan-dev`, `libegl-dev`, NGX 
 tools/native/run_driver_init_stress.sh 50        # 50 processes per configuration
 ```
 
-Results on the machine above *[to fill from summary.txt]*:
+Results on the machine above (`.data/tmp/driver-stress/run-20261216-071505`, `run-20261216-073555`,
+`run-20261216-074140`; 192 pipelines per device, 8 compiler threads unless stated; half of the
+pipelines are ray tracing pipelines with distinct specialization constants):
 
-RESULTS_TABLE
+| Configuration | Runs | OK | Crashed / hung |
+|---|---|---|---|
+| base (create only, shared cache) | 50 | 49 | 1 hang (livelock, see below) |
+| two devices created in parallel | 50 | 50 | 0 |
+| EGL/OpenGL context during compilation | 50 | 50 | 0 |
+| NGX initialised before compilation | 50 | 50 | 0 |
+| two devices + NGX + OpenGL concurrently | 50 | 50 | 0 |
+| deferred host operations for RT pipelines | 50 | 50 | 0 |
+| no pipeline cache, 16 threads | 50 | 50 | 0 |
+| device create/destroy loops (2 devices × 5) | 50 | 50 | 0 |
+| **destroy each pipeline right after creation (8 threads)** | 50 + 60 + 150 | 231 | **4 + 1 + 24 (SIGSEGV/SIGABRT/hang)** |
+| same, ray tracing pipelines only | 60 | 59 | 1 SIGSEGV (`libnvidia-rtcore+0x4476fd`) |
+| same, compute pipelines only | 60 | 60 | 0 |
+| same, no pipeline cache | 60 + 150 | 209 | 1 |
+| same, 1 thread (no concurrency) | 60 | 60 | 0 |
+| same, destroy excluded during RT creation (`--serialize-destroy`) | 150 | 150 | **0** |
+
+Typical stacks of the destroy-early failures (thread inside `vkCreateRayTracingPipelinesKHR`):
+
+```
+#0 libnvidia-glcore.so.620.70.10 + 0xe38518      or   #0 libnvidia-rtcore.so.620.70.10 + 0x4476fd
+#1 libnvidia-glcore.so.620.70.10 + 0xe73027           #1 libnvidia-glcore.so.620.70.10 + 0xe72de9
+#2 libnvidia-glcore.so.620.70.10 + 0xfb1a19           #2 libnvidia-glcore.so.620.70.10 + 0xfb1a19
+#3 libnvidia-glcore.so.620.70.10 + 0xd3f4e1           #3 libnvidia-glcore.so.620.70.10 + 0xd3f4e1
+#4 compilePipeline (reproducer)                       #4 compilePipeline (reproducer)
+```
+
+and `abort()` from `malloc()` called by `libnvidia-rtcore.so.620.70.10 + 0xd8b175` (heap
+corruption detected by glibc).
+
+**Livelock (base configuration, seed 16, not reproducible on demand):** all eight compiler
+threads spun at 100 % CPU for more than 6 minutes in `libnvidia-gpucomp.so.620.70.10`, walking a
+linked list whose predicate never matches (`+0x17f882e` calls `*0x8(%rbp)` on each node, the node
+predicate at `+0x34b6220` is `cmp $0x2e,%edi`), i.e. a list that has become cyclic. A core
+(`gcore`, 1.1 GB) is kept locally; it is not attached.
+
+Reproduce:
+
+```
+tools/native/run_driver_init_stress.sh 150                                   # whole matrix
+STRESS_ONLY="destroy-early destroy-early-serialized" tools/native/run_driver_init_stress.sh 150
+# or directly:
+driver_init_stress --threads 8 --pipelines 192 --destroy-early --seed N     # N = 1..150
+```
+
+Application-side workaround now used by the RTX Remix Linux runtime: pipelines are destroyed only
+when no ray tracing pipeline creation is in flight (queued otherwise). Whether this also removes
+the Kit start-up crash is not proven yet: the final regression with the workaround started Kit
+15 times with the RTX Remix renderer plus 36 Kit unit-test processes without a crash, where the
+earlier rate (2 in ~30 start-ups) would predict about one. *[to fill after more Kit runs]*
 
 ### Secondary observation: process exit while compiling
 

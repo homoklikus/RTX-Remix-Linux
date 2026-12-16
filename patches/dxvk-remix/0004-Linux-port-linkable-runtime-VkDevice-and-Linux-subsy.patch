@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: RTX Remix Linux port <port@localhost>
 Date: Mon, 14 Dec 2026 09:39:19 +0100
-Subject: [PATCH 04/34] Linux port: linkable runtime, VkDevice and Linux
+Subject: [PATCH 04/38] Linux port: linkable runtime, VkDevice and Linux
  subsystem backends
 
 - Add DXSO/SPIR-V/UI/font embedding to the native build; 215 modules compile.

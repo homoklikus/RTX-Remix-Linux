@@ -1,0 +1,292 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Wed, 16 Dec 2026 07:48:25 +0100
+Subject: [PATCH 38/38] Linux: defer vkDestroyPipeline while ray tracing
+ pipelines are being created
+
+NVIDIA 620.70 (Linux) corrupts memory when pipelines are destroyed while other
+threads create ray tracing pipelines through one VkPipelineCache: the
+stand-alone reproducer (tools/native/run_driver_init_stress.sh) fails in 24 of
+150 runs (SIGSEGV in libnvidia-glcore near the offset of the Kit start-up
+crash, libnvidia-rtcore, heap aborts, one livelock), 1 of 150 without a shared
+cache, 0 of 150 when destruction waits for in-flight ray tracing creations.
+Compute, graphics, ray tracing and NRD pipelines are now destroyed through
+pipeline_lifetime::destroyPipeline(), which queues them until no ray tracing
+pipeline creation is in flight. RTX_DEFER_PIPELINE_DESTROY=0 disables it;
+Windows is unchanged.
+---
+ src/dxvk/dxvk_compute.cpp                 |  3 +-
+ src/dxvk/dxvk_graphics.cpp                |  3 +-
+ src/dxvk/dxvk_pipeline_lifetime.h         | 65 +++++++++++++++
+ src/dxvk/dxvk_pipeline_lifetime_linux.cpp | 96 +++++++++++++++++++++++
+ src/dxvk/dxvk_raytracing.cpp              |  6 +-
+ src/dxvk/rtx_render/rtx_nrd_context.cpp   |  3 +-
+ 6 files changed, 172 insertions(+), 4 deletions(-)
+ create mode 100644 src/dxvk/dxvk_pipeline_lifetime.h
+ create mode 100644 src/dxvk/dxvk_pipeline_lifetime_linux.cpp
+
+diff --git a/src/dxvk/dxvk_compute.cpp b/src/dxvk/dxvk_compute.cpp
+index 67ff7be..8bca126 100644
+--- a/src/dxvk/dxvk_compute.cpp
++++ b/src/dxvk/dxvk_compute.cpp
+@@ -27,6 +27,7 @@
+ // NV-DXVK end
+ 
+ #include "dxvk_compute.h"
++#include "dxvk_pipeline_lifetime.h"
+ #include "dxvk_device.h"
+ #include "dxvk_pipemanager.h"
+ #include "dxvk_spec_const.h"
+@@ -218,7 +219,7 @@ namespace dxvk {
+ 
+ 
+   void DxvkComputePipeline::destroyPipeline(VkPipeline pipeline) {
+-    m_vkd->vkDestroyPipeline(m_vkd->device(), pipeline, nullptr);
++    pipeline_lifetime::destroyPipeline(m_vkd, pipeline);
+   }
+   
+   
+diff --git a/src/dxvk/dxvk_graphics.cpp b/src/dxvk/dxvk_graphics.cpp
+index d95ae0d..d47cf77 100644
+--- a/src/dxvk/dxvk_graphics.cpp
++++ b/src/dxvk/dxvk_graphics.cpp
+@@ -5,6 +5,7 @@
+ 
+ #include "dxvk_device.h"
+ #include "dxvk_graphics.h"
++#include "dxvk_pipeline_lifetime.h"
+ #include "dxvk_pipemanager.h"
+ #include "dxvk_spec_const.h"
+ #include "dxvk_state_cache.h"
+@@ -450,7 +451,7 @@ namespace dxvk {
+   
+   
+   void DxvkGraphicsPipeline::destroyPipeline(VkPipeline pipeline) const {
+-    m_vkd->vkDestroyPipeline(m_vkd->device(), pipeline, nullptr);
++    pipeline_lifetime::destroyPipeline(m_vkd, pipeline);
+   }
+ 
+ 
+diff --git a/src/dxvk/dxvk_pipeline_lifetime.h b/src/dxvk/dxvk_pipeline_lifetime.h
+new file mode 100644
+index 0000000..9efac1c
+--- /dev/null
++++ b/src/dxvk/dxvk_pipeline_lifetime.h
+@@ -0,0 +1,65 @@
++/*
++* Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
++*
++* Permission is hereby granted, free of charge, to any person obtaining a
++* copy of this software and associated documentation files (the "Software"),
++* to deal in the Software without restriction, including without limitation
++* the rights to use, copy, modify, merge, publish, distribute, sublicense,
++* and/or sell copies of the Software, and to permit persons to whom the
++* Software is furnished to do so, subject to the following conditions:
++*
++* The above copyright notice and this permission notice shall be included in
++* all copies or substantial portions of the Software.
++*
++* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++* IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++* FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
++* THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++* LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
++* FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
++* DEALINGS IN THE SOFTWARE.
++*/
++#pragma once
++
++/*
++* Linux driver workaround: no vkDestroyPipeline while a ray tracing pipeline
++* is being created.
++*
++* With the NVIDIA 620.70 Linux driver, destroying pipelines while other threads
++* create ray tracing pipelines through one VkPipelineCache corrupts driver
++* memory: SIGSEGV in libnvidia-glcore (+0xe38518, +0xe72de9, the same code area
++* as the start-up crash seen in Omniverse Kit at +0xe7234b), in libnvidia-rtcore
++* or a heap abort (tools/native/run_driver_init_stress.sh, configuration
++* destroy-early). The usage is valid Vulkan; destroying the pipelines only
++* when no ray tracing pipeline creation is in flight avoids it.
++*
++* Pipelines destroyed meanwhile are queued and destroyed when the last ray
++* tracing pipeline creation ends. RTX_DEFER_PIPELINE_DESTROY=0 turns this off.
++* On Windows these are plain calls.
++*/
++#include "../vulkan/vulkan_loader.h"
++
++namespace dxvk::pipeline_lifetime {
++
++#ifndef _WIN32
++  void beginRaytracingPipelineCreation();
++  void endRaytracingPipelineCreation();
++  void destroyPipeline(const Rc<vk::DeviceFn>& vkd, VkPipeline pipeline);
++#else
++  inline void beginRaytracingPipelineCreation() { }
++  inline void endRaytracingPipelineCreation() { }
++  inline void destroyPipeline(const Rc<vk::DeviceFn>& vkd, VkPipeline pipeline) {
++    vkd->vkDestroyPipeline(vkd->device(), pipeline, nullptr);
++  }
++#endif
++
++  // Scope of one ray tracing pipeline creation (including deferred operation joins).
++  class RaytracingPipelineCreationScope {
++  public:
++    RaytracingPipelineCreationScope() { beginRaytracingPipelineCreation(); }
++    ~RaytracingPipelineCreationScope() { endRaytracingPipelineCreation(); }
++    RaytracingPipelineCreationScope(const RaytracingPipelineCreationScope&) = delete;
++    RaytracingPipelineCreationScope& operator = (const RaytracingPipelineCreationScope&) = delete;
++  };
++
++}
+diff --git a/src/dxvk/dxvk_pipeline_lifetime_linux.cpp b/src/dxvk/dxvk_pipeline_lifetime_linux.cpp
+new file mode 100644
+index 0000000..d3f9521
+--- /dev/null
++++ b/src/dxvk/dxvk_pipeline_lifetime_linux.cpp
+@@ -0,0 +1,96 @@
++/*
++* Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
++*
++* Permission is hereby granted, free of charge, to any person obtaining a
++* copy of this software and associated documentation files (the "Software"),
++* to deal in the Software without restriction, including without limitation
++* the rights to use, copy, modify, merge, publish, distribute, sublicense,
++* and/or sell copies of the Software, and to permit persons to whom the
++* Software is furnished to do so, subject to the following conditions:
++*
++* The above copyright notice and this permission notice shall be included in
++* all copies or substantial portions of the Software.
++*
++* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++* IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++* FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
++* THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++* LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
++* FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
++* DEALINGS IN THE SOFTWARE.
++*/
++// See dxvk_pipeline_lifetime.h.
++#include "dxvk_pipeline_lifetime.h"
++#include "../util/log/log.h"
++#include "../util/util_env.h"
++
++#include <mutex>
++#include <utility>
++#include <vector>
++
++namespace dxvk::pipeline_lifetime {
++
++  namespace {
++    struct State {
++      std::mutex mutex;
++      uint32_t creating = 0;
++      std::vector<std::pair<Rc<vk::DeviceFn>, VkPipeline>> pending;
++      bool enabled = true;
++      uint64_t deferred = 0;
++    };
++
++    State& state() {
++      static State* s = [] {
++        auto* st = new State();  // never destroyed: used from static destructors too
++        st->enabled = env::getEnvVar("RTX_DEFER_PIPELINE_DESTROY") != "0";
++        return st;
++      }();
++      return *s;
++    }
++  }
++
++  void beginRaytracingPipelineCreation() {
++    State& s = state();
++    if (!s.enabled) {
++      return;
++    }
++    std::lock_guard<std::mutex> lock(s.mutex);
++    s.creating++;
++  }
++
++  void endRaytracingPipelineCreation() {
++    State& s = state();
++    if (!s.enabled) {
++      return;
++    }
++    // Destroyed under the lock so no creation can start in between.
++    std::lock_guard<std::mutex> lock(s.mutex);
++    if (--s.creating == 0 && !s.pending.empty()) {
++      for (auto& entry : s.pending) {
++        entry.first->vkDestroyPipeline(entry.first->device(), entry.second, nullptr);
++      }
++      s.pending.clear();
++    }
++  }
++
++  void destroyPipeline(const Rc<vk::DeviceFn>& vkd, VkPipeline pipeline) {
++    if (pipeline == VK_NULL_HANDLE) {
++      return;
++    }
++    State& s = state();
++    if (!s.enabled) {
++      vkd->vkDestroyPipeline(vkd->device(), pipeline, nullptr);
++      return;
++    }
++    std::lock_guard<std::mutex> lock(s.mutex);
++    if (s.creating == 0) {
++      vkd->vkDestroyPipeline(vkd->device(), pipeline, nullptr);
++      return;
++    }
++    if (s.deferred++ == 0) {
++      Logger::info("Pipeline destruction deferred while ray tracing pipelines are created (NVIDIA Linux driver workaround)");
++    }
++    s.pending.emplace_back(vkd, pipeline);
++  }
++
++}
+diff --git a/src/dxvk/dxvk_raytracing.cpp b/src/dxvk/dxvk_raytracing.cpp
+index 32fcc52..9dae04f 100644
+--- a/src/dxvk/dxvk_raytracing.cpp
++++ b/src/dxvk/dxvk_raytracing.cpp
+@@ -1,4 +1,5 @@
+ #include "dxvk_raytracing.h"
++#include "dxvk_pipeline_lifetime.h"
+ 
+ #include <future>
+ #include <thread>
+@@ -164,7 +165,7 @@ namespace dxvk {
+ 
+   DxvkRaytracingPipeline::~DxvkRaytracingPipeline() {
+     if (m_pipeline != VK_NULL_HANDLE) {
+-      vkDestroyPipeline(m_vkd->device(), m_pipeline, nullptr);
++      pipeline_lifetime::destroyPipeline(m_vkd, m_pipeline);
+     }
+   };
+ 
+@@ -313,6 +314,9 @@ namespace dxvk {
+ 
+   void DxvkRaytracingPipeline::createPipeline() {
+     Logger::debug(str::format("Compiling raytracing pipeline: ", m_shaders.debugName == nullptr ? "<debug name missing>" : m_shaders.debugName));
++    // NV-DXVK start: Linux driver workaround (see dxvk_pipeline_lifetime.h)
++    pipeline_lifetime::RaytracingPipelineCreationScope creationScope;
++    // NV-DXVK end
+ 
+     assert(m_layout != nullptr);
+ 
+diff --git a/src/dxvk/rtx_render/rtx_nrd_context.cpp b/src/dxvk/rtx_render/rtx_nrd_context.cpp
+index 327eecd..4de0625 100644
+--- a/src/dxvk/rtx_render/rtx_nrd_context.cpp
++++ b/src/dxvk/rtx_render/rtx_nrd_context.cpp
+@@ -20,6 +20,7 @@
+ * DEALINGS IN THE SOFTWARE.
+ */
+ #include "rtx_nrd_context.h"
++#include "../dxvk_pipeline_lifetime.h"
+ #include "dxvk_device.h"
+ #include "dxvk_scoped_annotation.h"
+ #include "rtx.h"
+@@ -1082,7 +1083,7 @@ namespace dxvk {
+ 
+   void NRDContext::destroyPipelines() {
+     for (auto& pipeline : m_computePipelines) {
+-      m_vkd->vkDestroyPipeline(m_vkd->device(), pipeline.pipeline, nullptr);
++      pipeline_lifetime::destroyPipeline(m_vkd, pipeline.pipeline);
+       m_vkd->vkDestroyPipelineLayout(m_vkd->device(), pipeline.pipelineLayout, nullptr);
+       m_vkd->vkDestroyDescriptorSetLayout(m_vkd->device(), pipeline.descriptorSetLayout, nullptr);
+     }

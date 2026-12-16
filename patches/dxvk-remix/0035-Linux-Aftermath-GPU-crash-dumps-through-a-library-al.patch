@@ -1,0 +1,692 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Wed, 16 Dec 2026 07:25:53 +0100
+Subject: [PATCH 35/38] Linux: Aftermath GPU crash dumps through a library
+ already present on the machine
+
+Official rtx-remix-aftermath headers (packman) with entry points renamed to
+dxvk_aftermath_*; util_aftermath_loader_linux.cpp binds them to the copy of
+libGFSDK_Aftermath_Lib.x64.so already loaded in the process (Omniverse Kit,
+RTLD_NOLOAD) or named by RTX_AFTERMATH_LIB. Nothing is copied or shipped.
+The API version is negotiated (Kit's library accepts 2.26, headers are 2.27);
+crash dump decoding is used only on an exact version match, raw dumps are
+always written. The Windows callbacks are shared; unidentifiable shader debug
+info is kept under a content hash.
+---
+ .../platform/GFSDK_Aftermath_GpuCrashDump.h   |  59 ++-
+ .../GFSDK_Aftermath_GpuCrashDumpDecoding.h    |  31 ++
+ src/dxvk/dxvk_instance.cpp                    |  46 ++-
+ src/util/util_aftermath_linux.cpp             |   5 +
+ src/util/util_aftermath_linux.h               |  42 ++
+ src/util/util_aftermath_loader_linux.cpp      | 373 ++++++++++++++++++
+ 6 files changed, 546 insertions(+), 10 deletions(-)
+ create mode 100644 include/platform/GFSDK_Aftermath_GpuCrashDumpDecoding.h
+ create mode 100644 src/util/util_aftermath_linux.h
+ create mode 100644 src/util/util_aftermath_loader_linux.cpp
+
+diff --git a/include/platform/GFSDK_Aftermath_GpuCrashDump.h b/include/platform/GFSDK_Aftermath_GpuCrashDump.h
+index 88f83f8..93f0b8f 100644
+--- a/include/platform/GFSDK_Aftermath_GpuCrashDump.h
++++ b/include/platform/GFSDK_Aftermath_GpuCrashDump.h
+@@ -1,12 +1,63 @@
+ /*
+-* Stand-in NVIDIA Aftermath header for Linux.
+-* Aftermath is a Windows diagnostic feature; on Linux it is disabled
+-* and the crash dump status always reports "not started".
++* Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
++*
++* Permission is hereby granted, free of charge, to any person obtaining a
++* copy of this software and associated documentation files (the "Software"),
++* to deal in the Software without restriction, including without limitation
++* the rights to use, copy, modify, merge, publish, distribute, sublicense,
++* and/or sell copies of the Software, and to permit persons to whom the
++* Software is furnished to do so, subject to the following conditions:
++*
++* The above copyright notice and this permission notice shall be included in
++* all copies or substantial portions of the Software.
++*
++* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++* IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++* FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
++* THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++* LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
++* FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
++* DEALINGS IN THE SOFTWARE.
++*/
++
++/*
++* Linux Aftermath header shim.
++*
++* With DXVK_AFTERMATH_LINUX (set by the native build when the official
++* rtx-remix-aftermath headers are installed under .data/packman), the real SDK
++* header is included and every Aftermath entry point the runtime calls is
++* renamed to dxvk_aftermath_*. Those names are implemented in
++* util_aftermath_loader_linux.cpp, which forwards to a libGFSDK_Aftermath_Lib
++* that is already loaded in the process (Omniverse Kit) or that the user
++* named in RTX_AFTERMATH_LIB. The runtime never exports GFSDK_Aftermath_*
++* symbols itself, so it cannot interpose on the library that Kit uses.
++*
++* Without DXVK_AFTERMATH_LINUX, a minimal stand-in keeps Aftermath disabled.
+ */
+ #pragma once
+ 
+ #ifndef _WIN32
+ 
++#ifdef DXVK_AFTERMATH_LINUX
++
++#define GFSDK_Aftermath_EnableGpuCrashDumps                    dxvk_aftermath_EnableGpuCrashDumps
++#define GFSDK_Aftermath_DisableGpuCrashDumps                   dxvk_aftermath_DisableGpuCrashDumps
++#define GFSDK_Aftermath_GetCrashDumpStatus                     dxvk_aftermath_GetCrashDumpStatus
++#define GFSDK_Aftermath_GetShaderDebugInfoIdentifier           dxvk_aftermath_GetShaderDebugInfoIdentifier
++#define GFSDK_Aftermath_GetShaderHashSpirv                     dxvk_aftermath_GetShaderHashSpirv
++#define GFSDK_Aftermath_GetShaderHashForShaderInfo             dxvk_aftermath_GetShaderHashForShaderInfo
++#define GFSDK_Aftermath_GpuCrashDump_CreateDecoder             dxvk_aftermath_GpuCrashDump_CreateDecoder
++#define GFSDK_Aftermath_GpuCrashDump_DestroyDecoder            dxvk_aftermath_GpuCrashDump_DestroyDecoder
++#define GFSDK_Aftermath_GpuCrashDump_GetDeviceInfo             dxvk_aftermath_GpuCrashDump_GetDeviceInfo
++#define GFSDK_Aftermath_GpuCrashDump_GetPageFaultInfo          dxvk_aftermath_GpuCrashDump_GetPageFaultInfo
++#define GFSDK_Aftermath_GpuCrashDump_GetPageFaultResourceInfo  dxvk_aftermath_GpuCrashDump_GetPageFaultResourceInfo
++#define GFSDK_Aftermath_GpuCrashDump_GetActiveShadersInfoCount dxvk_aftermath_GpuCrashDump_GetActiveShadersInfoCount
++#define GFSDK_Aftermath_GpuCrashDump_GetActiveShadersInfo      dxvk_aftermath_GpuCrashDump_GetActiveShadersInfo
++
++#include_next <GFSDK_Aftermath_GpuCrashDump.h>
++
++#else // !DXVK_AFTERMATH_LINUX
++
+ #include <cstdint>
+ 
+ typedef enum GFSDK_Aftermath_Result {
+@@ -29,4 +80,6 @@ inline GFSDK_Aftermath_Result GFSDK_Aftermath_GetCrashDumpStatus(
+   return GFSDK_Aftermath_Result_FAIL_NotSupported;
+ }
+ 
++#endif // DXVK_AFTERMATH_LINUX
++
+ #endif // !_WIN32
+diff --git a/include/platform/GFSDK_Aftermath_GpuCrashDumpDecoding.h b/include/platform/GFSDK_Aftermath_GpuCrashDumpDecoding.h
+new file mode 100644
+index 0000000..dc609f5
+--- /dev/null
++++ b/include/platform/GFSDK_Aftermath_GpuCrashDumpDecoding.h
+@@ -0,0 +1,31 @@
++/*
++* Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
++*
++* Permission is hereby granted, free of charge, to any person obtaining a
++* copy of this software and associated documentation files (the "Software"),
++* to deal in the Software without restriction, including without limitation
++* the rights to use, copy, modify, merge, publish, distribute, sublicense,
++* and/or sell copies of the Software, and to permit persons to whom the
++* Software is furnished to do so, subject to the following conditions:
++*
++* The above copyright notice and this permission notice shall be included in
++* all copies or substantial portions of the Software.
++*
++* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++* IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++* FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
++* THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++* LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
++* FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
++* DEALINGS IN THE SOFTWARE.
++*/
++
++// Linux shim: see GFSDK_Aftermath_GpuCrashDump.h in this directory.
++#pragma once
++
++#ifndef _WIN32
++#include "GFSDK_Aftermath_GpuCrashDump.h"
++#ifdef DXVK_AFTERMATH_LINUX
++#include_next <GFSDK_Aftermath_GpuCrashDumpDecoding.h>
++#endif
++#endif
+diff --git a/src/dxvk/dxvk_instance.cpp b/src/dxvk/dxvk_instance.cpp
+index 285f3cf..74b97a3 100644
+--- a/src/dxvk/dxvk_instance.cpp
++++ b/src/dxvk/dxvk_instance.cpp
+@@ -36,10 +36,16 @@
+ 
+ // NV-DXVK start: Integrate Aftermath
+ #include "GFSDK_Aftermath_GpuCrashDump.h"
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(DXVK_AFTERMATH_LINUX)
+ #include "GFSDK_Aftermath_GpuCrashDumpDecoding.h"
+ #endif
+ #include "../util/util_aftermath.h"
++#ifdef DXVK_AFTERMATH_LINUX
++#include "../util/util_aftermath_linux.h"
++#include <fstream>
++#include <iomanip>
++#include <ctime>
++#endif
+ // NV-DXVK end
+ 
+ #include <cstring>
+@@ -360,7 +366,7 @@ namespace dxvk {
+   }
+   // NV-DXVK end
+ 
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(DXVK_AFTERMATH_LINUX)
+   void aftermathCrashCallback(const void* pGpuCrashDump, const uint32_t gpuCrashDumpSize, void* pUserData) {
+     std::string exeName = env::getExeNameNoSuffix();
+ 
+@@ -414,8 +420,14 @@ namespace dxvk {
+   }
+ 
+   void aftermathShaderDebugInfoCallback(const void* pShaderDebugInfo, const uint32_t shaderDebugInfoSize, void* pUserData) {
+-    GFSDK_Aftermath_ShaderDebugInfoIdentifier sdiIdentifier;
+-    GFSDK_Aftermath_GetShaderDebugInfoIdentifier(GFSDK_Aftermath_Version_API, pShaderDebugInfo, shaderDebugInfoSize, &sdiIdentifier);
++    GFSDK_Aftermath_ShaderDebugInfoIdentifier sdiIdentifier = {};
++    const GFSDK_Aftermath_Result sdiResult = GFSDK_Aftermath_GetShaderDebugInfoIdentifier(GFSDK_Aftermath_Version_API, pShaderDebugInfo, shaderDebugInfoSize, &sdiIdentifier);
++    if (!GFSDK_Aftermath_SUCCEED(sdiResult)) {
++      // Keep the data under a content hash so it is not lost.
++      Logger::warn(str::format("Aftermath could not identify shader debug info (code 0x", std::hex, static_cast<uint32_t>(sdiResult), std::dec, "), saving it by content hash"));
++      sdiIdentifier.id[0] = XXH64(pShaderDebugInfo, shaderDebugInfoSize, 0);
++      sdiIdentifier.id[1] = shaderDebugInfoSize;
++    }
+ 
+     std::string exeName = env::getExeNameNoSuffix();
+ 
+@@ -430,7 +442,11 @@ namespace dxvk {
+ 
+     std::string sdiFilename = str::format(shaderDumpInfoDir, std::uppercase, std::setfill('0'), std::setw(16), std::hex, sdiIdentifier.id[0], "-", sdiIdentifier.id[1], "-0000", ".nvdbg");
+ 
++#ifdef _WIN32
+     std::ofstream sdiFile = std::ofstream(str::tows(sdiFilename.c_str()).c_str(), std::ios::binary);
++#else
++    std::ofstream sdiFile = std::ofstream(sdiFilename.c_str(), std::ios::binary);
++#endif
+     if (sdiFile.is_open()) {
+       sdiFile.write((char*) pShaderDebugInfo, shaderDebugInfoSize);
+       sdiFile.close();
+@@ -447,7 +463,7 @@ namespace dxvk {
+     resolveMarker(pMarker, strlen((const char*)pMarker));
+   }
+ 
+-#endif // _WIN32
++#endif // _WIN32 || DXVK_AFTERMATH_LINUX
+ 
+   DxvkInstance::DxvkInstance() {
+     Logger::info(str::format("Game: ", env::getExeName()));
+@@ -553,8 +569,24 @@ namespace dxvk {
+           provider->getDeviceExtensions(i));
+       }
+ 
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(DXVK_AFTERMATH_LINUX)
+       // NV-DXVK start: Integrate Aftermath
++#ifdef DXVK_AFTERMATH_LINUX
++      // Linux: only a library present on the machine is used (see util_aftermath_loader_linux.cpp).
++      if (m_options.enableAftermath && !s_aftermathEnabled && !s_aftermathInitFailed) {
++        const AftermathLinuxInfo aftermathLib = getAftermathLinuxInfo();
++        if (!aftermathLib.available) {
++          Logger::warn(str::format("Aftermath requested, but unavailable on Linux: ", aftermathLib.error,
++            ". Set RTX_AFTERMATH_LIB to a libGFSDK_Aftermath_Lib.x64.so you are licensed to use."));
++          m_options.enableAftermath = false;
++          s_aftermathInitFailed = true;
++        } else {
++          Logger::info(str::format("Aftermath library (", aftermathLib.source, "): ", aftermathLib.path,
++            ", API 0x", std::hex, aftermathLib.libraryVersion, ", headers 0x", aftermathLib.headerVersion, std::dec,
++            aftermathLib.decoderAvailable ? ", crash decoding available" : ", crash decoding off (version differs), raw dumps only"));
++        }
++      }
++#endif
+       if (m_options.enableAftermath && !s_aftermathEnabled) {
+         GFSDK_Aftermath_Result aftermathResult = GFSDK_Aftermath_EnableGpuCrashDumps(GFSDK_Aftermath_Version_API,
+                                                                                      GFSDK_Aftermath_GpuCrashDumpWatchedApiFlags_Vulkan,
+@@ -580,7 +612,7 @@ namespace dxvk {
+         }
+       }
+       // NV-DXVK end
+-#endif // _WIN32
++#endif // _WIN32 || DXVK_AFTERMATH_LINUX
+     }
+ 
+     // NV-DXVK start: add information to crash reporting.
+diff --git a/src/util/util_aftermath_linux.cpp b/src/util/util_aftermath_linux.cpp
+index 58eea42..dae77ac 100644
+--- a/src/util/util_aftermath_linux.cpp
++++ b/src/util/util_aftermath_linux.cpp
+@@ -3,6 +3,9 @@
+ * Aftermath (GPU crash dumps) is a Windows feature; on Linux shader
+ * registration is skipped and no dumps are written.
+ */
++// With DXVK_AFTERMATH_LINUX the full util_aftermath.cpp is built instead.
++#ifndef DXVK_AFTERMATH_LINUX
++
+ #include "../util/util_aftermath.h"
+ #include "../util/log/log.h"
+ 
+@@ -19,3 +22,5 @@ bool isAftermathEnabled() {
+ }
+ 
+ }
++
++#endif // !DXVK_AFTERMATH_LINUX
+diff --git a/src/util/util_aftermath_linux.h b/src/util/util_aftermath_linux.h
+new file mode 100644
+index 0000000..01ecd38
+--- /dev/null
++++ b/src/util/util_aftermath_linux.h
+@@ -0,0 +1,42 @@
++/*
++* Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
++*
++* Permission is hereby granted, free of charge, to any person obtaining a
++* copy of this software and associated documentation files (the "Software"),
++* to deal in the Software without restriction, including without limitation
++* the rights to use, copy, modify, merge, publish, distribute, sublicense,
++* and/or sell copies of the Software, and to permit persons to whom the
++* Software is furnished to do so, subject to the following conditions:
++*
++* The above copyright notice and this permission notice shall be included in
++* all copies or substantial portions of the Software.
++*
++* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++* IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++* FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
++* THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++* LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
++* FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
++* DEALINGS IN THE SOFTWARE.
++*/
++#pragma once
++
++#include <cstdint>
++#include <string>
++
++namespace dxvk {
++
++  // State of the Linux Aftermath library binding (util_aftermath_loader_linux.cpp).
++  struct AftermathLinuxInfo {
++    bool        available        = false; // entry points resolved and an API version negotiated
++    bool        decoderAvailable = false; // library version equals the headers' version
++    uint32_t    headerVersion    = 0;     // GFSDK_Aftermath_Version_API of the build headers
++    uint32_t    libraryVersion   = 0;     // version the library accepts (0 = none)
++    std::string source;                   // "RTX_AFTERMATH_LIB" or "process"
++    std::string path;                     // file the entry points come from
++    std::string error;                    // why it is unavailable
++  };
++
++  AftermathLinuxInfo getAftermathLinuxInfo();
++
++}
+diff --git a/src/util/util_aftermath_loader_linux.cpp b/src/util/util_aftermath_loader_linux.cpp
+new file mode 100644
+index 0000000..7a984fe
+--- /dev/null
++++ b/src/util/util_aftermath_loader_linux.cpp
+@@ -0,0 +1,373 @@
++/*
++* Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
++*
++* Permission is hereby granted, free of charge, to any person obtaining a
++* copy of this software and associated documentation files (the "Software"),
++* to deal in the Software without restriction, including without limitation
++* the rights to use, copy, modify, merge, publish, distribute, sublicense,
++* and/or sell copies of the Software, and to permit persons to whom the
++* Software is furnished to do so, subject to the following conditions:
++*
++* The above copyright notice and this permission notice shall be included in
++* all copies or substantial portions of the Software.
++*
++* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++* IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++* FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
++* THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++* LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
++* FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
++* DEALINGS IN THE SOFTWARE.
++*/
++
++/*
++* Linux Aftermath loader.
++*
++* The Aftermath library is NVIDIA proprietary and is not shipped with this
++* port. The runtime only uses a copy that is present on the user's machine:
++*   1. RTX_AFTERMATH_LIB=<path>: a library the user points to explicitly;
++*   2. libGFSDK_Aftermath_Lib.x64.so already loaded in this process, as it
++*      is inside Omniverse Kit (omni.gpu_foundation). RTLD_NOLOAD never loads
++*      a new copy; nothing is searched for, copied or redistributed.
++*
++* The API version the library accepts is negotiated once. Calls whose
++* arguments are plain (enable, shader hashing, debug info identifiers) are
++* forwarded with the library's version. The crash dump decoder exchanges
++* versioned structures, so it is used only when the library and the headers
++* the runtime was built with agree exactly; otherwise decoding reports a
++* version mismatch and the raw dump is still written for Nsight Graphics.
++*/
++
++#ifdef DXVK_AFTERMATH_LINUX
++
++#include <dlfcn.h>
++
++#include <cstdlib>
++#include <mutex>
++#include <string>
++
++// The SPIR-V entry points of the SDK headers are declared only after vulkan.h.
++#include <vulkan/vulkan.h>
++
++#include "GFSDK_Aftermath_GpuCrashDump.h"
++#include "GFSDK_Aftermath_GpuCrashDumpDecoding.h"
++
++#include "util_aftermath_linux.h"
++
++namespace dxvk {
++
++  namespace {
++
++    constexpr const char* kAftermathSoname = "libGFSDK_Aftermath_Lib.x64.so";
++
++    // The renamed declarations from the shim header give the exact SDK signatures.
++    using PFN_Enable          = decltype(&GFSDK_Aftermath_EnableGpuCrashDumps);
++    using PFN_Disable         = decltype(&GFSDK_Aftermath_DisableGpuCrashDumps);
++    using PFN_Status          = decltype(&GFSDK_Aftermath_GetCrashDumpStatus);
++    using PFN_SdiIdentifier   = decltype(&GFSDK_Aftermath_GetShaderDebugInfoIdentifier);
++    using PFN_HashSpirv       = decltype(&GFSDK_Aftermath_GetShaderHashSpirv);
++    using PFN_HashForInfo     = decltype(&GFSDK_Aftermath_GetShaderHashForShaderInfo);
++    using PFN_CreateDecoder   = decltype(&GFSDK_Aftermath_GpuCrashDump_CreateDecoder);
++    using PFN_DestroyDecoder  = decltype(&GFSDK_Aftermath_GpuCrashDump_DestroyDecoder);
++    using PFN_DeviceInfo      = decltype(&GFSDK_Aftermath_GpuCrashDump_GetDeviceInfo);
++    using PFN_PageFault       = decltype(&GFSDK_Aftermath_GpuCrashDump_GetPageFaultInfo);
++    using PFN_PageFaultRes    = decltype(&GFSDK_Aftermath_GpuCrashDump_GetPageFaultResourceInfo);
++    using PFN_ShaderCount     = decltype(&GFSDK_Aftermath_GpuCrashDump_GetActiveShadersInfoCount);
++    using PFN_ShaderInfo      = decltype(&GFSDK_Aftermath_GpuCrashDump_GetActiveShadersInfo);
++
++    struct AftermathLib {
++      void*             handle  = nullptr;
++      uint32_t          version = 0;
++      AftermathLinuxInfo info;
++
++      PFN_Enable         enable         = nullptr;
++      PFN_Disable        disable        = nullptr;
++      PFN_Status         status         = nullptr;
++      PFN_SdiIdentifier  sdiIdentifier  = nullptr;
++      PFN_HashSpirv      hashSpirv      = nullptr;
++      PFN_HashForInfo    hashForInfo    = nullptr;
++      PFN_CreateDecoder  createDecoder  = nullptr;
++      PFN_DestroyDecoder destroyDecoder = nullptr;
++      PFN_DeviceInfo     deviceInfo     = nullptr;
++      PFN_PageFault      pageFault      = nullptr;
++      PFN_PageFaultRes   pageFaultRes   = nullptr;
++      PFN_ShaderCount    shaderCount    = nullptr;
++      PFN_ShaderInfo     shaderInfo     = nullptr;
++    };
++
++    template<typename T>
++    void resolve(void* handle, T& fn, const char* name) {
++      fn = reinterpret_cast<T>(dlsym(handle, name));
++    }
++
++    std::string libraryPath(void* handle, void* symbol) {
++      Dl_info dlInfo = {};
++      if (symbol != nullptr && dladdr(symbol, &dlInfo) != 0 && dlInfo.dli_fname != nullptr) {
++        return dlInfo.dli_fname;
++      }
++      return std::string();
++    }
++
++    // Finds the API version the library accepts by hashing a minimal SPIR-V
++    // module (header, OpCapability Shader, OpMemoryModel). The call has no side
++    // effects and does not touch the GPU.
++    uint32_t negotiateVersion(PFN_HashSpirv hashSpirv) {
++      static const uint32_t spirv[] = {
++        0x07230203u, 0x00010000u, 0u, 1u, 0u,
++        0x00020011u, 1u,
++        0x0003000Eu, 0u, 1u
++      };
++      const uint32_t newest = static_cast<uint32_t>(GFSDK_Aftermath_Version_API);
++      // Aftermath 2.0 is 0x200; versions are tried newest first.
++      for (uint32_t version = newest; version >= 0x200u; version--) {
++        GFSDK_Aftermath_SpirvCode code = {};
++        code.pData = spirv;
++        code.size  = sizeof(spirv);
++        GFSDK_Aftermath_ShaderBinaryHash hash = {};
++        GFSDK_Aftermath_Result result = hashSpirv(static_cast<GFSDK_Aftermath_Version>(version), &code, &hash);
++        if (result != GFSDK_Aftermath_Result_FAIL_VersionMismatch) {
++          return GFSDK_Aftermath_SUCCEED(result) ? version : 0u;
++        }
++      }
++      return 0u;
++    }
++
++    AftermathLib loadLibrary() {
++      AftermathLib lib;
++      lib.info.headerVersion = static_cast<uint32_t>(GFSDK_Aftermath_Version_API);
++
++      const char* explicitPath = std::getenv("RTX_AFTERMATH_LIB");
++      if (explicitPath != nullptr && explicitPath[0] != '\0') {
++        lib.handle = dlopen(explicitPath, RTLD_NOW | RTLD_LOCAL);
++        lib.info.source = "RTX_AFTERMATH_LIB";
++        if (lib.handle == nullptr) {
++          const char* err = dlerror();
++          lib.info.error = std::string("dlopen(RTX_AFTERMATH_LIB) failed: ") + (err ? err : "unknown error");
++          return lib;
++        }
++      } else {
++        lib.handle = dlopen(kAftermathSoname, RTLD_NOW | RTLD_NOLOAD);
++        lib.info.source = "process";
++        if (lib.handle == nullptr) {
++          lib.info.error = std::string(kAftermathSoname) +
++            " is not loaded in this process and RTX_AFTERMATH_LIB is not set";
++          return lib;
++        }
++      }
++
++      resolve(lib.handle, lib.enable,         "GFSDK_Aftermath_EnableGpuCrashDumps");
++      resolve(lib.handle, lib.disable,        "GFSDK_Aftermath_DisableGpuCrashDumps");
++      resolve(lib.handle, lib.status,         "GFSDK_Aftermath_GetCrashDumpStatus");
++      resolve(lib.handle, lib.sdiIdentifier,  "GFSDK_Aftermath_GetShaderDebugInfoIdentifier");
++      resolve(lib.handle, lib.hashSpirv,      "GFSDK_Aftermath_GetShaderHashSpirv");
++      resolve(lib.handle, lib.hashForInfo,    "GFSDK_Aftermath_GetShaderHashForShaderInfo");
++      resolve(lib.handle, lib.createDecoder,  "GFSDK_Aftermath_GpuCrashDump_CreateDecoder");
++      resolve(lib.handle, lib.destroyDecoder, "GFSDK_Aftermath_GpuCrashDump_DestroyDecoder");
++      resolve(lib.handle, lib.deviceInfo,     "GFSDK_Aftermath_GpuCrashDump_GetDeviceInfo");
++      resolve(lib.handle, lib.pageFault,      "GFSDK_Aftermath_GpuCrashDump_GetPageFaultInfo");
++      resolve(lib.handle, lib.pageFaultRes,   "GFSDK_Aftermath_GpuCrashDump_GetPageFaultResourceInfo");
++      resolve(lib.handle, lib.shaderCount,    "GFSDK_Aftermath_GpuCrashDump_GetActiveShadersInfoCount");
++      resolve(lib.handle, lib.shaderInfo,     "GFSDK_Aftermath_GpuCrashDump_GetActiveShadersInfo");
++
++      lib.info.path = libraryPath(lib.handle, reinterpret_cast<void*>(lib.enable));
++
++      if (lib.enable == nullptr || lib.status == nullptr || lib.hashSpirv == nullptr) {
++        lib.info.error = "the library lacks GFSDK_Aftermath_EnableGpuCrashDumps, "
++                         "GetCrashDumpStatus or GetShaderHashSpirv";
++        lib.enable = nullptr;
++        return lib;
++      }
++
++      lib.version = negotiateVersion(lib.hashSpirv);
++      lib.info.libraryVersion = lib.version;
++      if (lib.version == 0u) {
++        lib.info.error = "the library accepts no Aftermath API version between 2.0 and the headers' version";
++        lib.enable = nullptr;
++        return lib;
++      }
++
++      lib.info.available = true;
++      lib.info.decoderAvailable = lib.version == lib.info.headerVersion
++        && lib.createDecoder != nullptr && lib.destroyDecoder != nullptr
++        && lib.deviceInfo != nullptr;
++      return lib;
++    }
++
++    const AftermathLib& library() {
++      static std::once_flag once;
++      static AftermathLib lib;
++      std::call_once(once, [] { lib = loadLibrary(); });
++      return lib;
++    }
++
++    GFSDK_Aftermath_Version libVersion() {
++      return static_cast<GFSDK_Aftermath_Version>(library().version);
++    }
++
++  }
++
++  AftermathLinuxInfo getAftermathLinuxInfo() {
++    return library().info;
++  }
++
++}
++
++using dxvk::library;
++using dxvk::libVersion;
++
++extern "C" {
++
++GFSDK_Aftermath_Result GFSDK_AFTERMATH_CALL GFSDK_Aftermath_EnableGpuCrashDumps(
++    GFSDK_Aftermath_Version apiVersion,
++    uint32_t watchedApis,
++    uint32_t flags,
++    PFN_GFSDK_Aftermath_GpuCrashDumpCb gpuCrashDumpCb,
++    PFN_GFSDK_Aftermath_ShaderDebugInfoCb shaderDebugInfoCb,
++    PFN_GFSDK_Aftermath_GpuCrashDumpDescriptionCb descriptionCb,
++    PFN_GFSDK_Aftermath_ResolveMarkerCb resolveMarkerCb,
++    void* pUserData) {
++  (void) apiVersion;
++  const auto& lib = library();
++  if (!lib.info.available) {
++    return GFSDK_Aftermath_Result_FAIL_NotInitialized;
++  }
++  return lib.enable(libVersion(), watchedApis, flags, gpuCrashDumpCb,
++                    shaderDebugInfoCb, descriptionCb, resolveMarkerCb, pUserData);
++}
++
++GFSDK_Aftermath_Result GFSDK_AFTERMATH_CALL GFSDK_Aftermath_DisableGpuCrashDumps() {
++  const auto& lib = library();
++  if (!lib.info.available || lib.disable == nullptr) {
++    return GFSDK_Aftermath_Result_FAIL_NotInitialized;
++  }
++  return lib.disable();
++}
++
++GFSDK_Aftermath_Result GFSDK_AFTERMATH_CALL GFSDK_Aftermath_GetCrashDumpStatus(
++    GFSDK_Aftermath_CrashDump_Status* pOutStatus) {
++  const auto& lib = library();
++  if (!lib.info.available) {
++    if (pOutStatus != nullptr) {
++      *pOutStatus = GFSDK_Aftermath_CrashDump_Status_Unknown;
++    }
++    return GFSDK_Aftermath_Result_FAIL_NotInitialized;
++  }
++  return lib.status(pOutStatus);
++}
++
++GFSDK_Aftermath_Result GFSDK_AFTERMATH_CALL GFSDK_Aftermath_GetShaderDebugInfoIdentifier(
++    GFSDK_Aftermath_Version apiVersion,
++    const void* pShaderDebugInfo,
++    const uint32_t shaderDebugInfoSize,
++    GFSDK_Aftermath_ShaderDebugInfoIdentifier* pIdentifier) {
++  (void) apiVersion;
++  const auto& lib = library();
++  if (!lib.info.available || lib.sdiIdentifier == nullptr) {
++    return GFSDK_Aftermath_Result_FAIL_NotInitialized;
++  }
++  return lib.sdiIdentifier(libVersion(), pShaderDebugInfo, shaderDebugInfoSize, pIdentifier);
++}
++
++GFSDK_Aftermath_Result GFSDK_AFTERMATH_CALL GFSDK_Aftermath_GetShaderHashSpirv(
++    GFSDK_Aftermath_Version apiVersion,
++    const GFSDK_Aftermath_SpirvCode* pShader,
++    GFSDK_Aftermath_ShaderBinaryHash* pShaderHash) {
++  (void) apiVersion;
++  const auto& lib = library();
++  if (!lib.info.available) {
++    return GFSDK_Aftermath_Result_FAIL_NotInitialized;
++  }
++  return lib.hashSpirv(libVersion(), pShader, pShaderHash);
++}
++
++GFSDK_Aftermath_Result GFSDK_AFTERMATH_CALL GFSDK_Aftermath_GetShaderHashForShaderInfo(
++    const GFSDK_Aftermath_GpuCrashDump_Decoder decoder,
++    const GFSDK_Aftermath_GpuCrashDump_ShaderInfo* pShaderInfo,
++    GFSDK_Aftermath_ShaderBinaryHash* pShaderHash) {
++  const auto& lib = library();
++  if (!lib.info.decoderAvailable || lib.hashForInfo == nullptr) {
++    return GFSDK_Aftermath_Result_FAIL_NotInitialized;
++  }
++  return lib.hashForInfo(decoder, pShaderInfo, pShaderHash);
++}
++
++GFSDK_Aftermath_Result GFSDK_AFTERMATH_CALL GFSDK_Aftermath_GpuCrashDump_CreateDecoder(
++    GFSDK_Aftermath_Version apiVersion,
++    const void* pGpuCrashDump,
++    const uint32_t gpuCrashDumpSize,
++    GFSDK_Aftermath_GpuCrashDump_Decoder* pDecoder) {
++  const auto& lib = library();
++  if (!lib.info.available) {
++    return GFSDK_Aftermath_Result_FAIL_NotInitialized;
++  }
++  // Decoder structures are versioned: only an exact match is safe.
++  if (!lib.info.decoderAvailable || static_cast<uint32_t>(apiVersion) != lib.version) {
++    return GFSDK_Aftermath_Result_FAIL_VersionMismatch;
++  }
++  return lib.createDecoder(apiVersion, pGpuCrashDump, gpuCrashDumpSize, pDecoder);
++}
++
++GFSDK_Aftermath_Result GFSDK_AFTERMATH_CALL GFSDK_Aftermath_GpuCrashDump_DestroyDecoder(
++    const GFSDK_Aftermath_GpuCrashDump_Decoder decoder) {
++  const auto& lib = library();
++  if (!lib.info.decoderAvailable) {
++    return GFSDK_Aftermath_Result_FAIL_NotInitialized;
++  }
++  return lib.destroyDecoder(decoder);
++}
++
++GFSDK_Aftermath_Result GFSDK_AFTERMATH_CALL GFSDK_Aftermath_GpuCrashDump_GetDeviceInfo(
++    const GFSDK_Aftermath_GpuCrashDump_Decoder decoder,
++    GFSDK_Aftermath_GpuCrashDump_DeviceInfo* pDeviceInfo) {
++  const auto& lib = library();
++  if (!lib.info.decoderAvailable) {
++    return GFSDK_Aftermath_Result_FAIL_NotInitialized;
++  }
++  return lib.deviceInfo(decoder, pDeviceInfo);
++}
++
++GFSDK_Aftermath_Result GFSDK_AFTERMATH_CALL GFSDK_Aftermath_GpuCrashDump_GetPageFaultInfo(
++    const GFSDK_Aftermath_GpuCrashDump_Decoder decoder,
++    GFSDK_Aftermath_GpuCrashDump_PageFaultInfo* pPageFaultInfo) {
++  const auto& lib = library();
++  if (!lib.info.decoderAvailable || lib.pageFault == nullptr) {
++    return GFSDK_Aftermath_Result_FAIL_NotInitialized;
++  }
++  return lib.pageFault(decoder, pPageFaultInfo);
++}
++
++GFSDK_Aftermath_Result GFSDK_AFTERMATH_CALL GFSDK_Aftermath_GpuCrashDump_GetPageFaultResourceInfo(
++    const GFSDK_Aftermath_GpuCrashDump_Decoder decoder,
++    const uint32_t resourceInfoCount,
++    GFSDK_Aftermath_GpuCrashDump_ResourceInfo* pResourceInfo) {
++  const auto& lib = library();
++  if (!lib.info.decoderAvailable || lib.pageFaultRes == nullptr) {
++    return GFSDK_Aftermath_Result_FAIL_NotInitialized;
++  }
++  return lib.pageFaultRes(decoder, resourceInfoCount, pResourceInfo);
++}
++
++GFSDK_Aftermath_Result GFSDK_AFTERMATH_CALL GFSDK_Aftermath_GpuCrashDump_GetActiveShadersInfoCount(
++    const GFSDK_Aftermath_GpuCrashDump_Decoder decoder,
++    uint32_t* pShaderCount) {
++  const auto& lib = library();
++  if (!lib.info.decoderAvailable || lib.shaderCount == nullptr) {
++    return GFSDK_Aftermath_Result_FAIL_NotInitialized;
++  }
++  return lib.shaderCount(decoder, pShaderCount);
++}
++
++GFSDK_Aftermath_Result GFSDK_AFTERMATH_CALL GFSDK_Aftermath_GpuCrashDump_GetActiveShadersInfo(
++    const GFSDK_Aftermath_GpuCrashDump_Decoder decoder,
++    const uint32_t shaderCount,
++    GFSDK_Aftermath_GpuCrashDump_ShaderInfo* pShaderInfo) {
++  const auto& lib = library();
++  if (!lib.info.decoderAvailable || lib.shaderInfo == nullptr) {
++    return GFSDK_Aftermath_Result_FAIL_NotInitialized;
++  }
++  return lib.shaderInfo(decoder, shaderCount, pShaderInfo);
++}
++
++} // extern "C"
++
++#endif // DXVK_AFTERMATH_LINUX

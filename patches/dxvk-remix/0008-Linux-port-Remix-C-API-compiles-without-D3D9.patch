@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Mon, 14 Dec 2026 14:23:25 +0100
-Subject: [PATCH 08/34] Linux port: Remix C API compiles without D3D9
+Subject: [PATCH 08/38] Linux port: Remix C API compiles without D3D9
 
 - rtx_remix_api_device.h: RemixApiDevice facade (DxvkDevice + RtxContext,
   immediate EmitCs) used instead of D3D9DeviceEx on Linux.

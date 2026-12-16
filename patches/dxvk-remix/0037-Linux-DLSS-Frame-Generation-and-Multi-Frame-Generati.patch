@@ -1,0 +1,298 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Wed, 16 Dec 2026 07:26:19 +0100
+Subject: [PATCH 37/38] Linux: DLSS Frame Generation and Multi Frame Generation
+ presentation
+
+- The DLFG present queue is a second queue of the graphics family: the NVIDIA
+  Linux driver presents only from families with graphics support.
+- vk::Presenter (Linux) gives each acquire made for frame generation its own
+  semaphore pair and presents in acquisition order; with one pair shared by
+  all images a binary semaphore was signalled twice and the DLFG queue hung.
+- With per-image semaphores every present semaphore is signalled exactly once:
+  by the DLFG command list when the present is not CPU paced, by the pacing
+  command list otherwise; failed present metering falls back to CPU pacing.
+- DxvkDLFGPresenter takes the image count from its descriptor in the
+  constructor (applications need not call recreateSwapChain first) and counts
+  successfully presented rendered and generated frames separately.
+---
+ src/dxvk/dxvk_adapter.cpp             |  7 +++
+ src/dxvk/rtx_render/rtx_dlfg.cpp      | 64 +++++++++++++++++++++++++--
+ src/dxvk/rtx_render/rtx_dlfg.h        |  8 +++-
+ src/vulkan/vulkan_presenter.h         |  3 ++
+ src/vulkan/vulkan_presenter_linux.cpp | 16 ++++++-
+ 5 files changed, 92 insertions(+), 6 deletions(-)
+
+diff --git a/src/dxvk/dxvk_adapter.cpp b/src/dxvk/dxvk_adapter.cpp
+index 377d436..bcedf7a 100644
+--- a/src/dxvk/dxvk_adapter.cpp
++++ b/src/dxvk/dxvk_adapter.cpp
+@@ -178,6 +178,13 @@ namespace dxvk {
+     uint32_t presentQueue = findQueueFamily(VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT,
+                                             VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT);
+ 
++#ifndef _WIN32
++    // Linux: the NVIDIA driver presents only from queue families with graphics
++    // support (vulkaninfo: the compute-only family reports no present support for
++    // X11 or Wayland surfaces), so the DLFG present queue is a second queue of the
++    // graphics family (handleQueueFamily() gives it its own queue index).
++    presentQueue = queues.graphics;
++#endif
+     if (presentQueue != VK_QUEUE_FAMILY_IGNORED) {
+       queues.present = presentQueue;
+     }
+diff --git a/src/dxvk/rtx_render/rtx_dlfg.cpp b/src/dxvk/rtx_render/rtx_dlfg.cpp
+index 0b614aa..d7e500b 100644
+--- a/src/dxvk/rtx_render/rtx_dlfg.cpp
++++ b/src/dxvk/rtx_render/rtx_dlfg.cpp
+@@ -57,7 +57,15 @@ namespace {
+   constexpr uint64_t kPacerDoNotWait = uint64_t(-1);
+ 
+   // debugging flags
+-  constexpr bool kSkipPacerSemaphoreWait = false;  // do not wait on pacer semaphore; this disables frame pacing, but still runs the pacer code
++  constexpr bool kSkipPacerSemaphoreWait = false;
++#ifndef _WIN32
++  // Linux: vk::Presenter hands out one semaphore pair per acquired image (see
++  // vulkan_presenter_linux.cpp), so every present semaphore must be signalled
++  // exactly once: by the DLFG command list when the present is not CPU paced,
++  // by the pacing command list otherwise. Present metering that fails once is
++  // replaced by CPU pacing from the next frame on.
++  std::atomic<bool> s_presentMeteringFailed { false };
++#endif  // do not wait on pacer semaphore; this disables frame pacing, but still runs the pacer code
+ };
+ 
+ namespace dxvk {
+@@ -186,6 +194,13 @@ namespace dxvk {
+     submitInfo.signalSemaphoreCount = m_numSignalSemaphores;
+     submitInfo.pSignalSemaphores = m_signalSemaphores.data();
+ 
++    static const bool s_trace = std::getenv("RTX_DLFG_TRACE") != nullptr;
++    if (s_trace) {
++      std::string w, s;
++      for (uint32_t i = 0; i < m_numWaitSemaphores; i++) w += str::format(" ", (void*) m_waitSemaphores[i], "=", m_waitSemaphoreValues[i]);
++      for (uint32_t i = 0; i < m_numSignalSemaphores; i++) s += str::format(" ", (void*) m_signalSemaphores[i], "=", m_signalSemaphoreValues[i]);
++      Logger::info(str::format("[DLFG trace] submit cmd ", (void*) m_cmdBuf, " wait[", w, " ] signal[", s, " ] fence ", (void*) m_signalFence));
++    }
+     const VkResult result = m_device->vkd()->vkQueueSubmit(m_device->queues().__DLFG_QUEUE.queueHandle, 1, &submitInfo, m_signalFence);
+     // assert(m_device->vkd()->vkQueueWaitIdle(m_device->queues().__DLFG_QUEUE.queueHandle) == VK_SUCCESS);
+     if (result != VK_SUCCESS) {
+@@ -228,6 +243,9 @@ namespace dxvk {
+     // so we need to create the backbuffers explicitly
+     std::unique_lock<dxvk::mutex> lock(m_presentThread.mutex);
+     assert(m_presentQueue.empty());
++    // Set here too: an application that does not call recreateSwapChain() after
++    // construction (the Linux WSI demo) would otherwise get no backbuffers.
++    m_appRequestedImageCount = desc.imageCount;
+     createBackbuffers();
+ 
+     m_presentThread.threadHandle = dxvk::thread([this]() { runPresentThread(); });
+@@ -512,6 +530,10 @@ namespace dxvk {
+ 
+   bool DxvkDLFGPresenter::swapchainAcquire(SwapchainImage& swapchainImage) {
+     m_lastPresentStatus = vk::Presenter::acquireNextImage(swapchainImage.sync, swapchainImage.index, true);
++    if (std::getenv("RTX_DLFG_TRACE") != nullptr) {
++      Logger::info(str::format("[DLFG trace] swapchain acquire -> ", m_lastPresentStatus, " image ", swapchainImage.index,
++                               " acquire ", (void*) swapchainImage.sync.acquire, " present ", (void*) swapchainImage.sync.present));
++    }
+     if (m_lastPresentStatus != VK_SUCCESS) {
+       // got an error, bail until it's handled
+       // xxxnsubtil: may need to signal the frame end semaphore here
+@@ -672,7 +694,7 @@ namespace dxvk {
+     commandList->addWaitSemaphore(renderedSwapchainImage.sync.acquire);
+   }
+ 
+-  bool DxvkDLFGPresenter::submitPresent(SwapchainImage& image, const PresentJob& present, uint64_t pacerSemaphoreWaitValue, VkSetPresentConfigNV* presentMetering) {
++  bool DxvkDLFGPresenter::submitPresent(SwapchainImage& image, const PresentJob& present, uint64_t pacerSemaphoreWaitValue, VkSetPresentConfigNV* presentMetering, bool generatedFrame) {
+     const auto& reflex = m_ctx->getCommonObjects()->metaReflex();
+ 
+     if (!kSkipPacerSemaphoreWait && pacerSemaphoreWaitValue != kPacerDoNotWait) {
+@@ -691,9 +713,15 @@ namespace dxvk {
+ 
+     reflex.beginOutOfBandPresent(present.present.cachedReflexFrameId);
+     m_lastPresentStatus = vk::Presenter::presentImage(present.status, present.present, present.frameInterpolation, image.index, true, presentMetering);
++    if (std::getenv("RTX_DLFG_TRACE") != nullptr) {
++      Logger::info(str::format("[DLFG trace] present image ", image.index, " acquire ", (void*) image.sync.acquire,
++                               " present ", (void*) image.sync.present, " generated ", generatedFrame ? 1 : 0,
++                               " pacer ", pacerSemaphoreWaitValue, " -> ", m_lastPresentStatus));
++    }
+     reflex.endOutOfBandPresent(present.present.cachedReflexFrameId);
+ 
+     if (m_lastPresentStatus == VK_SUCCESS) {
++      (generatedFrame ? m_presentedGenerated : m_presentedRendered)++;
+       NsightGraphicsCapture::signalFrameBoundary(m_device->queues().__DLFG_QUEUE.queueHandle);
+       NsightGraphicsCapture::processPendingCaptureRequest();
+     }
+@@ -821,6 +849,9 @@ namespace dxvk {
+           barriers.record(m_device, *commandList, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+         }
+ 
++#ifndef _WIN32
++        const bool cpuPacing = !DxvkDLFG::enablePresentMetering() || s_presentMeteringFailed.load();
++#endif
+         for (uint32_t fgInterpolateIndex = 0; fgInterpolateIndex < present.frameInterpolation.interpolatedFrameCount; fgInterpolateIndex++) {
+           SwapchainImage& swapchainImage = interpolatedSwapchainImages[fgInterpolateIndex];
+           if (!swapchainAcquire(swapchainImage)) {
+@@ -838,6 +869,12 @@ namespace dxvk {
+             // first interpolated frame presents immediately, so we signal the present semaphore here
+             commandList->addSignalSemaphore(swapchainImage.sync.present);
+           }
++#ifndef _WIN32
++          else if (!cpuPacing) {
++            // not CPU paced: no pacing command list will signal this image's semaphore
++            commandList->addSignalSemaphore(swapchainImage.sync.present);
++          }
++#endif
+         }
+ 
+         // Skip post-interpolate barriers and commandlist submission if swapchain acquire failed above,
+@@ -883,7 +920,11 @@ namespace dxvk {
+         }
+ 
+         // try to use present metering if enabled, fall back to CPU metering if it fails
++#ifndef _WIN32
++        bool usePresentMetering = !cpuPacing;
++#else
+         bool usePresentMetering = DxvkDLFG::enablePresentMetering();
++#endif
+         uint64_t pacerSemaphoreValue = kPacerDoNotWait;
+         VkSetPresentConfigNV presentMetering;
+ 
+@@ -897,7 +938,7 @@ namespace dxvk {
+         // present the first interpolated frame
+         // if we're using CPU pacing, this frame is presented immediately;
+         // if we're using hardware pacing, this present sends down the pacing info
+-        if (!submitPresent(interpolatedSwapchainImages[0], present, kPacerDoNotWait, usePresentMetering ? &presentMetering : nullptr)) {
++        if (!submitPresent(interpolatedSwapchainImages[0], present, kPacerDoNotWait, usePresentMetering ? &presentMetering : nullptr, true)) {
+           // got an error, bail until it's handled
+           continue;
+         }
+@@ -905,7 +946,14 @@ namespace dxvk {
+         if (usePresentMetering) {
+           // if we tried present metering and it failed, fall back to CPU pacing
+           if (presentMetering.presentConfigFeedback != 0) {
++#ifndef _WIN32
++            // This frame's semaphores are already signalled for unpaced presents.
++            if (!s_presentMeteringFailed.exchange(true)) {
++              Logger::warn("DLFG: present metering rejected by the driver, using CPU pacing from the next frame");
++            }
++#else
+             usePresentMetering = false;
++#endif
+           }
+         }
+ 
+@@ -930,7 +978,7 @@ namespace dxvk {
+         // note that if we're using present metering, only the first frame gets the metering token
+         // (and in that case, pacerSemaphoreValue is the do-not-wait token for the CPU pacer)
+         for (uint32_t fgInterpolateIndex = 1; fgInterpolateIndex < present.frameInterpolation.interpolatedFrameCount; fgInterpolateIndex++) {
+-          if (!submitPresent(interpolatedSwapchainImages[fgInterpolateIndex], present, pacerSemaphoreValue, nullptr)) {
++          if (!submitPresent(interpolatedSwapchainImages[fgInterpolateIndex], present, pacerSemaphoreValue, nullptr, true)) {
+             // got an error, bail until it's handled
+             continue;
+           }
+@@ -949,6 +997,11 @@ namespace dxvk {
+         commandList = m_dlfgCommandLists.nextCmdList();
+         blitRenderedFrame(commandList, renderedSwapchainImage, present, true);
+ 
++#ifndef _WIN32
++        if (usePresentMetering) {
++          commandList->addSignalSemaphore(renderedSwapchainImage.sync.present);
++        }
++#endif
+         commandList->addSignalSemaphore(backbufferSignalSemaphore);
+         commandList->endRecording();
+         if (!submitCommandList(commandList)) {
+@@ -979,6 +1032,9 @@ namespace dxvk {
+ 
+         blitRenderedFrame(commandList, renderedSwapchainImage, present, false);
+ 
++#ifndef _WIN32
++        commandList->addSignalSemaphore(renderedSwapchainImage.sync.present);
++#endif
+         commandList->addSignalSemaphore(backbufferSignalSemaphore);
+         commandList->endRecording();
+         if (!submitCommandList(commandList)) {
+diff --git a/src/dxvk/rtx_render/rtx_dlfg.h b/src/dxvk/rtx_render/rtx_dlfg.h
+index 6ee8ac6..3defc2b 100644
+--- a/src/dxvk/rtx_render/rtx_dlfg.h
++++ b/src/dxvk/rtx_render/rtx_dlfg.h
+@@ -163,6 +163,10 @@ namespace dxvk {
+     int getPresentFrameCount() {
+       return m_lastPresentFrameCount;
+     }
++
++    // Frames that reached vkQueuePresentKHR successfully, split by origin.
++    uint64_t presentedRenderedFrames() const { return m_presentedRendered.load(); }
++    uint64_t presentedGeneratedFrames() const { return m_presentedGenerated.load(); }
+   private:
+     DxvkDevice* m_device;
+     Rc<DxvkContext> m_ctx;
+@@ -234,7 +238,9 @@ namespace dxvk {
+     bool interpolateFrame(DxvkDLFGCommandList* commandList, SwapchainImage& swapchainImage, const PresentJob& present, uint32_t interpolatedFrameIndex);
+     void blitRenderedFrame(DxvkDLFGCommandList* commandList, SwapchainImage& renderedSwapchainImage, const PresentJob& present, bool frameInterpolated);
+     bool submitPresent(SwapchainImage& image, const PresentJob& present, uint64_t pacerSemaphoreWaitValue, VkSetPresentConfigNV*
+-                       presentMetering);
++                       presentMetering, bool generatedFrame = false);
++    std::atomic<uint64_t> m_presentedRendered = { 0 };
++    std::atomic<uint64_t> m_presentedGenerated = { 0 };
+     void runPresentThread();
+     void runPacerThread();
+     VkResult createBackbuffers();
+diff --git a/src/vulkan/vulkan_presenter.h b/src/vulkan/vulkan_presenter.h
+index c86e96d..628bd6a 100644
+--- a/src/vulkan/vulkan_presenter.h
++++ b/src/vulkan/vulkan_presenter.h
+@@ -309,6 +309,9 @@ namespace dxvk::vk {
+ 
+     uint32_t m_imageIndex = 0;
+     uint32_t m_frameIndex = 0;
++    // Linux, DLFG: semaphore slot of the next image to present. Frame generation
++    // holds several acquires at once and presents in acquisition order.
++    uint32_t m_dlfgPresentSlot = 0;
+ 
+     VkResult m_acquireStatus = VK_NOT_READY;
+ 
+diff --git a/src/vulkan/vulkan_presenter_linux.cpp b/src/vulkan/vulkan_presenter_linux.cpp
+index 17ba228..80d8e23 100644
+--- a/src/vulkan/vulkan_presenter_linux.cpp
++++ b/src/vulkan/vulkan_presenter_linux.cpp
+@@ -66,9 +66,16 @@ namespace dxvk::vk {
+     sync = m_semaphores.at(m_frameIndex);
+ 
+     if (isDlfgPresenting) {
++      // Frame generation keeps several images acquired at once (generated
++      // frames plus the rendered one): each acquire gets the next semaphore
++      // pair, otherwise one binary semaphore would be signalled twice before
++      // its wait and the DLFG queue would wait forever (seen on 620.70).
+       m_acquireStatus = m_vkd->vkAcquireNextImageKHR(
+         m_vkd->device(), m_swapchain, std::numeric_limits<uint64_t>::max(),
+         sync.acquire, VK_NULL_HANDLE, &index);
++      if (m_acquireStatus == VK_SUCCESS || m_acquireStatus == VK_SUBOPTIMAL_KHR) {
++        m_frameIndex = (m_frameIndex + 1) % uint32_t(m_semaphores.size());
++      }
+     } else {
+       if (m_acquireStatus == VK_NOT_READY) {
+         m_acquireStatus = m_vkd->vkAcquireNextImageKHR(
+@@ -100,7 +107,13 @@ namespace dxvk::vk {
+       return VK_ERROR_SURFACE_LOST_KHR;
+     }
+ 
+-    const PresenterSync sync = m_semaphores.at(m_frameIndex);
++    // DLFG presents in acquisition order; the image waits on the semaphore
++    // pair handed out with it by acquireNextImage().
++    const uint32_t slot = isDlfgPresenting ? m_dlfgPresentSlot : m_frameIndex;
++    if (isDlfgPresenting) {
++      m_dlfgPresentSlot = (m_dlfgPresentSlot + 1) % uint32_t(m_semaphores.size());
++    }
++    const PresenterSync sync = m_semaphores.at(slot);
+ 
+     VkPresentInfoKHR info = {};
+     info.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+@@ -305,6 +318,7 @@ namespace dxvk::vk {
+ 
+     m_imageIndex = 0;
+     m_frameIndex = 0;
++    m_dlfgPresentSlot = 0;
+     m_acquireStatus = VK_NOT_READY;
+ 
+     Logger::info(str::format("Linux Presenter: swapchain ", m_info.imageExtent.width, "x",

@@ -1,0 +1,1669 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Wed, 16 Dec 2026 07:26:19 +0100
+Subject: [PATCH 36/38] Linux: RTX IO loader with GPU GDeflate decompression
+ (VK_NV_memory_decompression)
+
+rtx_io_linux.cpp implements the RtxIo interface of rtxio.dll for the native
+runtime: batches are read in parallel, RTX IO streams are parsed and checked
+on the CPU, and a blob is decompressed on the GPU (one region per 64 KiB page
+into device-local scratch, then copied into its image or buffer) only when its
+exact compressed bytes were decoded on the CPU before and matched the package
+CRC-32 (trust cache, XXH64 keyed by file identity and placement). Invalid
+GDeflate input stalls the decompression engine, so unverified bytes never
+reach it. Other blobs, incompressible tiles (> 64 KiB) and devices without
+the extension are decoded on the CPU in parallel and CRC checked. Several
+batches can be in flight on a timeline semaphore; failed batches are signalled
+on the queue, failed destinations are reported through RtxIo::hasFailed() and
+the texture/geometry loaders drop them. Per-stage timings in RtxIo::stats().
+rtx.io.verifyGpuDecoding (default off) also checks GPU output.
+Also fixes AsyncRunner_RTXIO member order (thread started before its state).
+---
+ src/dxvk/dxvk_adapter.cpp                     |   18 +
+ src/dxvk/dxvk_device_info.h                   |    1 +
+ src/dxvk/dxvk_extensions.h                    |    2 +
+ src/dxvk/rtx_render/rtx_asset_data.h          |    9 +
+ .../rtx_render/rtx_asset_data_manager.cpp     |   18 +-
+ .../rtx_render/rtx_geometry_initializer.cpp   |   12 +-
+ src/dxvk/rtx_render/rtx_io.cpp                |    4 +
+ src/dxvk/rtx_render/rtx_io.h                  |   64 +
+ src/dxvk/rtx_render/rtx_io_linux.cpp          | 1260 +++++++++++++++++
+ src/dxvk/rtx_render/rtx_texture.cpp           |    1 +
+ src/dxvk/rtx_render/rtx_texture_manager.cpp   |   14 +-
+ src/vulkan/vulkan_loader.h                    |    4 +
+ 12 files changed, 1399 insertions(+), 8 deletions(-)
+ create mode 100644 src/dxvk/rtx_render/rtx_io_linux.cpp
+
+diff --git a/src/dxvk/dxvk_adapter.cpp b/src/dxvk/dxvk_adapter.cpp
+index df9900e..377d436 100644
+--- a/src/dxvk/dxvk_adapter.cpp
++++ b/src/dxvk/dxvk_adapter.cpp
+@@ -396,6 +396,7 @@ namespace dxvk {
+ #ifndef _WIN32
+       &devExtensions.nvLowLatency2,
+       &devExtensions.khrPresentId,
++      &devExtensions.nvMemoryDecompression,
+ #endif
+       &devExtensions.nvxBinaryImport,
+       &devExtensions.nvxImageViewHandle,
+@@ -439,6 +440,11 @@ namespace dxvk {
+       devExtensions.nvLowLatency2.setMode(DxvkExtMode::Disabled);
+       devExtensions.khrPresentId.setMode(DxvkExtMode::Disabled);
+     }
++    // GPU decompression is only used through buffer device addresses.
++    if (!m_deviceFeatures.nvMemoryDecompression.memoryDecompression ||
++        !m_deviceFeatures.vulkan12Features.bufferDeviceAddress) {
++      devExtensions.nvMemoryDecompression.setMode(DxvkExtMode::Disabled);
++    }
+ #endif
+     // NV-DXVK end
+ 
+@@ -623,6 +629,13 @@ namespace dxvk {
+       enabledFeatures.extMemoryPriority.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.extMemoryPriority);
+     }
+ 
++    if (devExtensions.nvMemoryDecompression) {
++      enabledFeatures.nvMemoryDecompression = {};
++      enabledFeatures.nvMemoryDecompression.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_DECOMPRESSION_FEATURES_NV;
++      enabledFeatures.nvMemoryDecompression.memoryDecompression = VK_TRUE;
++      enabledFeatures.nvMemoryDecompression.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.nvMemoryDecompression);
++    }
++
+     if (devExtensions.khrPresentId) {
+       enabledFeatures.khrPresentId = {};
+       enabledFeatures.khrPresentId.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR;
+@@ -1237,6 +1250,11 @@ namespace dxvk {
+       m_deviceFeatures.khrPresentId.pNext = std::exchange(m_deviceFeatures.core.pNext, &m_deviceFeatures.khrPresentId);
+     }
+ 
++    if (m_deviceExtensions.supports(VK_NV_MEMORY_DECOMPRESSION_EXTENSION_NAME)) {
++      m_deviceFeatures.nvMemoryDecompression.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_DECOMPRESSION_FEATURES_NV;
++      m_deviceFeatures.nvMemoryDecompression.pNext = std::exchange(m_deviceFeatures.core.pNext, &m_deviceFeatures.nvMemoryDecompression);
++    }
++
+     if (m_deviceExtensions.supports(VK_EXT_ROBUSTNESS_2_EXTENSION_NAME)) {
+       m_deviceFeatures.extRobustness2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT;
+       m_deviceFeatures.extRobustness2.pNext = std::exchange(m_deviceFeatures.core.pNext, &m_deviceFeatures.extRobustness2);
+diff --git a/src/dxvk/dxvk_device_info.h b/src/dxvk/dxvk_device_info.h
+index f64a3c4..d6dd91d 100644
+--- a/src/dxvk/dxvk_device_info.h
++++ b/src/dxvk/dxvk_device_info.h
+@@ -48,6 +48,7 @@ namespace dxvk {
+     VkPhysicalDeviceExtendedDynamicStateFeaturesEXT           extExtendedDynamicState;
+     VkPhysicalDeviceMemoryPriorityFeaturesEXT                 extMemoryPriority;
+     VkPhysicalDevicePresentIdFeaturesKHR                      khrPresentId;
++    VkPhysicalDeviceMemoryDecompressionFeaturesNV             nvMemoryDecompression;
+     VkPhysicalDeviceRobustness2FeaturesEXT                    extRobustness2;
+     VkPhysicalDeviceShaderDemoteToHelperInvocationFeaturesEXT extShaderDemoteToHelperInvocation;
+     VkPhysicalDeviceTransformFeedbackFeaturesEXT              extTransformFeedback;
+diff --git a/src/dxvk/dxvk_extensions.h b/src/dxvk/dxvk_extensions.h
+index c533219..d3f03f7 100644
+--- a/src/dxvk/dxvk_extensions.h
++++ b/src/dxvk/dxvk_extensions.h
+@@ -350,6 +350,8 @@ namespace dxvk {
+     // Linux: Reflex through VK_NV_low_latency2 (needs VK_KHR_present_id).
+     DxvkExt nvLowLatency2                     = { VK_NV_LOW_LATENCY_2_EXTENSION_NAME,                       DxvkExtMode::Optional };
+     DxvkExt khrPresentId                      = { VK_KHR_PRESENT_ID_EXTENSION_NAME,                         DxvkExtMode::Optional };
++    // Linux: RTX IO GDeflate decompression on the GPU (rtx_io_linux.cpp).
++    DxvkExt nvMemoryDecompression             = { VK_NV_MEMORY_DECOMPRESSION_EXTENSION_NAME,                DxvkExtMode::Optional };
+     // NV-DXVK end
+ 
+     // NV-DXVK start: RTXIO
+diff --git a/src/dxvk/rtx_render/rtx_asset_data.h b/src/dxvk/rtx_render/rtx_asset_data.h
+index 9cbcb13..e61e844 100644
+--- a/src/dxvk/rtx_render/rtx_asset_data.h
++++ b/src/dxvk/rtx_render/rtx_asset_data.h
+@@ -135,6 +135,15 @@ namespace dxvk {
+      */
+     virtual void evictCache(int layer, int level) = 0;
+ 
++    /**
++     * \brief CRC-32 of the uncompressed data placed by placement()
++     *
++     * \returns true when the source carries a checksum (compressed package blobs)
++     */
++    virtual bool checksum(int layer, int face, int level, uint32_t& crc32) const {
++      return false;
++    }
++
+     /**
+      * \brief Release source media
+      *
+diff --git a/src/dxvk/rtx_render/rtx_asset_data_manager.cpp b/src/dxvk/rtx_render/rtx_asset_data_manager.cpp
+index bac146f..e788778 100644
+--- a/src/dxvk/rtx_render/rtx_asset_data_manager.cpp
++++ b/src/dxvk/rtx_render/rtx_asset_data_manager.cpp
+@@ -28,7 +28,7 @@
+ #include "rtx_io.h"
+ #include "dxvk_scoped_annotation.h"
+ #include <gli/gli.hpp>
+-#ifdef WITH_RTXIO
++#if defined(WITH_RTXIO) && !defined(WITH_GDEFLATE_CPU)
+ #include <rtxio/rtxioCompression.h>
+ #elif defined(WITH_GDEFLATE_CPU)
+ // Linux: RTX IO (rtxio.dll) is not available. Package blobs compressed with
+@@ -561,7 +561,7 @@ namespace dxvk {
+       }
+ 
+       if (auto blobDesc = m_package->getDataBlobDesc(blobIdx)) {
+-#ifdef WITH_RTXIO
++#if defined(WITH_RTXIO) && !defined(WITH_GDEFLATE_CPU)
+         if (blobDesc->compression != RTXIO_COMPRESSION_NONE &&
+           blobDesc->compression != RTXIO_COMPRESSION_GDEFLATE_1_0) {
+           throw DxvkError("Unsupported asset data compression method discovered.");
+@@ -601,7 +601,7 @@ namespace dxvk {
+         }
+ 
+ #if defined(WITH_RTXIO) || defined(WITH_GDEFLATE_CPU)
+-#ifdef WITH_RTXIO
++#if defined(WITH_RTXIO) && !defined(WITH_GDEFLATE_CPU)
+         if (blobDesc->compression == RTXIO_COMPRESSION_GDEFLATE_1_0) {
+ #else
+         if (blobDesc->compression == kBlobCompressionGDeflate) {
+@@ -623,14 +623,14 @@ namespace dxvk {
+ 
+           std::vector<uint8_t> uncompressed(uncompressedSize);
+ 
+-#ifdef WITH_RTXIO
++#if defined(WITH_RTXIO) && !defined(WITH_GDEFLATE_CPU)
+           if (!rtxioDecompress(uncompressed.data(), uncompressedSize, data.data(), data.size(), 8)) {
+ #else
+           if (!rtxio_gdeflate::decompress(data.data(), data.size(), uncompressed.data(), uncompressedSize, 8)) {
+ #endif
+             throw DxvkError("Unable to decompress asset data.");
+           }
+-#ifndef WITH_RTXIO
++#if !defined(WITH_RTXIO) || defined(WITH_GDEFLATE_CPU)
+           // A damaged GDeflate stream can still decode to the right length; the
+           // blob descriptor carries the CRC-32 of the uncompressed data, so a
+           // corrupted package fails to load instead of uploading garbage.
+@@ -663,6 +663,14 @@ namespace dxvk {
+       return nullptr;
+     }
+ 
++    bool checksum(int layer, int face, int level, uint32_t& crc32) const override {
++      if (auto blobDesc = m_package->getDataBlobDesc(getBlobIndex(layer, face, level))) {
++        crc32 = blobDesc->crc32;
++        return blobDesc->compression != 0;
++      }
++      return false;
++    }
++
+     void evictCache(int layer, int level) override {
+       const uint32_t blobIdx = getBlobIndex(layer, 0, level);
+ 
+diff --git a/src/dxvk/rtx_render/rtx_geometry_initializer.cpp b/src/dxvk/rtx_render/rtx_geometry_initializer.cpp
+index 5a10820..84719e0 100644
+--- a/src/dxvk/rtx_render/rtx_geometry_initializer.cpp
++++ b/src/dxvk/rtx_render/rtx_geometry_initializer.cpp
+@@ -76,6 +76,7 @@ namespace dxvk {
+     assetData->placement(0, 0, 0, assetOffset, assetSize);
+ 
+     RtxIo::FileSource src { file, assetOffset, assetSize, info.compression != AssetCompression::None };
++    src.hasCrc32 = assetData->checksum(0, 0, 0, src.crc32);
+     RtxIo::BufferDest dst { buffer, offset, info.extent.width };
+ 
+     syncpoint = RtxIo::get().enqueueRead(dst, src);
+@@ -501,7 +502,16 @@ namespace dxvk {
+   bool GeometryInitializer::isUploadComplete(const ReplacementHandle& replacement) {
+ #ifdef WITH_RTXIO
+     if (RtxIo::enabled() && replacement->completionSyncpoint) {
+-      return RtxIo::get().isComplete(replacement->completionSyncpoint);
++      const bool complete = RtxIo::get().isComplete(replacement->completionSyncpoint);
++      if (complete) {
++        // A completed read whose data was rejected (corrupt or failing its checksum) leaves the mesh unusable.
++        const auto& data = replacement->data;
++        if ((data.positionBuffer.buffer() != nullptr && RtxIo::get().hasFailed(data.positionBuffer.buffer().ptr())) ||
++            (data.indexBuffer.buffer() != nullptr && RtxIo::get().hasFailed(data.indexBuffer.buffer().ptr()))) {
++          replacement->isDataUpdateFailed = true;
++        }
++      }
++      return complete;
+     }
+ #endif
+ 
+diff --git a/src/dxvk/rtx_render/rtx_io.cpp b/src/dxvk/rtx_render/rtx_io.cpp
+index 596715f..7eb0aee 100644
+--- a/src/dxvk/rtx_render/rtx_io.cpp
++++ b/src/dxvk/rtx_render/rtx_io.cpp
+@@ -426,6 +426,10 @@ namespace dxvk {
+     return syncpoint;
+   }
+ 
++  bool RtxIo::hasFailed(const DxvkResource*) const {
++    return false;
++  }
++
+   uint64_t RtxIo::queryNextSyncpt() const {
+     uint64_t currentTopPt = 0;
+     if (auto result = rtxioGetTimelineValue(m_rtxio, RTXIO_PIPELINE_STAGE_TOP, &currentTopPt)) {
+diff --git a/src/dxvk/rtx_render/rtx_io.h b/src/dxvk/rtx_render/rtx_io.h
+index a0ba740..8c662a5 100644
+--- a/src/dxvk/rtx_render/rtx_io.h
++++ b/src/dxvk/rtx_render/rtx_io.h
+@@ -80,6 +80,11 @@ namespace dxvk {
+       size_t size;
+ 
+       bool isCompressed;
++
++      // CRC-32 of the uncompressed data, when the source carries one
++      // (package blobs). Checked by the Linux backend after decompression.
++      bool hasCrc32 = false;
++      uint32_t crc32 = 0;
+     };
+ 
+     struct ImageDest {
+@@ -137,6 +142,10 @@ namespace dxvk {
+ 
+     bool flush(bool async);
+ 
++    // True when a read into this resource completed but its data was rejected
++    // (corrupt stream, checksum mismatch, I/O error). Windows: never.
++    bool hasFailed(const DxvkResource* resource) const;
++
+     RTX_OPTION_ENV("rtx.io", bool, enabled, false, "DXVK_USE_RTXIO",
+       "When this option is enabled the assets will be loaded (and optionally decompressed on GPU) using high "
+       "performance RTX IO runtime. RTX IO must be enabled for loading compressed assets, but is not "
+@@ -174,6 +183,61 @@ namespace dxvk {
+       "Force CPU decoding in RTX IO.");
+     RTX_OPTION_ENV("rtx.io", bool, disableBAR, false, "DXVK_RTXIO_DISABLE_BAR",
+       "Disable BAR memory use.");
++#ifndef _WIN32
++    RTX_OPTION_ENV("rtx.io", bool, verifyGpuDecoding, false, "DXVK_RTXIO_VERIFY_GPU_DECODING",
++      "Linux: also check the CRC-32 of data decompressed on the GPU before the asset is used "
++      "(GPU output is then copied to host memory). Only blobs whose exact bytes were decoded and "
++      "checked on the CPU before are decompressed on the GPU, so this is a diagnostic. "
++      "Assets whose data fails the check are not used.");
++
++  public:
++    struct LinuxState;
++    struct Stats {
++      uint64_t requests = 0;
++      uint64_t gpuDecodedRequests = 0;
++      uint64_t cpuDecodedRequests = 0;
++      uint64_t uncompressedRequests = 0;
++      uint64_t failedRequests = 0;
++      uint64_t inputBytes = 0;
++      uint64_t outputBytes = 0;
++      uint64_t batches = 0;
++      uint64_t gpuPages = 0;        // VkDecompressMemoryRegionNV regions recorded
++      uint64_t trustedBlobs = 0;    // blobs verified on the CPU (trust cache size)
++      // Time spent per stage, summed over batches (nanoseconds).
++      uint64_t readNs = 0;
++      uint64_t parseNs = 0;
++      uint64_t cpuDecodeNs = 0;
++      uint64_t stagingNs = 0;
++      uint64_t submitNs = 0;
++      uint64_t gpuWaitNs = 0;       // submit to completion seen by the completion thread
++      uint64_t verifyNs = 0;
++
++      Stats& operator += (const Stats& o) {
++        requests += o.requests;
++        gpuDecodedRequests += o.gpuDecodedRequests;
++        cpuDecodedRequests += o.cpuDecodedRequests;
++        uncompressedRequests += o.uncompressedRequests;
++        failedRequests += o.failedRequests;
++        inputBytes += o.inputBytes;
++        outputBytes += o.outputBytes;
++        batches += o.batches;
++        gpuPages += o.gpuPages;
++        readNs += o.readNs;
++        parseNs += o.parseNs;
++        cpuDecodeNs += o.cpuDecodeNs;
++        stagingNs += o.stagingNs;
++        submitNs += o.submitNs;
++        gpuWaitNs += o.gpuWaitNs;
++        verifyNs += o.verifyNs;
++        return *this;
++      }
++    };
++    Stats stats() const;
++    bool gpuDecompressionActive() const;
++
++  private:
++    LinuxState* m_linux = nullptr;
++#endif
+   };
+ 
+ #else
+diff --git a/src/dxvk/rtx_render/rtx_io_linux.cpp b/src/dxvk/rtx_render/rtx_io_linux.cpp
+new file mode 100644
+index 0000000..6ab31ce
+--- /dev/null
++++ b/src/dxvk/rtx_render/rtx_io_linux.cpp
+@@ -0,0 +1,1260 @@
++/*
++* Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
++*
++* Permission is hereby granted, free of charge, to any person obtaining a
++* copy of this software and associated documentation files (the "Software"),
++* to deal in the Software without restriction, including without limitation
++* the rights to use, copy, modify, merge, publish, distribute, sublicense,
++* and/or sell copies of the Software, and to permit persons to whom the
++* Software is furnished to do so, subject to the following conditions:
++*
++* The above copyright notice and this permission notice shall be included in
++* all copies or substantial portions of the Software.
++*
++* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++* IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++* FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
++* THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++* LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
++* FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
++* DEALINGS IN THE SOFTWARE.
++*/
++
++/*
++* RTX IO for the native Linux runtime.
++*
++* rtxio.dll (Windows) loads .pkg asset blobs straight into GPU resources and
++* decompresses GDeflate 1.0 on the GPU. This is an independent implementation
++* of the same RtxIo interface on top of the NVIDIA driver's
++* VK_NV_memory_decompression extension.
++*
++* A batch is built in stages (submitBatch):
++*   1. source bytes are read (pread) into host memory, in parallel;
++*   2. every RTX IO stream is parsed on the CPU (chunk headers, tile tables);
++*      inconsistent streams are rejected before anything reaches the GPU;
++*   3. a compressed blob goes to the GPU only when its bytes are known good:
++*      VK_NV_memory_decompression requires valid GDeflate input (a damaged
++*      stream stalled the decompression engine in testing, without a device
++*      loss). A blob is known good when an earlier load decoded exactly the
++*      same bytes on the CPU and matched the package CRC-32. That is recorded
++*      in a trust cache (XXH64 of the compressed bytes, keyed by file identity
++*      and blob placement), so every later load is decoded on the GPU after a
++*      cheap hash check. Pages larger than the extension allows (incompressible
++*      data, > 64 KiB per tile) are always decoded on the CPU;
++*   4. other blobs are decoded on the CPU in parallel and checked against the
++*      CRC-32 of the package;
++*   5. data are copied into one host-visible staging buffer, one
++*      VkDecompressMemoryRegionNV is recorded per 64 KiB page into a
++*      device-local scratch buffer, then the copies into the destination
++*      images and buffers, on the graphics queue, signalling a timeline.
++* A completion thread waits for each batch in order, optionally checks the
++* CRC-32 of GPU output (rtx.io.verifyGpuDecoding) and publishes it as
++* complete. Rejected destinations are reported through hasFailed(). A batch
++* that cannot be submitted is still signalled on the queue (an empty submit),
++* never from the host, so timeline values stay monotonic.
++*
++* Several batches can be in flight; enqueue, flush and queries are thread
++* safe. Syncpoints are batch values of the timeline, as with rtxio.dll.
++*/
++#include "rtx_io.h"
++#include "rtx_io_gdeflate_linux.h"
++#include "dxvk_device.h"
++#include "../dxvk_format.h"
++#include "../dxvk_scoped_annotation.h"
++#include "../util/log/log.h"
++#include "../util/util_env.h"
++#include "../util/util_string.h"
++#include "../util/xxHash/xxhash.h"
++
++#include <algorithm>
++#include <atomic>
++#include <chrono>
++#include <condition_variable>
++#include <cstring>
++#include <deque>
++#include <filesystem>
++#include <fstream>
++#include <mutex>
++#include <thread>
++#include <unordered_map>
++#include <unordered_set>
++#include <vector>
++
++#include <fcntl.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++namespace dxvk {
++
++  RtxIoExtensionProvider RtxIoExtensionProvider::s_instance;
++
++  // VK_NV_memory_decompression is an optional DXVK device extension
++  // (dxvk_extensions.h); nothing else is required: without it RTX IO decodes
++  // on the CPU.
++  DxvkNameSet RtxIoExtensionProvider::getInstanceExtensions() {
++    return DxvkNameSet();
++  }
++
++  VkPhysicalDevice RtxIoExtensionProvider::getPhysicalDevice(uint32_t adapterId) {
++    if (m_vkInstance) {
++      auto adapter = m_vkInstance->enumAdapters(adapterId);
++      if (adapter != nullptr) {
++        return adapter->handle();
++      }
++    }
++    return VK_NULL_HANDLE;
++  }
++
++  DxvkNameSet RtxIoExtensionProvider::getDeviceExtensions(uint32_t) {
++    return DxvkNameSet();
++  }
++
++  bool RtxIoExtensionProvider::getDeviceFeatures(VkPhysicalDevice, DxvkDeviceFeatures&) {
++    return true;
++  }
++
++  namespace {
++    constexpr VkDeviceSize kStagingAlignment = 256;
++    constexpr size_t kPageSize = rtxio_gdeflate::kTileSize;
++    // VK_NV_memory_decompression: at most 64 KiB per region, compressed and decompressed.
++    constexpr size_t kMaxGpuCompressedPage = 64 * 1024;
++    // GDeflate stores incompressible tiles slightly above 64 KiB; anything far
++    // beyond is not a valid tile.
++    constexpr size_t kMaxCompressedTile = 2 * kPageSize;
++    constexpr uint32_t kRegionsPerCall = 4096;
++
++    using Clock = std::chrono::steady_clock;
++
++    uint64_t nsSince(Clock::time_point start) {
++      return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count());
++    }
++
++    VkDeviceSize alignUp(VkDeviceSize value, VkDeviceSize alignment) {
++      return (value + alignment - 1) & ~(alignment - 1);
++    }
++
++    size_t imageLevelSize(const DxvkImageCreateInfo& info, uint32_t level) {
++      const DxvkFormatInfo* formatInfo = imageFormatInfo(info.format);
++      const VkExtent3D extent = util::computeMipLevelExtent(info.extent, level);
++      const VkExtent3D blocks = util::computeBlockCount(extent, formatInfo->blockSize);
++      return size_t(blocks.width) * blocks.height * blocks.depth * formatInfo->elementSize;
++    }
++
++    unsigned workerCount() {
++      const unsigned n = std::thread::hardware_concurrency();
++      return std::clamp(n == 0 ? 4u : n, 1u, 16u);
++    }
++
++    // Runs body(i) for i in [0, count) on up to workerCount() threads.
++    template<typename Body>
++    void parallelFor(size_t count, const Body& body) {
++      if (count == 0) {
++        return;
++      }
++      const unsigned threads = unsigned(std::min<size_t>(workerCount(), count));
++      std::atomic<size_t> next { 0 };
++      auto work = [&] {
++        for (size_t i = next++; i < count; i = next++) {
++          body(i);
++        }
++      };
++      std::vector<std::thread> pool;
++      pool.reserve(threads - 1);
++      for (unsigned t = 1; t < threads; ++t) {
++        pool.emplace_back(work);
++      }
++      work();
++      for (auto& thread : pool) {
++        thread.join();
++      }
++    }
++
++    struct Page {
++      size_t srcOffset;    // in the source blob
++      size_t srcSize;
++      size_t dstOffset;    // in the uncompressed blob
++      size_t dstSize;
++    };
++
++    // Splits an RTX IO GDeflate 1.0 blob into its pages and checks that they
++    // exactly cover `expectedSize` bytes. Any inconsistency rejects the blob.
++    bool parseStream(const uint8_t* blob, size_t blobSize, size_t expectedSize,
++                     std::vector<Page>& pages, std::string& error) {
++      using namespace rtxio_gdeflate;
++      pages.clear();
++      size_t covered = 0;
++      for (size_t chunk = 0; chunk < blobSize; chunk += kChunkStride) {
++        if (chunk + 8 > blobSize) {
++          error = "truncated chunk header";
++          return false;
++        }
++        const uint8_t* p = blob + chunk;
++        if (p[0] != 4 || p[1] != (4 ^ 0xff)) {
++          error = "bad chunk header";
++          return false;
++        }
++        uint16_t firstTile;
++        uint32_t bits;
++        std::memcpy(&firstTile, p + 2, 2);
++        std::memcpy(&bits, p + 4, 4);
++        const uint32_t numTiles = (bits >> 4) & 0x3ff;
++        if ((bits & 0xf) != 6 || numTiles == 0 || numTiles > kMaxTilesPerChunk) {
++          error = "bad chunk tile layout";
++          return false;
++        }
++        const size_t tableEnd = chunk + 8 + size_t(numTiles) * 4;
++        if (tableEnd > blobSize) {
++          error = "truncated tile table";
++          return false;
++        }
++        std::vector<uint32_t> table(numTiles);
++        std::memcpy(table.data(), p + 8, size_t(numTiles) * 4);
++        const size_t dataEnd = (numTiles > 1 ? size_t(table[numTiles - 1]) : 0) + table[0];
++        if (tableEnd + dataEnd > std::min(blobSize, chunk + kChunkStride)) {
++          error = "tile data outside its chunk";
++          return false;
++        }
++        for (uint32_t t = 0; t < numTiles; ++t) {
++          const size_t begin = t == 0 ? 0 : table[t];
++          const size_t end = t + 1 < numTiles ? table[t + 1] : dataEnd;
++          const size_t dst = (size_t(firstTile) + t) * kPageSize;
++          if (end < begin || end - begin > kMaxCompressedTile || end - begin == 0 || dst != covered || dst >= expectedSize) {
++            error = "inconsistent tile table";
++            return false;
++          }
++          const size_t dstSize = std::min(kPageSize, expectedSize - dst);
++          pages.push_back({ tableEnd + begin, end - begin, dst, dstSize });
++          covered += dstSize;
++        }
++      }
++      if (covered != expectedSize) {
++        error = str::format("stream decodes to ", covered, " bytes, asset needs ", expectedSize);
++        return false;
++      }
++      return true;
++    }
++
++    // Blobs whose exact compressed bytes decoded correctly on the CPU (CRC-32
++    // of the package matched). Only such bytes are given to the GPU decoder.
++    class TrustCache {
++    public:
++      void open() {
++        std::lock_guard<std::mutex> lock(m_mutex);
++        const std::string setting = env::getEnvVar("DXVK_RTXIO_TRUST_CACHE");
++        if (setting == "0" || setting == "none") {
++          m_enabled = false;
++          return;
++        }
++        m_enabled = true;
++        if (!setting.empty()) {
++          m_path = setting;
++        } else {
++          std::string base = env::getEnvVar("XDG_CACHE_HOME");
++          if (base.empty()) {
++            const std::string home = env::getEnvVar("HOME");
++            if (!home.empty()) {
++              base = home + "/.cache";
++            }
++          }
++          if (!base.empty()) {
++            m_path = base + "/rtx-remix/rtxio-trust-v1.bin";
++          }
++        }
++        if (m_path.empty()) {
++          return;  // in-memory only
++        }
++        std::ifstream in(m_path, std::ios::binary);
++        char magic[8] = {};
++        uint64_t count = 0;
++        if (in.read(magic, 8) && std::memcmp(magic, "RTXIOTC1", 8) == 0 && in.read(reinterpret_cast<char*>(&count), 8)) {
++          count = std::min<uint64_t>(count, kMaxEntries);
++          for (uint64_t i = 0; i < count; ++i) {
++            uint64_t entry[2];
++            if (!in.read(reinterpret_cast<char*>(entry), sizeof(entry))) {
++              break;
++            }
++            m_entries[entry[0]] = entry[1];
++          }
++        }
++      }
++
++      bool enabled() const { return m_enabled; }
++      const std::string& path() const { return m_path; }
++
++      size_t size() const {
++        std::lock_guard<std::mutex> lock(m_mutex);
++        return m_entries.size();
++      }
++
++      bool contains(uint64_t key, uint64_t hash) const {
++        std::lock_guard<std::mutex> lock(m_mutex);
++        auto it = m_entries.find(key);
++        return it != m_entries.end() && it->second == hash;
++      }
++
++      void insert(uint64_t key, uint64_t hash) {
++        std::lock_guard<std::mutex> lock(m_mutex);
++        if (!m_enabled || m_entries.size() >= kMaxEntries) {
++          return;
++        }
++        auto& slot = m_entries[key];
++        if (slot != hash) {
++          slot = hash;
++          m_dirty = true;
++        }
++      }
++
++      void save() {
++        std::lock_guard<std::mutex> lock(m_mutex);
++        if (!m_enabled || !m_dirty || m_path.empty()) {
++          return;
++        }
++        std::error_code ec;
++        std::filesystem::create_directories(std::filesystem::path(m_path).parent_path(), ec);
++        const std::string tmp = m_path + ".tmp";
++        {
++          std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
++          const uint64_t count = m_entries.size();
++          out.write("RTXIOTC1", 8);
++          out.write(reinterpret_cast<const char*>(&count), 8);
++          for (const auto& entry : m_entries) {
++            const uint64_t pair[2] = { entry.first, entry.second };
++            out.write(reinterpret_cast<const char*>(pair), sizeof(pair));
++          }
++          if (!out) {
++            Logger::warn(str::format("RTX IO: could not write the trust cache ", tmp));
++            return;
++          }
++        }
++        std::filesystem::rename(tmp, m_path, ec);
++        if (ec) {
++          Logger::warn(str::format("RTX IO: could not replace the trust cache ", m_path, ": ", ec.message()));
++          return;
++        }
++        m_dirty = false;
++      }
++
++    private:
++      static constexpr size_t kMaxEntries = 4u << 20;
++      mutable std::mutex m_mutex;
++      std::unordered_map<uint64_t, uint64_t> m_entries;
++      std::string m_path;
++      bool m_enabled = false;
++      bool m_dirty = false;
++    };
++  }
++
++  struct RtxIo::LinuxState {
++    struct File {
++      int fd = -1;
++      std::string path;
++      uint64_t identity = 0;   // hash of path, size, mtime, inode
++    };
++
++    enum class Decode : uint8_t { Raw, Gpu, Cpu };
++
++    struct Request {
++      int fd = -1;
++      uint64_t fileIdentity = 0;
++      uint64_t offset = 0;
++      size_t size = 0;
++      bool compressed = false;
++      bool hasCrc = false;
++      uint32_t crc = 0;
++      size_t expectedSize = 0;       // bytes written to the destination
++
++      Rc<DxvkImage> image;
++      uint32_t slice = 0, startMip = 0, mipCount = 0;
++
++      Rc<DxvkBuffer> buffer;
++      VkDeviceSize bufferOffset = 0;
++
++      // Filled while a batch is built.
++      Decode decode = Decode::Raw;
++      std::vector<uint8_t> source;     // bytes read from the file
++      std::vector<uint8_t> decoded;    // CPU decode output
++      uint64_t trustKey = 0;
++      uint64_t sourceHash = 0;
++      VkDeviceSize stagingOffset = 0;  // bytes uploaded (raw, compressed or decoded)
++      VkDeviceSize dataOffset = 0;     // final bytes in staging or scratch
++      bool dataInScratch = false;
++      bool verifyOnGpuCompletion = false;
++      bool failed = false;
++      std::vector<Page> pages;
++
++      const DxvkResource* resource() const {
++        return image != nullptr ? static_cast<const DxvkResource*>(image.ptr())
++                                : static_cast<const DxvkResource*>(buffer.ptr());
++      }
++
++      Rc<DxvkResource> resourceRef() const {
++        return image != nullptr ? Rc<DxvkResource>(image) : Rc<DxvkResource>(buffer);
++      }
++    };
++
++    struct Batch {
++      uint64_t value = 0;
++      VkCommandBuffer cmd = VK_NULL_HANDLE;
++      Rc<DxvkBuffer> staging;
++      Rc<DxvkBuffer> scratch;
++      Rc<DxvkBuffer> readback;        // host copy of scratch when GPU output is checked
++      std::vector<Request> requests;
++      bool signalledOnHost = false;   // queue unusable: nothing to wait for
++      Clock::time_point submitted;
++    };
++
++    DxvkDevice* device = nullptr;
++    DxvkDeviceQueue queue;
++    bool gpuDecode = false;
++    bool verify = false;
++    VkSemaphore timeline = VK_NULL_HANDLE;
++    VkCommandPool pool = VK_NULL_HANDLE;
++    TrustCache trust;
++
++    std::mutex submitMutex;                // serializes batch building; taken before `mutex`
++    mutable std::mutex mutex;              // everything below
++    std::condition_variable inFlightCond;
++    std::condition_variable completedCond;
++    std::vector<Request> pending;
++    size_t pendingBytes = 0;
++    uint64_t nextValue = 1;                // value the next batch signals
++    std::deque<Batch> inFlight;
++    std::deque<VkCommandBuffer> freeCmds;
++    // Rejected destinations; kept referenced so their address is not reused
++    // by a new resource while the entry exists.
++    std::unordered_map<const DxvkResource*, Rc<DxvkResource>> failed;
++    std::unordered_map<std::string, File> files;
++    std::unordered_map<int, uint64_t> identityByFd;
++    uint32_t lastFlushFrame = 0;
++    Stats stats;
++
++    std::atomic<uint64_t> completed { 0 };
++    std::atomic<bool> stop { false };
++    std::thread completionThread;
++
++    Rc<vk::DeviceFn> vkd() const { return device->vkd(); }
++
++    void completionLoop();
++    void markFailedLocked(const Request& r) {
++      failed.emplace(r.resource(), r.resourceRef());
++      stats.failedRequests++;
++    }
++    // Takes the pending requests (state mutex held by the caller, released
++    // while the batch is built) and submits them. Returns false when the batch
++    // could not reach the GPU; its destinations are then marked failed.
++    bool submitPending(std::unique_lock<std::mutex>& lock);
++    bool buildAndSubmit(Batch& batch);
++    void finishUnsubmitted(Batch& batch);
++    void recordRequest(VkCommandBuffer cmd, const Batch& batch, Request& r);
++    VkCommandBuffer acquireCommandBuffer();
++  };
++
++  RtxIo::Stats RtxIo::stats() const {
++    if (m_linux == nullptr) {
++      return Stats();
++    }
++    std::lock_guard<std::mutex> lock(m_linux->mutex);
++    Stats s = m_linux->stats;
++    s.trustedBlobs = m_linux->trust.size();
++    return s;
++  }
++
++  bool RtxIo::gpuDecompressionActive() const {
++    return m_linux != nullptr && m_linux->gpuDecode;
++  }
++
++  bool RtxIo::initialize(DxvkDevice* device) {
++    if (m_linux != nullptr) {
++      return true;
++    }
++    auto state = new LinuxState();
++    state->device = device;
++    state->queue = device->queues().graphics;
++    state->verify = verifyGpuDecoding();
++    state->trust.open();
++    state->gpuDecode = device->extensions().nvMemoryDecompression &&
++                       device->vkd()->vkCmdDecompressMemoryNV != nullptr &&
++                       !forceCpuDecoding() && state->trust.enabled();
++
++    auto vkd = device->vkd();
++    VkSemaphoreTypeCreateInfo typeInfo = { VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO };
++    typeInfo.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
++    VkSemaphoreCreateInfo semInfo = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
++    semInfo.pNext = &typeInfo;
++    VkCommandPoolCreateInfo poolInfo = { VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO };
++    poolInfo.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
++    poolInfo.queueFamilyIndex = state->queue.queueFamily;
++    if (vkd->vkCreateSemaphore(vkd->device(), &semInfo, nullptr, &state->timeline) != VK_SUCCESS ||
++        vkd->vkCreateCommandPool(vkd->device(), &poolInfo, nullptr, &state->pool) != VK_SUCCESS) {
++      Logger::err("RTX IO: failed to create the timeline semaphore or command pool.");
++      if (state->timeline != VK_NULL_HANDLE) {
++        vkd->vkDestroySemaphore(vkd->device(), state->timeline, nullptr);
++      }
++      delete state;
++      return false;
++    }
++
++    m_device = device;
++    m_linux = state;
++    state->completionThread = std::thread([state] { state->completionLoop(); });
++
++    std::string mode;
++    if (state->gpuDecode) {
++      mode = str::format("GDeflate decompression on the GPU (VK_NV_memory_decompression) for blobs verified once on the CPU; trust cache ",
++                         state->trust.path().empty() ? std::string("in memory") : state->trust.path(),
++                         state->verify ? ", GPU output CRC-32 checked" : "");
++    } else if (forceCpuDecoding()) {
++      mode = "GDeflate decompression on the CPU (rtx.io.forceCpuDecoding)";
++    } else if (!state->trust.enabled()) {
++      mode = "GDeflate decompression on the CPU (trust cache disabled)";
++    } else {
++      mode = "GDeflate decompression on the CPU (VK_NV_memory_decompression unavailable)";
++    }
++    Logger::info(str::format("RTX IO (Linux): ", mode, ", ", workerCount(), " CPU workers"));
++    return true;
++  }
++
++  void RtxIo::release() {
++    LinuxState* state = m_linux;
++    if (state == nullptr) {
++      return;
++    }
++    flush(false);
++    {
++      std::lock_guard<std::mutex> lock(state->mutex);
++      state->stop = true;
++    }
++    state->inFlightCond.notify_all();
++    if (state->completionThread.joinable()) {
++      state->completionThread.join();
++    }
++    state->trust.save();
++    auto vkd = state->vkd();
++    vkd->vkDestroyCommandPool(vkd->device(), state->pool, nullptr);
++    vkd->vkDestroySemaphore(vkd->device(), state->timeline, nullptr);
++    for (auto& entry : state->files) {
++      ::close(entry.second.fd);
++    }
++    m_linux = nullptr;
++    m_device = nullptr;
++    delete state;
++  }
++
++  bool RtxIo::openFile(const char* filename, Handle* handle) {
++    LinuxState* state = m_linux;
++    if (state == nullptr || filename == nullptr || handle == nullptr) {
++      return false;
++    }
++    std::lock_guard<std::mutex> lock(state->mutex);
++    auto it = state->files.find(filename);
++    if (it == state->files.end()) {
++      const int fd = ::open(filename, O_RDONLY | O_CLOEXEC);
++      if (fd < 0) {
++        Logger::err(str::format("RTX IO open file ", filename, " failed: errno ", errno));
++        return false;
++      }
++      LinuxState::File file { fd, filename, 0 };
++      struct stat st = {};
++      if (::fstat(fd, &st) == 0) {
++        std::error_code ec;
++        const std::string canonical = std::filesystem::weakly_canonical(filename, ec).string();
++        const std::string& name = ec ? file.path : canonical;
++        const uint64_t meta[4] = { uint64_t(st.st_size), uint64_t(st.st_mtim.tv_sec),
++                                   uint64_t(st.st_mtim.tv_nsec), uint64_t(st.st_ino) };
++        file.identity = XXH64(meta, sizeof(meta), XXH64(name.data(), name.size(), 0x52545849u));
++      }
++      it = state->files.emplace(filename, file).first;
++      state->identityByFd[fd] = file.identity;
++    }
++    // The handle is the descriptor; files stay open until release(), like
++    // rtxio.dll's file cache, because readers do not close what they open.
++    *handle = reinterpret_cast<Handle>(static_cast<intptr_t>(it->second.fd));
++    return true;
++  }
++
++  bool RtxIo::closeFile(const Handle) {
++    return true;
++  }
++
++  bool RtxIo::enqueueWait(const Rc<RtxSemaphore>&, uint64_t) {
++    Logger::err("RTX IO (Linux): enqueueWait is not supported.");
++    return false;
++  }
++
++  bool RtxIo::enqueueSignal(const Rc<RtxSemaphore>&, uint64_t) {
++    Logger::err("RTX IO (Linux): enqueueSignal is not supported.");
++    return false;
++  }
++
++  uint64_t RtxIo::enqueueRead(const ImageDest& dst, const FileSource& src) {
++    LinuxState* state = m_linux;
++    if (state == nullptr || dst.image == nullptr || dst.count == 0) {
++      return 0;
++    }
++    const auto& info = dst.image->info();
++    if (dst.startMip + dst.count > info.mipLevels || dst.startSlice >= info.numLayers) {
++      Logger::err("RTX IO: image read outside the destination image.");
++      return 0;
++    }
++    LinuxState::Request r;
++    r.fd = static_cast<int>(reinterpret_cast<intptr_t>(src.file));
++    r.offset = src.offset;
++    r.size = src.size;
++    r.compressed = src.isCompressed;
++    r.hasCrc = src.hasCrc32;
++    r.crc = src.crc32;
++    r.image = dst.image;
++    r.slice = dst.startSlice;
++    r.startMip = dst.startMip;
++    r.mipCount = dst.count;
++    for (uint32_t m = 0; m < dst.count; ++m) {
++      r.expectedSize += imageLevelSize(info, dst.startMip + m);
++    }
++    if (!r.compressed && r.size < r.expectedSize) {
++      Logger::err("RTX IO: uncompressed source is shorter than the image data it fills.");
++      return 0;
++    }
++
++    std::unique_lock<std::mutex> lock(state->mutex);
++    auto id = state->identityByFd.find(r.fd);
++    r.fileIdentity = id != state->identityByFd.end() ? id->second : 0;
++    // The image is written only by RTX IO until its syncpoint completes; it is
++    // left in SHADER_READ_ONLY_OPTIMAL, which is what DXVK tracks from now on.
++    dst.image->setLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
++    state->pendingBytes += r.size;
++    state->pending.push_back(std::move(r));
++    const uint64_t syncpt = state->nextValue;
++    if (state->pendingBytes >= memoryBudgetMB() * 1024 * 1024) {
++      state->submitPending(lock);
++    }
++    return syncpt;
++  }
++
++  uint64_t RtxIo::enqueueRead(const BufferDest& dst, const FileSource& src) {
++    LinuxState* state = m_linux;
++    if (state == nullptr || dst.buffer == nullptr) {
++      return 0;
++    }
++    if (dst.offset + dst.size > dst.buffer->info().size) {
++      Logger::err("RTX IO destination buffer region overrun.");
++      return 0;
++    }
++    LinuxState::Request r;
++    r.fd = static_cast<int>(reinterpret_cast<intptr_t>(src.file));
++    r.offset = src.offset;
++    r.size = src.size;
++    r.compressed = src.isCompressed;
++    r.hasCrc = src.hasCrc32;
++    r.crc = src.crc32;
++    r.buffer = dst.buffer;
++    r.bufferOffset = dst.offset;
++    r.expectedSize = dst.size;
++    if (!r.compressed && r.size < r.expectedSize) {
++      Logger::err("RTX IO: uncompressed source is shorter than the buffer region it fills.");
++      return 0;
++    }
++
++    std::unique_lock<std::mutex> lock(state->mutex);
++    auto id = state->identityByFd.find(r.fd);
++    r.fileIdentity = id != state->identityByFd.end() ? id->second : 0;
++    state->pendingBytes += r.size;
++    state->pending.push_back(std::move(r));
++    const uint64_t syncpt = state->nextValue;
++    if (state->pendingBytes >= memoryBudgetMB() * 1024 * 1024) {
++      state->submitPending(lock);
++    }
++    return syncpt;
++  }
++
++  uint64_t RtxIo::queryNextSyncpt() const {
++    if (m_linux == nullptr) {
++      return kUnknownSyncpt;
++    }
++    std::lock_guard<std::mutex> lock(m_linux->mutex);
++    return m_linux->nextValue;
++  }
++
++  bool RtxIo::isComplete(uint64_t syncpt) const {
++    if (syncpt == kUnknownSyncpt || m_linux == nullptr) {
++      return false;
++    }
++    return m_linux->completed.load(std::memory_order_acquire) >= syncpt;
++  }
++
++  bool RtxIo::hasFailed(const DxvkResource* resource) const {
++    if (m_linux == nullptr || resource == nullptr) {
++      return false;
++    }
++    std::lock_guard<std::mutex> lock(m_linux->mutex);
++    return m_linux->failed.find(resource) != m_linux->failed.end();
++  }
++
++  bool RtxIo::flush(bool async) {
++    ScopedCpuProfileZone();
++    LinuxState* state = m_linux;
++    if (state == nullptr || m_device == nullptr) {
++      return false;
++    }
++    std::unique_lock<std::mutex> lock(state->mutex);
++    if (async) {
++      if (state->pending.empty()) {
++        return true;
++      }
++      const uint32_t framesSinceFlush = m_device->getCurrentFrameId() - state->lastFlushFrame;
++      // Too little data dispatched too often: wait for more (as rtxio.dll does).
++      if (state->pendingBytes < kSmallBatchSize && framesSinceFlush < kSmallBatchPeriod) {
++        return false;
++      }
++    }
++    bool ok = true;
++    if (!state->pending.empty()) {
++      ok = state->submitPending(lock);
++    }
++    state->lastFlushFrame = m_device->getCurrentFrameId();
++    if (!async) {
++      const uint64_t target = state->nextValue - 1;
++      state->completedCond.wait(lock, [state, target] {
++        return state->completed.load() >= target || state->stop.load();
++      });
++    }
++    return ok;
++  }
++
++  void RtxIo::lockQueue(const DxvkDeviceQueue&) {
++    if (m_device != nullptr) {
++      m_device->lockSubmissionUnsynchronized();
++    }
++  }
++
++  void RtxIo::unlockQueue(const DxvkDeviceQueue&) {
++    if (m_device != nullptr) {
++      m_device->unlockSubmission();
++    }
++  }
++
++  void RtxIo::OnEvent(uint32_t, const void*, void*) { }
++  void RtxIo::updateMemoryStats(int64_t) { }
++
++  void RtxIo::sweep() {
++    if (m_linux != nullptr) {
++      m_linux->trust.save();
++    }
++  }
++
++  void RtxIo::dumpStats() const {
++    const Stats s = stats();
++    Logger::info(str::format("RTX IO: ", s.requests, " requests (GPU ", s.gpuDecodedRequests,
++      ", CPU ", s.cpuDecodedRequests, ", uncompressed ", s.uncompressedRequests, ", failed ",
++      s.failedRequests, "), ", s.inputBytes, " B in, ", s.outputBytes, " B out, ", s.batches, " batches, ",
++      s.trustedBlobs, " trusted blobs"));
++  }
++
++  // Records the barriers and copies that move one request's data into its destination.
++  void RtxIo::LinuxState::recordRequest(VkCommandBuffer cmd, const Batch& batch, Request& r) {
++    auto vk = vkd();
++    const Rc<DxvkBuffer>& source = r.dataInScratch ? batch.scratch : batch.staging;
++    const DxvkBufferSliceHandle src = source->getSliceHandle();
++
++    if (r.buffer != nullptr) {
++      const DxvkBufferSliceHandle dst = r.buffer->getSliceHandle();
++      VkBufferCopy region = { src.offset + r.dataOffset, dst.offset + r.bufferOffset, r.expectedSize };
++      vk->vkCmdCopyBuffer(cmd, src.handle, dst.handle, 1, &region);
++      return;
++    }
++
++    const auto& info = r.image->info();
++    const VkImageAspectFlags aspect = imageFormatInfo(info.format)->aspectMask;
++    VkImageMemoryBarrier toDst = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
++    toDst.srcAccessMask = 0;
++    toDst.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
++    toDst.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
++    toDst.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
++    toDst.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
++    toDst.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
++    toDst.image = r.image->handle();
++    toDst.subresourceRange = { aspect, r.startMip, r.mipCount, r.slice, 1 };
++    vk->vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
++                             0, 0, nullptr, 0, nullptr, 1, &toDst);
++
++    std::vector<VkBufferImageCopy> regions;
++    VkDeviceSize offset = src.offset + r.dataOffset;
++    for (uint32_t m = 0; m < r.mipCount; ++m) {
++      const uint32_t level = r.startMip + m;
++      VkBufferImageCopy region = {};
++      region.bufferOffset = offset;
++      region.imageSubresource = { aspect, level, r.slice, 1 };
++      region.imageExtent = util::computeMipLevelExtent(info.extent, level);
++      regions.push_back(region);
++      offset += imageLevelSize(info, level);
++    }
++    vk->vkCmdCopyBufferToImage(cmd, src.handle, r.image->handle(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
++                               uint32_t(regions.size()), regions.data());
++
++    VkImageMemoryBarrier toRead = toDst;
++    toRead.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
++    toRead.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
++    toRead.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
++    toRead.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
++    vk->vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
++                             0, 0, nullptr, 0, nullptr, 1, &toRead);
++  }
++
++  VkCommandBuffer RtxIo::LinuxState::acquireCommandBuffer() {
++    {
++      std::lock_guard<std::mutex> lock(mutex);
++      if (!freeCmds.empty()) {
++        VkCommandBuffer cmd = freeCmds.front();
++        freeCmds.pop_front();
++        return cmd;
++      }
++    }
++    // The pool is used only under submitMutex, so allocation needs no other lock.
++    auto vk = vkd();
++    VkCommandBufferAllocateInfo allocInfo = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
++    allocInfo.commandPool = pool;
++    allocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
++    allocInfo.commandBufferCount = 1;
++    VkCommandBuffer cmd = VK_NULL_HANDLE;
++    if (vk->vkAllocateCommandBuffers(vk->device(), &allocInfo, &cmd) != VK_SUCCESS) {
++      return VK_NULL_HANDLE;
++    }
++    return cmd;
++  }
++
++  bool RtxIo::LinuxState::submitPending(std::unique_lock<std::mutex>& lock) {
++    if (pending.empty()) {
++      return true;
++    }
++    // Lock order: submitMutex, then mutex. Batches are built one at a time so
++    // they reach the queue in timeline order.
++    lock.unlock();
++    std::unique_lock<std::mutex> submitLock(submitMutex);
++    lock.lock();
++    if (pending.empty()) {
++      return true;  // another thread submitted them
++    }
++    Batch batch;
++    batch.value = nextValue++;
++    batch.requests = std::move(pending);
++    pending.clear();
++    pendingBytes = 0;
++    lock.unlock();
++
++    const bool ok = buildAndSubmit(batch);
++
++    lock.lock();
++    for (const Request& r : batch.requests) {
++      if (r.failed) {
++        markFailedLocked(r);
++      }
++    }
++    stats.batches++;
++    inFlight.push_back(std::move(batch));
++    inFlightCond.notify_all();
++    return ok;
++  }
++
++  // Signals a batch that never got its own command buffer: an empty submit
++  // keeps the timeline in order behind earlier batches.
++  void RtxIo::LinuxState::finishUnsubmitted(Batch& batch) {
++    for (Request& r : batch.requests) {
++      r.failed = true;
++    }
++    batch.staging = nullptr;
++    batch.scratch = nullptr;
++    batch.readback = nullptr;
++    auto vk = vkd();
++    VkTimelineSemaphoreSubmitInfo timelineInfo = { VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO };
++    timelineInfo.signalSemaphoreValueCount = 1;
++    timelineInfo.pSignalSemaphoreValues = &batch.value;
++    VkSubmitInfo submit = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
++    submit.pNext = &timelineInfo;
++    submit.signalSemaphoreCount = 1;
++    submit.pSignalSemaphores = &timeline;
++    device->lockSubmissionUnsynchronized();
++    const VkResult result = vk->vkQueueSubmit(queue.queueHandle, 1, &submit, VK_NULL_HANDLE);
++    device->unlockSubmission();
++    if (result != VK_SUCCESS) {
++      // The queue is unusable (device lost): nothing can signal any more.
++      batch.signalledOnHost = true;
++    }
++    batch.submitted = Clock::now();
++  }
++
++  // Builds one batch (outside the state mutex, under submitMutex) and submits it.
++  bool RtxIo::LinuxState::buildAndSubmit(Batch& batch) {
++    std::vector<Request>& requests = batch.requests;
++    Stats local;
++
++    // 1. Read the sources.
++    auto start = Clock::now();
++    parallelFor(requests.size(), [&](size_t i) {
++      Request& r = requests[i];
++      r.source.resize(r.size);
++      size_t done = 0;
++      while (done < r.size) {
++        const ssize_t got = ::pread(r.fd, r.source.data() + done, r.size - done, off_t(r.offset + done));
++        if (got <= 0) {
++          break;
++        }
++        done += size_t(got);
++      }
++      if (done != r.size) {
++        Logger::err(str::format("RTX IO: short read (", done, " of ", r.size, " bytes)."));
++        r.failed = true;
++      }
++    });
++    local.readNs = nsSince(start);
++
++    // 2.-3. Parse, hash and choose the decoder.
++    start = Clock::now();
++    parallelFor(requests.size(), [&](size_t i) {
++      Request& r = requests[i];
++      if (r.failed || !r.compressed) {
++        r.decode = Decode::Raw;
++        return;
++      }
++      std::string error;
++      if (!parseStream(r.source.data(), r.size, r.expectedSize, r.pages, error)) {
++        Logger::err(str::format("RTX IO: rejected a corrupt GDeflate stream: ", error));
++        r.failed = true;
++        return;
++      }
++      r.decode = Decode::Cpu;
++      if (!gpuDecode || !r.hasCrc || r.fileIdentity == 0) {
++        return;
++      }
++      const bool pagesFit = std::all_of(r.pages.begin(), r.pages.end(),
++                                        [](const Page& p) { return p.srcSize <= kMaxGpuCompressedPage; });
++      if (!pagesFit) {
++        return;
++      }
++      const uint64_t placement[4] = { r.offset, r.size, r.expectedSize, r.crc };
++      r.trustKey = XXH64(placement, sizeof(placement), r.fileIdentity);
++      r.sourceHash = XXH64(r.source.data(), r.size, 0);
++      if (trust.contains(r.trustKey, r.sourceHash)) {
++        r.decode = Decode::Gpu;
++      }
++    });
++    local.parseNs = nsSince(start);
++
++    // 4. CPU decoding, checked against the package CRC-32. Large blobs use all
++    //    workers each (one after another), small blobs one worker each in parallel.
++    start = Clock::now();
++    constexpr size_t kLargeBlob = 8u << 20;
++    auto decodeOnCpu = [&](Request& r, uint32_t workers) {
++      r.decoded.resize(r.expectedSize);
++      if (!rtxio_gdeflate::decompress(r.source.data(), r.size, r.decoded.data(), r.expectedSize, workers) ||
++          (r.hasCrc && rtxio_gdeflate::crc32(r.decoded.data(), r.expectedSize) != r.crc)) {
++        Logger::err("RTX IO: GDeflate data failed to decode or failed its checksum (CPU).");
++        r.failed = true;
++        return;
++      }
++      if (r.trustKey != 0) {
++        trust.insert(r.trustKey, r.sourceHash);
++      }
++      std::vector<uint8_t>().swap(r.source);
++    };
++    for (Request& r : requests) {
++      if (!r.failed && r.decode == Decode::Cpu && r.expectedSize >= kLargeBlob) {
++        decodeOnCpu(r, workerCount());
++      }
++    }
++    parallelFor(requests.size(), [&](size_t i) {
++      Request& r = requests[i];
++      if (!r.failed && r.decode == Decode::Cpu && r.expectedSize < kLargeBlob) {
++        decodeOnCpu(r, 1);
++      }
++    });
++    local.cpuDecodeNs = nsSince(start);
++
++    // 5. Staging layout and upload.
++    start = Clock::now();
++    VkDeviceSize stagingSize = 0;
++    VkDeviceSize scratchSize = 0;
++    bool anyVerify = false;
++    for (Request& r : requests) {
++      local.requests++;
++      local.inputBytes += r.size;
++      if (r.failed) {
++        continue;
++      }
++      r.stagingOffset = stagingSize;
++      switch (r.decode) {
++        case Decode::Raw:
++          local.uncompressedRequests++;
++          stagingSize = alignUp(stagingSize + r.expectedSize, kStagingAlignment);
++          r.dataOffset = r.stagingOffset;
++          break;
++        case Decode::Cpu:
++          local.cpuDecodedRequests++;
++          stagingSize = alignUp(stagingSize + r.expectedSize, kStagingAlignment);
++          r.dataOffset = r.stagingOffset;
++          break;
++        case Decode::Gpu:
++          local.gpuDecodedRequests++;
++          stagingSize = alignUp(stagingSize + r.size, kStagingAlignment);
++          r.dataInScratch = true;
++          r.dataOffset = scratchSize;
++          scratchSize = alignUp(scratchSize + r.expectedSize, kStagingAlignment);
++          r.verifyOnGpuCompletion = verify;
++          anyVerify |= verify;
++          break;
++      }
++    }
++
++    auto failScratchRequests = [&] {
++      for (Request& r : requests) {
++        if (r.dataInScratch) {
++          r.failed = true;
++        }
++      }
++    };
++
++    if (stagingSize > 0) {
++      DxvkBufferCreateInfo stagingInfo = {};
++      stagingInfo.size = stagingSize;
++      stagingInfo.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
++      stagingInfo.stages = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_HOST_BIT;
++      stagingInfo.access = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_HOST_WRITE_BIT;
++      batch.staging = device->createBuffer(stagingInfo,
++        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
++        DxvkMemoryStats::Category::RTXBuffer, "RTX IO staging");
++    }
++    uint8_t* staging = batch.staging != nullptr ? static_cast<uint8_t*>(batch.staging->mapPtr(0)) : nullptr;
++    if (stagingSize > 0 && staging == nullptr) {
++      Logger::err("RTX IO: failed to allocate the staging buffer.");
++      finishUnsubmitted(batch);
++      local.stagingNs = nsSince(start);
++      std::lock_guard<std::mutex> lock(mutex);
++      stats += local;
++      return false;
++    }
++    if (scratchSize > 0) {
++      // The GPU decompresses into video memory (decompressing straight into
++      // host memory measured >10x slower). Checked output is copied to a
++      // host-cached buffer for the CRC.
++      DxvkBufferCreateInfo scratchInfo = {};
++      scratchInfo.size = scratchSize;
++      scratchInfo.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
++      scratchInfo.stages = VK_PIPELINE_STAGE_TRANSFER_BIT;
++      scratchInfo.access = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
++      batch.scratch = device->createBuffer(scratchInfo, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
++        DxvkMemoryStats::Category::RTXBuffer, "RTX IO decompression");
++      if (batch.scratch != nullptr && anyVerify) {
++        DxvkBufferCreateInfo readbackInfo = {};
++        readbackInfo.size = scratchSize;
++        readbackInfo.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
++        readbackInfo.stages = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_HOST_BIT;
++        readbackInfo.access = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_HOST_READ_BIT;
++        batch.readback = device->createBuffer(readbackInfo,
++          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
++          DxvkMemoryStats::Category::RTXBuffer, "RTX IO verification");
++        if (batch.readback == nullptr) {
++          Logger::err("RTX IO: failed to allocate the verification buffer.");
++          batch.scratch = nullptr;
++        }
++      }
++      if (batch.scratch == nullptr) {
++        Logger::err("RTX IO: failed to allocate the decompression buffer.");
++        failScratchRequests();
++      }
++    }
++    // Sequential writes only: staging memory may be write-combined.
++    parallelFor(requests.size(), [&](size_t i) {
++      Request& r = requests[i];
++      if (r.failed) {
++        return;
++      }
++      const std::vector<uint8_t>& bytes = r.decode == Decode::Cpu ? r.decoded : r.source;
++      const size_t count = r.decode == Decode::Gpu ? r.size : r.expectedSize;
++      std::memcpy(staging + r.stagingOffset, bytes.data(), count);
++    });
++    for (Request& r : requests) {
++      // The bytes are in staging now; GPU requests keep their pages.
++      std::vector<uint8_t>().swap(r.source);
++      std::vector<uint8_t>().swap(r.decoded);
++    }
++    local.stagingNs = nsSince(start);
++
++    // 6. Record and submit.
++    start = Clock::now();
++    std::vector<VkDecompressMemoryRegionNV> gpuRegions;
++    if (batch.scratch != nullptr) {
++      const VkDeviceAddress srcBase = batch.staging->getDeviceAddress();
++      const VkDeviceAddress dstBase = batch.scratch->getDeviceAddress();
++      for (const Request& r : requests) {
++        if (!r.dataInScratch || r.failed) {
++          continue;
++        }
++        for (const Page& page : r.pages) {
++          VkDecompressMemoryRegionNV region = {};
++          region.srcAddress = srcBase + r.stagingOffset + page.srcOffset;
++          region.dstAddress = dstBase + r.dataOffset + page.dstOffset;
++          region.compressedSize = page.srcSize;
++          region.decompressedSize = page.dstSize;
++          region.decompressionMethod = VK_MEMORY_DECOMPRESSION_METHOD_GDEFLATE_1_0_BIT_NV;
++          gpuRegions.push_back(region);
++        }
++      }
++    }
++    local.gpuPages = gpuRegions.size();
++
++    const bool anyWork = std::any_of(requests.begin(), requests.end(), [](const Request& r) { return !r.failed; });
++    VkCommandBuffer cmd = anyWork ? acquireCommandBuffer() : VK_NULL_HANDLE;
++    if (cmd == VK_NULL_HANDLE) {
++      if (anyWork) {
++        Logger::err("RTX IO: failed to allocate a command buffer.");
++      }
++      finishUnsubmitted(batch);
++      local.submitNs = nsSince(start);
++      std::lock_guard<std::mutex> lock(mutex);
++      stats += local;
++      return !anyWork;
++    }
++
++    auto vk = vkd();
++    batch.cmd = cmd;
++    vk->vkResetCommandBuffer(cmd, 0);
++    VkCommandBufferBeginInfo begin = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
++    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
++    vk->vkBeginCommandBuffer(cmd, &begin);
++
++    if (!gpuRegions.empty()) {
++      // Host writes to the staging buffer are visible to the device at submit.
++      for (size_t first = 0; first < gpuRegions.size(); first += kRegionsPerCall) {
++        const uint32_t count = uint32_t(std::min<size_t>(kRegionsPerCall, gpuRegions.size() - first));
++        vk->vkCmdDecompressMemoryNV(cmd, count, gpuRegions.data() + first);
++      }
++      VkMemoryBarrier barrier = { VK_STRUCTURE_TYPE_MEMORY_BARRIER };
++      barrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
++      barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
++      vk->vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
++                               0, 1, &barrier, 0, nullptr, 0, nullptr);
++      if (batch.readback != nullptr) {
++        const DxvkBufferSliceHandle src = batch.scratch->getSliceHandle();
++        const DxvkBufferSliceHandle dst = batch.readback->getSliceHandle();
++        const VkBufferCopy region = { src.offset, dst.offset, scratchSize };
++        vk->vkCmdCopyBuffer(cmd, src.handle, dst.handle, 1, &region);
++        VkMemoryBarrier toHost = { VK_STRUCTURE_TYPE_MEMORY_BARRIER };
++        toHost.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
++        toHost.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
++        vk->vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
++                                 0, 1, &toHost, 0, nullptr, 0, nullptr);
++      }
++    }
++    for (Request& r : requests) {
++      if (!r.failed) {
++        recordRequest(cmd, batch, r);
++        local.outputBytes += r.expectedSize;
++      }
++    }
++    VkMemoryBarrier done = { VK_STRUCTURE_TYPE_MEMORY_BARRIER };
++    done.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
++    done.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT;
++    vk->vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
++                             0, 1, &done, 0, nullptr, 0, nullptr);
++    vk->vkEndCommandBuffer(cmd);
++
++    VkTimelineSemaphoreSubmitInfo timelineInfo = { VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO };
++    timelineInfo.signalSemaphoreValueCount = 1;
++    timelineInfo.pSignalSemaphoreValues = &batch.value;
++    VkSubmitInfo submit = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
++    submit.pNext = &timelineInfo;
++    submit.commandBufferCount = 1;
++    submit.pCommandBuffers = &cmd;
++    submit.signalSemaphoreCount = 1;
++    submit.pSignalSemaphores = &timeline;
++
++    // The graphics queue is shared with DXVK's submission thread.
++    device->lockSubmissionUnsynchronized();
++    const VkResult result = vk->vkQueueSubmit(queue.queueHandle, 1, &submit, VK_NULL_HANDLE);
++    device->unlockSubmission();
++    batch.submitted = Clock::now();
++    local.submitNs = nsSince(start);
++    if (result != VK_SUCCESS) {
++      Logger::err(str::format("RTX IO: queue submission failed: ", result));
++      {
++        std::lock_guard<std::mutex> lock(mutex);
++        freeCmds.push_back(cmd);
++      }
++      batch.cmd = VK_NULL_HANDLE;
++      local.outputBytes = 0;
++      finishUnsubmitted(batch);
++      std::lock_guard<std::mutex> lock(mutex);
++      stats += local;
++      return false;
++    }
++    std::lock_guard<std::mutex> lock(mutex);
++    stats += local;
++    return true;
++  }
++
++  // Waits for batches in submission order, verifies GPU output and publishes completion.
++  void RtxIo::LinuxState::completionLoop() {
++    auto vk = vkd();
++    while (true) {
++      Batch* batch = nullptr;
++      {
++        std::unique_lock<std::mutex> lock(mutex);
++        inFlightCond.wait(lock, [this] { return stop.load() || !inFlight.empty(); });
++        if (inFlight.empty()) {
++          return;  // stop requested and nothing left
++        }
++        batch = &inFlight.front();  // only this thread pops; deque push_back keeps it valid
++      }
++      VkResult wait = VK_SUCCESS;
++      if (!batch->signalledOnHost) {
++        VkSemaphoreWaitInfo waitInfo = { VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO };
++        waitInfo.semaphoreCount = 1;
++        waitInfo.pSemaphores = &timeline;
++        waitInfo.pValues = &batch->value;
++        do {
++          wait = vk->vkWaitSemaphores(vk->device(), &waitInfo, 100'000'000ull);
++        } while (wait == VK_TIMEOUT);
++        if (wait != VK_SUCCESS) {
++          Logger::err(str::format("RTX IO: waiting for a batch failed: ", wait));
++        }
++      }
++      const uint64_t gpuNs = nsSince(batch->submitted);
++
++      const auto verifyStart = Clock::now();
++      std::vector<const Request*> rejected;
++      if (wait == VK_SUCCESS && batch->readback != nullptr) {
++        const uint8_t* data = static_cast<const uint8_t*>(batch->readback->mapPtr(0));
++        for (const Request& r : batch->requests) {
++          if (!r.verifyOnGpuCompletion || r.failed || data == nullptr) {
++            continue;
++          }
++          if (rtxio_gdeflate::crc32(data + r.dataOffset, r.expectedSize) != r.crc) {
++            Logger::err("RTX IO: data decompressed on the GPU failed its checksum.");
++            rejected.push_back(&r);
++          }
++        }
++      } else if (wait != VK_SUCCESS) {
++        for (const Request& r : batch->requests) {
++          if (!r.failed) {
++            rejected.push_back(&r);
++          }
++        }
++      }
++      const uint64_t verifyNs = nsSince(verifyStart);
++
++      {
++        std::lock_guard<std::mutex> lock(mutex);
++        for (const Request* r : rejected) {
++          markFailedLocked(*r);
++        }
++        if (batch->cmd != VK_NULL_HANDLE) {
++          freeCmds.push_back(batch->cmd);
++        }
++        stats.gpuWaitNs += gpuNs;
++        stats.verifyNs += verifyNs;
++        completed.store(batch->value, std::memory_order_release);
++        inFlight.pop_front();  // releases staging, scratch and destination references
++      }
++      completedCond.notify_all();
++    }
++  }
++
++}
+diff --git a/src/dxvk/rtx_render/rtx_texture.cpp b/src/dxvk/rtx_render/rtx_texture.cpp
+index d34c0eb..a65d374 100644
+--- a/src/dxvk/rtx_render/rtx_texture.cpp
++++ b/src/dxvk/rtx_render/rtx_texture.cpp
+@@ -70,6 +70,7 @@ namespace dxvk {
+         const bool isTail = mipLevels_end - n <= tailMipLevels;
+ 
+         assetData->placement(layer, 0, n, src.offset, src.size);
++        src.hasCrc32 = assetData->checksum(layer, 0, n, src.crc32);
+ 
+         dst.startMip = n - mipLevels_begin;
+         dst.count = isTail ? tailMipLevels : 1;
+diff --git a/src/dxvk/rtx_render/rtx_texture_manager.cpp b/src/dxvk/rtx_render/rtx_texture_manager.cpp
+index 32257e1..a739c09 100644
+--- a/src/dxvk/rtx_render/rtx_texture_manager.cpp
++++ b/src/dxvk/rtx_render/rtx_texture_manager.cpp
+@@ -624,9 +624,9 @@ namespace dxvk {
+     explicit AsyncRunner_RTXIO(const Rc<DxvkDevice>& device)
+       : m_device{ device }
+       , m_requiresShutdown{ false }
+-      , m_thread{ dxvk::thread{ [this] { this->asyncLoop(); } } }
+       , m_texturesToProcess_count{ 0 }
+       , m_requiresSyncFlush{ false }
++      , m_thread{ dxvk::thread{ [this] { this->asyncLoop(); } } }
+     {
+       m_thread.set_priority(ThreadPriority::Lowest);
+     }
+@@ -751,6 +751,14 @@ namespace dxvk {
+           return false;
+         }
+         Rc<ManagedTexture>& tex = ready.dstTexture;
++        if (!ready.failed && RtxIo::get().hasFailed(ready.rtxioDst->image().ptr())) {
++          // The read completed, but its data was rejected (corrupt or failing its checksum).
++          Logger::err(str::format("RTX IO rejected the data of texture: ", tex->m_assetData->info().filename));
++          if (tex->m_state == ManagedTexture::State::kQueuedForUpload) {
++            tex->m_state = ManagedTexture::State::kFailed;
++          }
++          return true;
++        }
+         if (ready.failed || tex->m_state != ManagedTexture::State::kQueuedForUpload) {
+           return true;
+         }
+@@ -799,7 +807,6 @@ namespace dxvk {
+   private:
+     Rc<DxvkDevice>                  m_device;
+     std::atomic<bool>               m_requiresShutdown;
+-    dxvk::thread                    m_thread;
+ 
+     dxvk::mutex                     m_texturesToProcess_mutex;
+     dxvk::condition_variable        m_texturesToProcess_cond;
+@@ -810,6 +817,9 @@ namespace dxvk {
+     std::vector<ReadyToCopy_RTXIO>  m_waitingList;
+ 
+     bool m_requiresSyncFlush; // read-write only from a client thread
++
++    // NV-DXVK: declared last so the worker thread starts after the members it uses are constructed.
++    dxvk::thread                    m_thread;
+   };
+ #endif
+ 
+diff --git a/src/vulkan/vulkan_loader.h b/src/vulkan/vulkan_loader.h
+index 54303f8..aecc628 100644
+--- a/src/vulkan/vulkan_loader.h
++++ b/src/vulkan/vulkan_loader.h
+@@ -386,6 +386,10 @@ namespace dxvk::vk {
+     VULKAN_FN(vkCmdDrawIndexedIndirectCountKHR);
+     #endif
+     
++    #ifdef VK_NV_memory_decompression
++    VULKAN_FN(vkCmdDecompressMemoryNV);
++    #endif
++
+     #ifdef VK_NV_low_latency2
+     VULKAN_FN(vkSetLatencySleepModeNV);
+     VULKAN_FN(vkLatencySleepNV);
