@@ -80,6 +80,38 @@ def main():
     json.dump(result, open(os.path.join(out, "metrics.json"), "w"), indent=2)
     for k, v in result.items():
         print(f"{k:24s} {v}")
+    sys.exit(check(result))
+
+
+def check(r):
+    """Pass criteria (stage 5). Measured at 1280x720 on the RTX 5090: Balanced 38.57 dB static,
+    36.8 dB orbit; TAA-U at the same 0.5 scale 37.95 / 33.9 dB. The independent upscaler has to
+    beat the built-in TAA-U fallback at the same input resolution (otherwise it adds nothing),
+    keep the preset order and not blur the image. Absolute limits leave headroom."""
+    fails = []
+    def psnr(n):
+        return r.get(n, {}).get("psnr_vs_native_db")
+    for n, v in r.items():
+        if v.get("errors", 0):
+            fails.append(f"{n}: {v['errors']} errors in the runtime log")
+    for n, limit in (("tue_static", 36.0), ("tue_orbit", 34.0)):
+        if psnr(n) is None or psnr(n) < limit:
+            fails.append(f"{n}: PSNR {psnr(n)} < {limit} dB")
+    for motion in ("static", "orbit"):
+        a, b = psnr(f"tue_{motion}"), psnr(f"taau_{motion}")
+        if a is None or b is None or a < b:
+            fails.append(f"{motion}: temporal upscaler {a} dB not better than TAA-U {b} dB")
+    q, bal, up = psnr("tue_quality_static"), psnr("tue_static"), psnr("tue_ultraperf_static")
+    if None in (q, bal, up) or not (q >= bal >= up):
+        fails.append(f"preset order Quality {q} >= Balanced {bal} >= UltraPerf {up} broken")
+    for n in ("tue_static", "tue_orbit", "tue_quality_static", "tue_ultraperf_static"):
+        s = r.get(n, {}).get("sharpness_ratio")
+        if s is None or s < 0.9:
+            fails.append(f"{n}: sharpness ratio {s} < 0.9")
+    for f in fails:
+        print("FAIL " + f)
+    print("Upscaler evaluation: " + ("PASS" if not fails else f"FAIL ({len(fails)})"))
+    return 1 if fails else 0
 
 
 if __name__ == "__main__":

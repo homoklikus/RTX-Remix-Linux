@@ -32,6 +32,12 @@ step aftermath_linux   "$N/run_aftermath_linux_test.sh"
 step dlfg              "$N/run_dlfg_test.sh" 600
 step toolkit            "$ROOT/tools/tests/run_toolkit_regression.sh"
 step aftermath_kit     "$ROOT/tools/tests/run_aftermath_kit_check.sh"
+# Stage 5: independent NRC, temporal upscaler, offline crash reports, HdRemix hot reload.
+step nrc_linux         bash -c '"$0/tools/native/build_nrc_linux_test.sh" && "$0/.data/native/dxvk-core/nrc_linux_test"' "$ROOT"
+step nrc_eval          "$ROOT/tools/tests/run_nrc_evaluation.sh" "$RTX_TEST_RUN_DIR/nrc-eval"
+step upscaler_eval     "$ROOT/tools/tests/run_upscaler_evaluation.sh" "$RTX_TEST_RUN_DIR/upscaler-eval"
+step privacy           "$ROOT/tools/tests/run_privacy_check.sh"
+step hdremix_hotreload "$ROOT/tools/tests/run_hdremix_hotreload_test.sh"
 
 # Kit unit tests of every extension touched by the port.
 EXTS=(lightspeed.aftermath.preload lightspeed.hdremix.renderer_settings lightspeed.hydra.remix.core
@@ -51,8 +57,16 @@ for e in "${EXTS[@]}"; do
 done
 echo
 echo "== Summary ($OUT)"
-for k in posix lifecycle offscreen hdremix_plugin asset_packages rtxio_roundtrip rtxio_gpu_probe rtxio_load aftermath_linux dlfg toolkit aftermath_kit; do
+for k in posix lifecycle offscreen hdremix_plugin asset_packages rtxio_roundtrip rtxio_gpu_probe rtxio_load aftermath_linux dlfg toolkit aftermath_kit nrc_linux nrc_eval upscaler_eval privacy hdremix_hotreload; do
   echo "$k: ${R[$k]}"
 done
 grep -E "^(remix_features|scene_features|depth|integration|rtx_|ai_settings|l10n|texture_tools|rtxio|usdg|services|comfyui) " "$OUT/toolkit.log" | sed 's/^/  /'
 echo "unit tests: $unit_ok/${#EXTS[@]} extensions passed ${unit_fail[*]:+(failed: ${unit_fail[*]})}"
+# Non-zero exit when any step or unit-test extension failed (the summary above lists which).
+failed_steps=()
+for k in "${!R[@]}"; do [[ "${R[$k]}" == rc=0* ]] || failed_steps+=("$k"); done
+if (( ${#failed_steps[@]} || ${#unit_fail[@]} )); then
+  echo "FAILED: ${failed_steps[*]} ${unit_fail[*]}"
+  exit 1
+fi
+echo "ALL PASSED"
