@@ -64,14 +64,14 @@ g++ "${CXXFLAGS[@]}" "$_ROOT/tools/native/tests/asset_package_tests.cpp" \
 # Dane: paczka zbudowana natywnym packagerem i wzorzec rozpakowany ekstraktorem
 # Windows (tools/tests/rtxio_roundtrip_test.sh; bez Wine wzorcem jest wynik
 # natywnego ekstraktora sprawdzony wzgledem danych wejsciowych).
-WORK="$RTX_REMIX_DATA_DIR/tmp/rtxio-roundtrip"
+WORK="${RTXIO_ROUNDTRIP_DIR:-${RTX_TEST_RUN_DIR:-$RTX_REMIX_DATA_DIR/tmp/test-runs/$(date +%Y%m%d-%H%M%S)}/rtxio-roundtrip}"
 if [[ ! -f "$WORK/lin/mod.pkg" ]]; then
-  RTXIO_TEST_BIG="${RTXIO_TEST_BIG:-1}" "$_ROOT/tools/tests/rtxio_roundtrip_test.sh"
+  RTXIO_ROUNDTRIP_DIR="$WORK" RTXIO_TEST_BIG="${RTXIO_TEST_BIG:-1}" "$_ROOT/tools/tests/rtxio_roundtrip_test.sh"
 fi
 REF="$WORK/out-win-win"; [[ -d "$REF" ]] || REF="$WORK/out-lin-lin"
 
 # Uszkodzona kopia: zmienione bajty w danych skompresowanych kazdego bloba.
-BAD="$WORK/bad"; rm -rf "$BAD"; mkdir -p "$BAD"
+BAD="$WORK/bad-$(date +%H%M%S)"; mkdir -p "$BAD"
 python3 - "$WORK/lin/mod.pkg" "$BAD/mod.pkg" <<'PY'
 import struct, sys
 d = bytearray(open(sys.argv[1], "rb").read())

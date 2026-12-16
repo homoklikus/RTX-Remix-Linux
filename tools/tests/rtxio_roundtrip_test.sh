@@ -20,8 +20,9 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 source "$ROOT/tools/env.sh"
 BIN="$RTX_REMIX_DATA_DIR/native/rtxio-tools/bin"
 WINBIN="${RTXIO_WIN_BIN:-$RTX_REMIX_DATA_DIR/win-install/exts/lightspeed.trex.rtxio.core/deps/rtxio/bin}"
-WORK="$RTX_REMIX_DATA_DIR/tmp/rtxio-roundtrip"
-rm -rf "$WORK"; mkdir -p "$WORK/lin" "$WORK/win"
+WORK="${RTXIO_ROUNDTRIP_DIR:-${RTX_TEST_RUN_DIR:-$RTX_REMIX_DATA_DIR/tmp/test-runs/$(date +%Y%m%d-%H%M%S)}/rtxio-roundtrip}"
+[[ -e "$WORK/lin/mod.pkg" ]] && { echo "$WORK already holds results" >&2; exit 1; }
+mkdir -p "$WORK/lin" "$WORK/win"
 big=(); [[ "${RTXIO_TEST_BIG:-0}" == "1" ]] && big=(--big)
 python3 "$ROOT/tools/tests/make_dds_fixtures.py" "$WORK/in" "${big[@]}" > "$WORK/fixtures.txt"
 find "$WORK/in" -type f | sort > "$WORK/list.txt"

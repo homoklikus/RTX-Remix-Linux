@@ -2,14 +2,14 @@
 # Regresja Toolkitu na natywnym Linuksie (testy --exec w aplikacji Kit).
 #
 # Uzycie:  tools/tests/run_toolkit_regression.sh [nazwa_testu ...]
-# Wyniki:  .data/tmp/toolkit-regression/<test>.log oraz podsumowanie na koncu.
+# Wyniki:  $RTX_TEST_RUN_DIR/toolkit-regression/<test>.log (domyslnie .data/tmp/test-runs/<czas>/), podsumowanie na koncu; wczesniejsze wyniki zostaja.
 #
 # Testy z viewportem potrzebuja sesji graficznej; skrypt przejmuje zmienne
 # DISPLAY/WAYLAND_DISPLAY z biezacej sesji albo wyszukuje sesje uzytkownika.
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 source "$ROOT/tools/env.sh"
-OUT="$RTX_REMIX_DATA_DIR/tmp/toolkit-regression"
+OUT="${TOOLKIT_REGRESSION_OUT:-${RTX_TEST_RUN_DIR:-$RTX_REMIX_DATA_DIR/tmp/test-runs/$(date +%Y%m%d-%H%M%S)}/toolkit-regression}"
 mkdir -p "$OUT"
 RUN="$ROOT/tools/run-toolkit.sh"
 T="$ROOT/tools/tests"
@@ -34,7 +34,7 @@ declare -A RESULT
 kit_exec() { # nazwa backend skrypt [dodatkowe argumenty Kitu]
   local name="$1" backend="$2" script="$3"; shift 3
   local vp="$OUT/$name"
-  rm -rf "$vp"; mkdir -p "$vp"
+  mkdir -p "$vp"
   echo "== $name (backend=$backend)"
   RTX_VP_OUT="$vp" timeout "${TEST_TIMEOUT:-900}" "$RUN" --headless \
     --/app/renderer/backend="$backend" --/crashreporter/enabled=false "$@" \

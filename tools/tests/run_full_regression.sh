@@ -7,6 +7,9 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 source "$ROOT/tools/env.sh"
 OUT="${1:-$RTX_REMIX_DATA_DIR/tmp/full-regression-$(date +%Y%m%d-%H%M)}"
 mkdir -p "$OUT/unit-tests"
+# Every test writes below this directory; nothing earlier is deleted.
+export RTX_TEST_RUN_DIR="$OUT/work"
+mkdir -p "$RTX_TEST_RUN_DIR"
 declare -A R
 step() { # name command...
   local name="$1"; shift

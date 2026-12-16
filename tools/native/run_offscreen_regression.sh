@@ -8,7 +8,7 @@ _ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 source "$_ROOT/tools/env.sh"
 
 BIN="${OFFSCREEN_BIN:-$_ROOT/.data/native/dxvk-core/remix_offscreen_render}"
-OUT="${OFFSCREEN_OUT:-$_ROOT/.data/native/tests/milestone1-renders}"
+OUT="${OFFSCREEN_OUT:-${RTX_TEST_RUN_DIR:-$RTX_REMIX_DATA_DIR/tmp/test-runs/$(date +%Y%m%d-%H%M%S)}/offscreen}"
 REF="${OFFSCREEN_REF:-$_ROOT/.data/native/reference-stage3}"
 RUNS="${OFFSCREEN_RUNS:-20}"
 VALIDATION="${VALIDATION:-1}"
@@ -28,7 +28,6 @@ for ref in offscreen-main.png offscreen-camera.png offscreen-lighting.png; do
     exit 1
   fi
 done
-rm -rf "$OUT"
 mkdir -p "$OUT/logs" "$OUT/rtx-remix/logs"
 
 export RTX_ENABLE_ASYNC_COMPILATION=0

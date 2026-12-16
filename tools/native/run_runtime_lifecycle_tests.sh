@@ -83,14 +83,13 @@ if [[ -n "${SAN_FLAGS[*]:-}" ]]; then
   export UBSAN_OPTIONS="${UBSAN_OPTIONS:-halt_on_error=1:print_stacktrace=1}"
 fi
 
-WORKROOT="$_ROOT/.data/native/tests/lifecycle"
+WORKROOT="${RTX_TEST_RUN_DIR:-$RTX_REMIX_DATA_DIR/tmp/test-runs/$(date +%Y%m%d-%H%M%S)}/lifecycle"
 if [[ -n "${NATIVE_SANITIZE:-}" && "${NATIVE_SANITIZE}" != "0" && "${NATIVE_SANITIZE}" != "false" ]]; then
   WORKROOT="${WORKROOT}-san-$(echo "$NATIVE_SANITIZE" | tr ', ' '__')"
 fi
 if [[ "$VALIDATION" != "1" ]]; then
   WORKROOT="${WORKROOT}-novalidation"
 fi
-rm -rf "$WORKROOT"
 mkdir -p "$WORKROOT"
 
 fails=0
