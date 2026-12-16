@@ -58,7 +58,7 @@ INC=(
   -I"$ROOT/.data/native/dxvk-fonts"
   -I"$ROOT/.data/native/dxvk-mdl"
 )
-DEFS=(-DNOMINMAX -D_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR -DNDEBUG)
+DEFS=(-DNOMINMAX -D_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR -DNDEBUG -DVK_ENABLE_BETA_EXTENSIONS)  # beta: as upstream meson.build (VK_NV_present_metering)
 SIMD=("${NATIVE_ARCH_FLAGS[@]}")
 
 # RTX IO na Linuksie: dekompresja paczek .pkg (GDeflate 1.0) na CPU przez

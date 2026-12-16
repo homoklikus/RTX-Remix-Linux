@@ -47,7 +47,7 @@ INC=(
   -I"$ROOT/.data/native/dxvk-fonts"
   -I"$ROOT/.data/native/dxvk-mdl"
 )
-DEFS=(-DNOMINMAX -D_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR -DNDEBUG)
+DEFS=(-DNOMINMAX -D_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR -DNDEBUG -DVK_ENABLE_BETA_EXTENSIONS)  # beta: as upstream meson.build (VK_NV_present_metering)
 # Jak w build_dxvk_native.sh: RTX IO GDeflate na CPU.
 INC+=(-I"$ROOT/.data/src/DirectStorage/GDeflate/3rdparty/libdeflate")
 DEFS+=(-DWITH_GDEFLATE_CPU)
