@@ -1,0 +1,146 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Wed, 16 Dec 2026 12:23:21 +0100
+Subject: [PATCH 45/54] Linux: GPU profile reads NVIDIA device facts from NVML
+
+Matches the Vulkan adapter to an NVML device by UUID and logs architecture,
+CUDA core count, clocks, memory and PCIe link (crash report tags too); fills
+the diagnostic core count that NVAPI provides on Windows.
+---
+ src/dxvk/rtx_render/rtx_gpu_profile_linux.cpp | 107 +++++++++++++++++-
+ 1 file changed, 106 insertions(+), 1 deletion(-)
+
+diff --git a/src/dxvk/rtx_render/rtx_gpu_profile_linux.cpp b/src/dxvk/rtx_render/rtx_gpu_profile_linux.cpp
+index c9856c0..dd8dd01 100644
+--- a/src/dxvk/rtx_render/rtx_gpu_profile_linux.cpp
++++ b/src/dxvk/rtx_render/rtx_gpu_profile_linux.cpp
+@@ -1,16 +1,119 @@
+ /*
+ * Native GPU profile implementation for Linux (without NVAPI).
+-* Uses Vulkan data (device type, memory) to select the preset.
++* Uses Vulkan data (device type, memory) to select the preset. On NVIDIA GPUs
++* the facts NVAPI provides on Windows (architecture, core count, integrated)
++* are read from NVML (libnvidia-ml.so.1, part of the driver), matched to the
++* Vulkan adapter by device UUID, together with clocks, memory and PCIe link
++* for diagnostics. NVML architecture ids differ from NVAPI ids, so they are
++* logged and reported, not fed into the NVAPI-specific RTX Spark check.
+ */
+ #include "rtx_gpu_profile.h"
+ 
+ #include "../util/log/log.h"
+ #include "../util/util_string.h"
++#include "../util/util_sentry.h"
++
++#include <dlfcn.h>
++#include <cstdio>
++#include <cstring>
+ 
+ namespace dxvk {
+ 
+ namespace {
+ GpuHardwareInfo g_hardwareInfo;
++
++// Minimal NVML declarations (stable C ABI of libnvidia-ml.so.1).
++typedef struct nvmlDevice_st* nvmlDevice_t;
++struct NvmlMemory { unsigned long long total, free, used; };
++using PFN_nvmlInit = int (*)();
++using PFN_nvmlShutdown = int (*)();
++using PFN_nvmlDeviceGetCount = int (*)(unsigned int*);
++using PFN_nvmlDeviceGetHandleByIndex = int (*)(unsigned int, nvmlDevice_t*);
++using PFN_nvmlDeviceGetUUID = int (*)(nvmlDevice_t, char*, unsigned int);
++using PFN_nvmlDeviceGetName = int (*)(nvmlDevice_t, char*, unsigned int);
++using PFN_nvmlDeviceGetArchitecture = int (*)(nvmlDevice_t, unsigned int*);
++using PFN_nvmlDeviceGetNumGpuCores = int (*)(nvmlDevice_t, unsigned int*);
++using PFN_nvmlDeviceGetMaxClockInfo = int (*)(nvmlDevice_t, int, unsigned int*);
++using PFN_nvmlDeviceGetMemoryInfo = int (*)(nvmlDevice_t, NvmlMemory*);
++using PFN_nvmlDeviceGetCurrPcieLinkGeneration = int (*)(nvmlDevice_t, unsigned int*);
++using PFN_nvmlDeviceGetCurrPcieLinkWidth = int (*)(nvmlDevice_t, unsigned int*);
++using PFN_nvmlSystemGetDriverVersion = int (*)(char*, unsigned int);
++
++const char* nvmlArchName(unsigned int a) {
++  switch (a) {
++  case 5: return "Volta"; case 6: return "Turing"; case 7: return "Ampere";
++  case 8: return "Ada"; case 9: return "Hopper"; case 10: return "Blackwell";
++  default: return "unknown";
++  }
++}
++
++// Reads NVML facts for the NVIDIA GPU whose UUID matches the Vulkan device.
++void queryNvml(const VkPhysicalDeviceIDProperties& id) {
++  void* lib = dlopen("libnvidia-ml.so.1", RTLD_NOW | RTLD_LOCAL);
++  if (!lib) {
++    Logger::info("[GpuProfile] NVML (libnvidia-ml.so.1) not available");
++    return;
++  }
++  auto sym = [lib](const char* n) { return dlsym(lib, n); };
++  auto init = reinterpret_cast<PFN_nvmlInit>(sym("nvmlInit_v2"));
++  auto shutdown = reinterpret_cast<PFN_nvmlShutdown>(sym("nvmlShutdown"));
++  auto getCount = reinterpret_cast<PFN_nvmlDeviceGetCount>(sym("nvmlDeviceGetCount_v2"));
++  auto getHandle = reinterpret_cast<PFN_nvmlDeviceGetHandleByIndex>(sym("nvmlDeviceGetHandleByIndex_v2"));
++  auto getUuid = reinterpret_cast<PFN_nvmlDeviceGetUUID>(sym("nvmlDeviceGetUUID"));
++  auto getName = reinterpret_cast<PFN_nvmlDeviceGetName>(sym("nvmlDeviceGetName"));
++  auto getArch = reinterpret_cast<PFN_nvmlDeviceGetArchitecture>(sym("nvmlDeviceGetArchitecture"));
++  auto getCores = reinterpret_cast<PFN_nvmlDeviceGetNumGpuCores>(sym("nvmlDeviceGetNumGpuCores"));
++  auto getMaxClock = reinterpret_cast<PFN_nvmlDeviceGetMaxClockInfo>(sym("nvmlDeviceGetMaxClockInfo"));
++  auto getMem = reinterpret_cast<PFN_nvmlDeviceGetMemoryInfo>(sym("nvmlDeviceGetMemoryInfo"));
++  auto getPcieGen = reinterpret_cast<PFN_nvmlDeviceGetCurrPcieLinkGeneration>(sym("nvmlDeviceGetCurrPcieLinkGeneration"));
++  auto getPcieWidth = reinterpret_cast<PFN_nvmlDeviceGetCurrPcieLinkWidth>(sym("nvmlDeviceGetCurrPcieLinkWidth"));
++  auto getDriver = reinterpret_cast<PFN_nvmlSystemGetDriverVersion>(sym("nvmlSystemGetDriverVersion"));
++  if (!init || !shutdown || !getCount || !getHandle || !getUuid || init() != 0) {
++    Logger::info("[GpuProfile] NVML could not be initialised");
++    dlclose(lib);
++    return;
++  }
++  // Vulkan deviceUUID -> NVML text form "GPU-xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx".
++  char wanted[64];
++  const uint8_t* u = id.deviceUUID;
++  std::snprintf(wanted, sizeof(wanted),
++    "GPU-%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
++    u[0], u[1], u[2], u[3], u[4], u[5], u[6], u[7], u[8], u[9], u[10], u[11], u[12], u[13], u[14], u[15]);
++  unsigned int count = 0;
++  getCount(&count);
++  bool found = false;
++  for (unsigned int i = 0; i < count && !found; ++i) {
++    nvmlDevice_t dev = nullptr;
++    char uuid[96] = {};
++    if (getHandle(i, &dev) != 0 || getUuid(dev, uuid, sizeof(uuid)) != 0 || std::strcmp(uuid, wanted) != 0)
++      continue;
++    found = true;
++    char name[96] = "?", driver[96] = "?";
++    unsigned int arch = 0, cores = 0, smClock = 0, memClock = 0, pcieGen = 0, pcieWidth = 0;
++    NvmlMemory mem {};
++    if (getName) getName(dev, name, sizeof(name));
++    if (getDriver) getDriver(driver, sizeof(driver));
++    const bool hasArch = getArch && getArch(dev, &arch) == 0;
++    const bool hasCores = getCores && getCores(dev, &cores) == 0;
++    if (getMaxClock) { getMaxClock(dev, 1 /* SM */, &smClock); getMaxClock(dev, 2 /* MEM */, &memClock); }
++    if (getMem) getMem(dev, &mem);
++    if (getPcieGen) getPcieGen(dev, &pcieGen);
++    if (getPcieWidth) getPcieWidth(dev, &pcieWidth);
++    if (hasCores)
++      g_hardwareInfo.nvapiCoreCount = cores; // diagnostics only, as on Windows
++    Logger::info(str::format("[GpuProfile] NVML: ", name, ", architecture ", hasArch ? nvmlArchName(arch) : "n/a",
++                             ", CUDA cores ", hasCores ? std::to_string(cores) : std::string("n/a"),
++                             ", max SM clock ", smClock, " MHz, max memory clock ", memClock, " MHz",
++                             ", memory ", mem.total >> 20, " MiB (", mem.used >> 20, " MiB used)",
++                             ", PCIe gen ", pcieGen, " x", pcieWidth, ", driver ", driver));
++    sentry::setTag("gpu_architecture", hasArch ? nvmlArchName(arch) : "n/a");
++    sentry::setTag("gpu_pcie", str::format("gen", pcieGen, "x", pcieWidth));
++  }
++  if (!found)
++    Logger::info(str::format("[GpuProfile] NVML has no GPU with UUID ", wanted));
++  shutdown();
++  dlclose(lib);
++}
+ }
+ 
+ bool isRtxSpark(const GpuHardwareInfo& info) {
+@@ -58,6 +161,8 @@ void GpuProfile::detect(const DxvkDeviceInfo& deviceInfo,
+     }
+   }
+   (void) memoryInfo;
++  if (g_hardwareInfo.vendorId == 0x10de)
++    queryNvml(deviceInfo.coreDeviceId);
+ 
+   Logger::info(str::format("[GpuProfile] vendor 0x", std::hex, g_hardwareInfo.vendorId, std::dec,
+                            ", device-local memory ", g_hardwareInfo.deviceLocalHeapTotal,

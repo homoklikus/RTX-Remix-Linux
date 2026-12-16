@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Wed, 16 Dec 2026 21:52:39 +0100
+Subject: [PATCH 53/54] SHaRC/NRC readback buffers: declare the host stage for
+ host access
+
+Both buffers declare VK_ACCESS_HOST_READ/WRITE with only the transfer stage,
+so DXVK emitted barriers with host access and no host stage
+(VUID-vkCmdPipelineBarrier-dstAccessMask-02816, validation layer 1.4.309).
+Upstream code, same behaviour on Windows.
+---
+ src/dxvk/rtx_render/rtx_neural_radiance_cache.cpp           | 2 +-
+ src/dxvk/rtx_render/rtx_spatially_hashed_radiance_cache.cpp | 2 +-
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/src/dxvk/rtx_render/rtx_neural_radiance_cache.cpp b/src/dxvk/rtx_render/rtx_neural_radiance_cache.cpp
+index 6d318fd..8ff023d 100644
+--- a/src/dxvk/rtx_render/rtx_neural_radiance_cache.cpp
++++ b/src/dxvk/rtx_render/rtx_neural_radiance_cache.cpp
+@@ -306,7 +306,7 @@ namespace dxvk {
+     {
+       DxvkBufferCreateInfo bufferInfo;
+       bufferInfo.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+-      bufferInfo.stages = VK_PIPELINE_STAGE_TRANSFER_BIT;
++      bufferInfo.stages = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_HOST_BIT; // HOST access needs the HOST stage (VUID-vkCmdPipelineBarrier-dstAccessMask-02816)
+       bufferInfo.access = VK_ACCESS_HOST_READ_BIT | VK_ACCESS_HOST_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+       bufferInfo.size = kMaxFramesInFlight * sizeof(uint32_t);
+       m_numberOfTrainingRecordsStaging = device.createBuffer(
+diff --git a/src/dxvk/rtx_render/rtx_spatially_hashed_radiance_cache.cpp b/src/dxvk/rtx_render/rtx_spatially_hashed_radiance_cache.cpp
+index 6f31caf..3571d0f 100644
+--- a/src/dxvk/rtx_render/rtx_spatially_hashed_radiance_cache.cpp
++++ b/src/dxvk/rtx_render/rtx_spatially_hashed_radiance_cache.cpp
+@@ -556,7 +556,7 @@ namespace dxvk {
+ 
+     DxvkBufferCreateInfo readbackCreateInfo = {};
+     readbackCreateInfo.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+-    readbackCreateInfo.stages = VK_PIPELINE_STAGE_TRANSFER_BIT;
++    readbackCreateInfo.stages = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_HOST_BIT; // HOST access needs the HOST stage (VUID-vkCmdPipelineBarrier-dstAccessMask-02816)
+     readbackCreateInfo.access = VK_ACCESS_HOST_READ_BIT | VK_ACCESS_HOST_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+     readbackCreateInfo.size = kMaxFramesInFlight * SHARC_UPDATE_COUNTER_COUNT * sizeof(uint32_t);
+     m_updateCountersReadback = ctx->getDevice()->createBuffer(readbackCreateInfo, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, DxvkMemoryStats::Category::RTXBuffer, "SHaRC Update Counters Readback");

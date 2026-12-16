@@ -1,0 +1,495 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Wed, 16 Dec 2026 12:17:58 +0100
+Subject: [PATCH 43/54] Linux: local crash reports with sentry-native (no
+ network)
+
+util_sentry_linux.cpp now uses the native Sentry SDK (0.15.3, breakpad
+backend, built without a network transport). A transport that only writes
+envelopes (event + minidump) to the report directory replaces sending, and
+the on_crash hook writes a readable report: backtrace, GPU, driver, Vulkan
+layers/extensions, tags, breadcrumbs and the tail of the runtime log.
+Directory: RTX_CRASH_REPORT_DIR or ~/.local/state/rtx-remix/crash-reports;
+RTX_CRASH_REPORTS=0 disables it; inside Kit, Kit's crash reporter is left in
+charge. Native runtime initialisation enables it once per process.
+---
+ src/dxvk/dxvk_native_runtime.cpp |  25 ++
+ src/util/util_sentry_linux.cpp   | 398 +++++++++++++++++++++++++++++--
+ 2 files changed, 407 insertions(+), 16 deletions(-)
+
+diff --git a/src/dxvk/dxvk_native_runtime.cpp b/src/dxvk/dxvk_native_runtime.cpp
+index 3ee7a5a..6d02805 100644
+--- a/src/dxvk/dxvk_native_runtime.cpp
++++ b/src/dxvk/dxvk_native_runtime.cpp
+@@ -3,10 +3,34 @@
+ #include "dxvk_adapter.h"
+ 
+ #include "util/log/log.h"
++#include "util/util_sentry.h"
++#include "version.h"
++
++#include <mutex>
+ 
+ namespace dxvk {
+ 
++  namespace {
++    // Local crash reports for native embeddings (util_sentry_linux.cpp). Inside
++    // Kit this is a no-op because Kit's crash reporter owns crash handling.
++    void initNativeCrashReporting(const DxvkAdapter& adapter) {
++      static std::once_flag once;
++      std::call_once(once, [&adapter]() {
++        sentry::initialize(DXVK_VERSION);
++        const VkPhysicalDeviceProperties& props = adapter.deviceProperties();
++        sentry::setTag("gpu", props.deviceName);
++        sentry::setTag("gpu_vendor_id", str::format(props.vendorID));
++        sentry::setTag("driver_version", getDriverVersionString(props.driverVersion));
++        sentry::setTag("vulkan_api", str::format(VK_API_VERSION_MAJOR(props.apiVersion), ".",
++                                                 VK_API_VERSION_MINOR(props.apiVersion), ".",
++                                                 VK_API_VERSION_PATCH(props.apiVersion)));
++        sentry::showCrashReportDialogIfNeeded();
++      });
++    }
++  }
++
+   DxvkDeviceFeatures createNativeDeviceFeatures(const DxvkAdapter& adapter) {
++    initNativeCrashReporting(adapter);
+     const DxvkDeviceFeatures& supported = adapter.features();
+     DxvkDeviceFeatures enabled = {};
+ 
+@@ -80,6 +104,7 @@ namespace dxvk {
+       this->getCommon()->onDestroy();
+ 
+       Logger::info("Native RTX runtime shut down");
++      sentry::shutdown();
+     });
+   }
+ 
+diff --git a/src/util/util_sentry_linux.cpp b/src/util/util_sentry_linux.cpp
+index 1a9cb25..f7818f3 100644
+--- a/src/util/util_sentry_linux.cpp
++++ b/src/util/util_sentry_linux.cpp
+@@ -1,42 +1,408 @@
+ /*
+-* Native Sentry layer implementation for Linux.
++* Copyright (c) 2026, RTX Remix Linux port contributors.
+ *
+-* Sentry is an external crash reporting service; the native runtime sends no
+-* data. The functions log the information locally and transmit nothing.
++* Permission is hereby granted, free of charge, to any person obtaining a
++* copy of this software and associated documentation files (the "Software"),
++* to deal in the Software without restriction, including without limitation
++* the rights to use, copy, modify, merge, publish, distribute, sublicense,
++* and/or sell copies of the Software, and to permit persons to whom the
++* Software is furnished to do so, subject to the following conditions:
++*
++* The above copyright notice and this permission notice shall be included in
++* all copies or substantial portions of the Software.
++*
++* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++* IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++* FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
++* THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++* LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
++* FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
++* DEALINGS IN THE SOFTWARE.
+ */
++
++// Linux crash reporting: native Sentry SDK (sentry-native 0.15.3, breakpad
++// backend), strictly local.
++//
++// - The SDK is built with SENTRY_TRANSPORT=none and given a transport that
++//   only writes envelopes (event + minidump) to the report directory. There
++//   is no network code path: nothing is sent, with or without consent.
++// - On a crash an additional plain-text report is written from the signal
++//   handler: signal, backtrace, versions, GPU / driver, Vulkan layers and
++//   extensions, tags, breadcrumbs and the tail of the runtime log.
++// - Report directory: $RTX_CRASH_REPORT_DIR, else
++//   $XDG_STATE_HOME/rtx-remix/crash-reports, else ~/.local/state/rtx-remix/crash-reports.
++// - RTX_CRASH_REPORTS=0 disables it. Inside Kit (Toolkit/HdRemix) Kit's own
++//   crash reporter handles crashes, so no second signal handler is installed.
++
+ #include "../util/util_sentry.h"
+ #include "../util/log/log.h"
+ #include "../util/util_string.h"
++#include "../util/util_filesys.h"
++
++#include <sentry.h>
++
++#include <dlfcn.h>
++#include <execinfo.h>
++#include <fcntl.h>
++#include <signal.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++#include <atomic>
++#include <cerrno>
++#include <chrono>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <ctime>
++#include <deque>
++#include <filesystem>
++#include <map>
++#include <mutex>
+ 
+ namespace dxvk::sentry {
+ 
++namespace {
++
++  constexpr size_t kContextBufferSize = 64 * 1024;
++  constexpr size_t kMaxBreadcrumbs = 100;
++
++  std::mutex g_mutex;
++  bool g_active = false;
++  std::string g_reportDir;
++  std::string g_logPath;
++  std::string g_version;
++  std::map<std::string, std::string> g_tags;
++  std::map<std::string, std::string> g_contexts;
++  std::deque<std::string> g_breadcrumbs;
++  std::atomic<uint32_t> g_envelopeCounter { 0 };
++
++  // Pre-formatted context for the signal handler (double buffered, the handler
++  // reads the published one without locks or allocation).
++  char g_contextBuffers[2][kContextBufferSize];
++  size_t g_contextLength[2] = { 0, 0 };
++  std::atomic<int> g_publishedContext { -1 };
++  char g_reportDirC[1024] = {};
++  char g_logPathC[1024] = {};
++
++  void rebuildContextLocked() {
++    std::string text;
++    text += "version: " + g_version + "\n";
++    text += "\n[tags]\n";
++    for (const auto& [k, v] : g_tags)
++      text += k + " = " + v + "\n";
++    text += "\n[context]\n";
++    for (const auto& [k, v] : g_contexts)
++      text += k + ":\n" + v + "\n";
++    text += "\n[breadcrumbs]\n";
++    for (const std::string& b : g_breadcrumbs)
++      text += b + "\n";
++    const int next = g_publishedContext.load() == 0 ? 1 : 0;
++    const size_t n = std::min(text.size(), kContextBufferSize);
++    std::memcpy(g_contextBuffers[next], text.data(), n);
++    g_contextLength[next] = n;
++    g_publishedContext.store(next);
++  }
++
++  // --- signal-safe helpers -------------------------------------------------
++
++  void writeAll(int fd, const char* data, size_t len) {
++    while (len > 0) {
++      const ssize_t w = ::write(fd, data, len);
++      if (w <= 0) {
++        if (w < 0 && errno == EINTR)
++          continue;
++        return;
++      }
++      data += w;
++      len -= size_t(w);
++    }
++  }
++
++  void writeStr(int fd, const char* s) {
++    writeAll(fd, s, std::strlen(s));
++  }
++
++  void writeNum(int fd, long long v) {
++    char buf[32];
++    int i = 31;
++    buf[i] = 0;
++    const bool neg = v < 0;
++    unsigned long long u = neg ? -(unsigned long long) v : (unsigned long long) v;
++    do {
++      buf[--i] = char('0' + u % 10);
++      u /= 10;
++    } while (u && i > 1);
++    if (neg)
++      buf[--i] = '-';
++    writeStr(fd, buf + i);
++  }
++
++  void copyLogTail(int out) {
++    if (!g_logPathC[0])
++      return;
++    const int in = ::open(g_logPathC, O_RDONLY | O_CLOEXEC);
++    if (in < 0)
++      return;
++    const off_t size = ::lseek(in, 0, SEEK_END);
++    const off_t start = size > 65536 ? size - 65536 : 0;
++    ::lseek(in, start, SEEK_SET);
++    char buf[4096];
++    ssize_t r;
++    while ((r = ::read(in, buf, sizeof(buf))) > 0)
++      writeAll(out, buf, size_t(r));
++    ::close(in);
++  }
++
++  sentry_value_t onCrash(const sentry_ucontext_t* uctx, sentry_value_t event, void*) {
++    char path[1200];
++    const long long now = (long long) ::time(nullptr);
++    std::snprintf(path, sizeof(path), "%s/crash-%lld-%d.txt", g_reportDirC, now, (int) ::getpid());
++    const int fd = ::open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
++    if (fd >= 0) {
++      writeStr(fd, "RTX Remix Linux - local crash report (not sent anywhere)\n");
++      writeStr(fd, "time (unix): ");
++      writeNum(fd, now);
++      writeStr(fd, "\npid: ");
++      writeNum(fd, (long long) ::getpid());
++      writeStr(fd, "\nsignal: ");
++      if (uctx && uctx->signum > 0)
++        writeNum(fd, uctx->signum);
++      else
++        writeStr(fd, "not passed by the breakpad backend (see the minidump in the envelope)");
++      if (uctx && uctx->siginfo) {
++        writeStr(fd, " (address 0x");
++        char hex[20];
++        std::snprintf(hex, sizeof(hex), "%llx", (unsigned long long) (uintptr_t) uctx->siginfo->si_addr);
++        writeStr(fd, hex);
++        writeStr(fd, ")");
++      }
++      writeStr(fd, "\n\n[backtrace of the crashing thread]\n");
++      void* frames[128];
++      const int n = ::backtrace(frames, 128);
++      ::backtrace_symbols_fd(frames, n, fd);
++      const int ctx = g_publishedContext.load();
++      if (ctx >= 0) {
++        writeStr(fd, "\n");
++        writeAll(fd, g_contextBuffers[ctx], g_contextLength[ctx]);
++      }
++      writeStr(fd, "\n[runtime log, last 64 KiB]\n");
++      copyLogTail(fd);
++      writeStr(fd, "\n[minidump] written by sentry-native as an envelope in the envelopes/ subdirectory\n");
++      ::close(fd);
++    }
++    return event; // keep the event: the local transport stores it with the minidump
++  }
++
++  // Transport that never touches the network: envelopes are written to disk.
++  void localTransportSend(sentry_envelope_t* envelope, void*) {
++    char path[1200];
++    std::snprintf(path, sizeof(path), "%s/envelopes/%lld-%d-%u.envelope", g_reportDirC,
++                  (long long) ::time(nullptr), (int) ::getpid(), g_envelopeCounter.fetch_add(1));
++    sentry_envelope_write_to_file(envelope, path);
++    sentry_envelope_free(envelope);
++  }
++
++  bool kitOwnsCrashHandling() {
++    // Kit (Toolkit, HdRemix) loads the Carbonite framework and its own
++    // breakpad crash reporter; two signal handlers must not compete.
++    if (void* carb = dlopen("libcarb.so", RTLD_NOW | RTLD_NOLOAD)) {
++      dlclose(carb);
++      return true;
++    }
++    return false;
++  }
++
++  std::string reportDirectory() {
++    if (const char* d = std::getenv("RTX_CRASH_REPORT_DIR"); d && *d)
++      return d;
++    if (const char* x = std::getenv("XDG_STATE_HOME"); x && *x)
++      return std::string(x) + "/rtx-remix/crash-reports";
++    const char* home = std::getenv("HOME");
++    return std::string(home ? home : "/tmp") + "/.local/state/rtx-remix/crash-reports";
++  }
++
++  void writeTextReport(const std::string& name, const std::string& body) {
++    const std::string path = g_reportDir + "/" + name;
++    if (FILE* f = std::fopen(path.c_str(), "w")) {
++      std::fputs("RTX Remix Linux - local report (not sent anywhere)\n\n", f);
++      std::fputs(body.c_str(), f);
++      const int ctx = g_publishedContext.load();
++      if (ctx >= 0) {
++        std::fputs("\n", f);
++        std::fwrite(g_contextBuffers[ctx], 1, g_contextLength[ctx], f);
++      }
++      std::fclose(f);
++    }
++  }
++}
++
+ void initialize(const char* version) {
+-  Logger::info(str::format("[sentry] raportowanie awarii wylaczone (Linux), wersja: ", version));
++  std::lock_guard<std::mutex> lock(g_mutex);
++  if (g_active)
++    return;
++  g_version = version ? version : "unknown";
++  if (const char* e = std::getenv("RTX_CRASH_REPORTS"); e && e[0] == '0') {
++    Logger::info("[crash reports] disabled (RTX_CRASH_REPORTS=0)");
++    return;
++  }
++  if (kitOwnsCrashHandling()) {
++    Logger::info("[crash reports] running inside Kit: Kit's crash reporter handles crashes (local dumps; the Linux Toolkit configuration disables uploads)");
++    return;
++  }
++  g_reportDir = reportDirectory();
++  std::error_code ec;
++  std::filesystem::create_directories(g_reportDir + "/envelopes", ec);
++  if (ec) {
++    Logger::warn(str::format("[crash reports] cannot create ", g_reportDir, ": ", ec.message()));
++    return;
++  }
++  std::snprintf(g_reportDirC, sizeof(g_reportDirC), "%s", g_reportDir.c_str());
++  // Same location as Logger::getFilePath("remix-dxvk.log").
++  std::filesystem::path logDir = util::RtxFileSys::path(util::RtxFileSys::Logs);
++  const std::string logPath = logDir.empty() ? std::string("remix-dxvk.log") : (logDir / "remix-dxvk.log").string();
++  if (!logPath.empty()) {
++    g_logPath = logPath;
++    std::snprintf(g_logPathC, sizeof(g_logPathC), "%s", logPath.c_str());
++  }
++
++  sentry_options_t* options = sentry_options_new();
++  sentry_options_set_database_path(options, (g_reportDir + "/.sentry-native").c_str());
++  sentry_options_set_release(options, ("rtx-remix-linux@" + g_version).c_str());
++  sentry_options_set_environment(options, "linux-local");
++  // A DSN is needed for the SDK to build events; it is never contacted because
++  // the only transport writes files.
++  sentry_options_set_dsn(options, "https://local@localhost.invalid/0");
++  sentry_transport_t* transport = sentry_transport_new(&localTransportSend);
++  sentry_options_set_transport(options, transport);
++  sentry_options_set_on_crash(options, &onCrash, nullptr);
++  sentry_options_set_auto_session_tracking(options, 0);
++  sentry_options_set_max_breadcrumbs(options, kMaxBreadcrumbs);
++  if (sentry_init(options) != 0) {
++    Logger::warn("[crash reports] sentry_init failed, crash reports are not collected");
++    return;
++  }
++  for (const auto& [k, v] : g_tags)
++    sentry_set_tag(k.c_str(), v.c_str());
++  // backtrace() allocates on first use: do that now, not in the signal handler.
++  void* frames[4];
++  (void) ::backtrace(frames, 4);
++  g_active = true;
++  rebuildContextLocked();
++  Logger::info(str::format("[crash reports] local only (sentry-native ", sentry_sdk_version(),
++                           ", no network transport), directory: ", g_reportDir));
++}
++
++bool showCrashReportDialogIfNeeded() {
++  if (!g_active)
++    return false;
++  if (sentry_get_crashed_last_run() == 1) {
++    Logger::warn(str::format("[crash reports] the previous run crashed; report kept locally in ", g_reportDir));
++    sentry_clear_crashed_last_run();
++  }
++  return false; // nothing is uploaded, so there is no permission to ask for
++}
++
++void shutdown() {
++  std::lock_guard<std::mutex> lock(g_mutex);
++  if (g_active) {
++    sentry_close();
++    g_active = false;
++  }
++}
++
++void syncConsentFromUserSettings() {
++  // No upload path exists on Linux, so there is no consent state to sync.
+ }
+ 
+-bool showCrashReportDialogIfNeeded() { return false; }
+-void shutdown() { }
+-void syncConsentFromUserSettings() { }
+ void addBreadcrumb(const std::string& category, const std::string& message, int level) {
+-  Logger::debug(str::format("[sentry] ", category, ": ", message, " (level ", level, ")"));
++  std::lock_guard<std::mutex> lock(g_mutex);
++  g_breadcrumbs.push_back(category + ": " + message + " (level " + std::to_string(level) + ")");
++  while (g_breadcrumbs.size() > kMaxBreadcrumbs)
++    g_breadcrumbs.pop_front();
++  if (g_active) {
++    sentry_value_t crumb = sentry_value_new_breadcrumb("default", message.c_str());
++    sentry_value_set_by_key(crumb, "category", sentry_value_new_string(category.c_str()));
++    sentry_add_breadcrumb(crumb);
++    rebuildContextLocked();
++  }
+ }
++
+ void setTag(const std::string& key, const std::string& value) {
+-  Logger::debug(str::format("[sentry] tag ", key, " = ", value));
++  std::lock_guard<std::mutex> lock(g_mutex);
++  g_tags[key] = value;
++  if (g_active) {
++    sentry_set_tag(key.c_str(), value.c_str());
++    rebuildContextLocked();
++  }
+ }
++
+ void removeTag(const std::string& key) {
+-  Logger::debug(str::format("[sentry] tag usuniety: ", key));
++  std::lock_guard<std::mutex> lock(g_mutex);
++  g_tags.erase(key);
++  if (g_active) {
++    sentry_remove_tag(key.c_str());
++    rebuildContextLocked();
++  }
+ }
++
+ void setContext(const std::string& key, const std::string& value) {
+-  Logger::debug(str::format("[sentry] kontekst ", key, ": ", value));
++  std::lock_guard<std::mutex> lock(g_mutex);
++  g_contexts[key] = value;
++  if (g_active) {
++    sentry_value_t ctx = sentry_value_new_object();
++    sentry_value_set_by_key(ctx, "value", sentry_value_new_string(value.c_str()));
++    sentry_set_context(key.c_str(), ctx);
++    rebuildContextLocked();
++  }
+ }
++
+ void setVulkanLayersAndExtensionsContext(const std::vector<std::string>& layerNames,
+                                          const std::vector<std::string>& extensionNames) {
+-  Logger::debug(str::format("[sentry] warstwy Vulkan: ", layerNames.size(),
+-                            ", rozszerzenia: ", extensionNames.size()));
++  std::string layers, exts;
++  bool overlay = false;
++  for (const std::string& l : layerNames) {
++    layers += l + "\n";
++    if (l.find("overlay") != std::string::npos || l.find("reshade") != std::string::npos ||
++        l.find("RENDERDOC") != std::string::npos || l.find("MangoHud") != std::string::npos)
++      overlay = true;
++  }
++  for (const std::string& e : extensionNames)
++    exts += e + "\n";
++  setContext("vulkan_instance_layers", layers);
++  setContext("vulkan_instance_extensions", exts);
++  setTag("vulkan_overlay_layer", overlay ? "true" : "false");
++}
++
++void runUploadHelper(const char*, const char*) {
++  // The Windows bridge uploads reports from a helper process; Linux never uploads.
+ }
+-void runUploadHelper(const char*, const char*) { }
++
+ void onFirstFrame() { }
+-void queueGpuCrashReport(const char*, const AftermathCrashInfo&) { }
+-void processPendingGpuCrashReports(bool) { }
++
++void queueGpuCrashReport(const char* dumpFilePathUtf8, const AftermathCrashInfo& crashInfo) {
++  if (!g_active)
++    return;
++  std::string body = "GPU crash\n";
++  body += std::string("Aftermath dump: ") + (dumpFilePathUtf8 ? dumpFilePathUtf8 : "(none)") + "\n";
++  body += "reason: " + crashInfo.reason + "\n";
++  body += std::string("adapter reset: ") + (crashInfo.adapterReset ? "yes" : "no") +
++          ", engine reset: " + (crashInfo.engineReset ? "yes" : "no") + "\n";
++  if (!crashInfo.pageFaultType.empty()) {
++    char va[32];
++    std::snprintf(va, sizeof(va), "0x%llx", (unsigned long long) crashInfo.pageFaultingGpuVA);
++    body += "page fault: " + crashInfo.pageFaultType + ", access " + crashInfo.pageFaultAccessType +
++            ", engine " + crashInfo.pageFaultEngine + ", client " + crashInfo.pageFaultClient +
++            ", GPU VA " + va + "\n";
++  }
++  writeTextReport("gpu-crash-" + std::to_string(std::time(nullptr)) + ".txt", body);
++  sentry_value_t event = sentry_value_new_message_event(SENTRY_LEVEL_FATAL, "gpu", ("GPU crash: " + crashInfo.reason).c_str());
++  sentry_capture_event(event);
++}
++
++void processPendingGpuCrashReports(bool) {
++  if (g_active)
++    sentry_flush(2000);
++}
+ 
+ }

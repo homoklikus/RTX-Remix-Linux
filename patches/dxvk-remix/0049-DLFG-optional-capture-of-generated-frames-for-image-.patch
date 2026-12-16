@@ -1,0 +1,197 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Wed, 16 Dec 2026 13:17:33 +0100
+Subject: [PATCH 49/54] DLFG: optional capture of generated frames for
+ image-quality tests
+
+RTX_DLFG_CAPTURE_DIR (off by default) copies each generated frame of the
+selected rendered frames from the swapchain image to a host buffer right after
+DLSS-G evaluation and writes gen_<frame id>_<k>.ppm. Frames are keyed by the
+application frame id of the present, so batches without interpolation cannot
+shift the numbering; the copy is awaited through the command list fence (no
+queue access from the present thread).
+---
+ src/dxvk/rtx_render/rtx_dlfg.cpp | 135 +++++++++++++++++++++++++++++++
+ 1 file changed, 135 insertions(+)
+
+diff --git a/src/dxvk/rtx_render/rtx_dlfg.cpp b/src/dxvk/rtx_render/rtx_dlfg.cpp
+index d7e500b..f81121e 100644
+--- a/src/dxvk/rtx_render/rtx_dlfg.cpp
++++ b/src/dxvk/rtx_render/rtx_dlfg.cpp
+@@ -20,6 +20,10 @@
+ * DEALINGS IN THE SOFTWARE.
+ */
+ #include <atomic>
++#include <cstdio>
++#include <cstdlib>
++#include <string>
++#include <vector>
+ #include <cstdint>
+ 
+ #include "dxvk_device.h"
+@@ -69,6 +73,7 @@ namespace {
+ };
+ 
+ namespace dxvk {
++  namespace { void writeDlfgCaptures(DxvkDevice* device); }
+   void DxvkDLFG::onPresetChanged(DxvkDevice* device) {
+     if (device != nullptr) {
+       requestPreset(litePreset());
+@@ -254,6 +259,7 @@ namespace dxvk {
+   }
+ 
+   DxvkDLFGPresenter::~DxvkDLFGPresenter() {
++    writeDlfgCaptures(m_device);
+     if (m_presentThread.threadHandle.joinable()) {
+       {
+         std::unique_lock<dxvk::mutex> lock(m_presentThread.mutex);
+@@ -545,6 +551,85 @@ namespace dxvk {
+     return true;
+   }
+ 
++  // NV-DXVK start: optional capture of generated frames for image-quality tests.
++  // RTX_DLFG_CAPTURE_DIR=<dir> writes every frame generated before the rendered
++  // frames with application frame id FROM+1 .. FROM+COUNT (RTX_DLFG_CAPTURE_FROM,
++  // RTX_DLFG_CAPTURE_COUNT, default 0 and 8) as gen_<frame id>_<k>.ppm (k = 1..n,
++  // the k-th of n generated frames). Capture mode waits for the copy before each
++  // batch, so it is only for image comparisons, never for timing. Off unless the
++  // variable is set.
++  namespace {
++    struct DlfgCapture {
++      struct Pending {
++        Rc<DxvkBuffer> buffer;
++        VkFence fence;               // signalled when the command list that copied it completes
++        uint32_t width, height;
++        VkFormat format;
++        std::string path;
++      };
++      bool initialized = false;
++      std::string dir;
++      uint64_t from = 0, count = 8;
++      std::vector<Pending> pending;
++    };
++    DlfgCapture g_dlfgCapture;
++
++    DlfgCapture& dlfgCapture() {
++      DlfgCapture& c = g_dlfgCapture;
++      if (!c.initialized) {
++        c.initialized = true;
++        if (const char* d = std::getenv("RTX_DLFG_CAPTURE_DIR"))
++          c.dir = d;
++        if (const char* f = std::getenv("RTX_DLFG_CAPTURE_FROM"))
++          c.from = std::strtoull(f, nullptr, 10);
++        if (const char* n = std::getenv("RTX_DLFG_CAPTURE_COUNT"))
++          c.count = std::strtoull(n, nullptr, 10);
++        if (!c.dir.empty())
++          Logger::info(str::format("DLFG capture: generated frames of rendered frames ", c.from, "..", c.from + c.count - 1, " -> ", c.dir));
++      }
++      return c;
++    }
++
++    void writeDlfgCaptures(DxvkDevice* device) {
++      DlfgCapture& c = dlfgCapture();
++      if (c.pending.empty())
++        return;
++      // Wait on the copying command list's fence (no queue access, so no
++      // synchronisation with the present and pacer threads is needed).
++      for (const auto& p : c.pending) {
++        VkFence fence = p.fence;
++        if (device->vkd()->vkWaitForFences(device->handle(), 1, &fence, VK_TRUE, 2'000'000'000ull) != VK_SUCCESS) {
++          Logger::warn(str::format("DLFG capture: copy not completed, ", p.path, " skipped"));
++          continue;
++        }
++        const uint8_t* px = static_cast<const uint8_t*>(p.buffer->mapPtr(0));
++        const bool bgra = p.format == VK_FORMAT_B8G8R8A8_UNORM || p.format == VK_FORMAT_B8G8R8A8_SRGB;
++        const bool rgba = p.format == VK_FORMAT_R8G8B8A8_UNORM || p.format == VK_FORMAT_R8G8B8A8_SRGB;
++        if (!px || !(bgra || rgba)) {
++          Logger::warn(str::format("DLFG capture: unsupported swapchain format ", p.format, ", ", p.path, " skipped"));
++          continue;
++        }
++        std::FILE* f = std::fopen(p.path.c_str(), "wb");
++        if (!f)
++          continue;
++        std::fprintf(f, "P6\n%u %u\n255\n", p.width, p.height);
++        std::vector<uint8_t> row(size_t(p.width) * 3);
++        for (uint32_t y = 0; y < p.height; y++) {
++          const uint8_t* src = px + size_t(y) * p.width * 4;
++          for (uint32_t x = 0; x < p.width; x++) {
++            row[x * 3 + 0] = src[x * 4 + (bgra ? 2 : 0)];
++            row[x * 3 + 1] = src[x * 4 + 1];
++            row[x * 3 + 2] = src[x * 4 + (bgra ? 0 : 2)];
++          }
++          std::fwrite(row.data(), 1, row.size(), f);
++        }
++        std::fclose(f);
++      }
++      c.pending.clear();
++    }
++  }
++  // NV-DXVK end
++
+   bool DxvkDLFGPresenter::interpolateFrame(DxvkDLFGCommandList* commandList,
+                                            SwapchainImage& swapchainImage,
+                                            const PresentJob& present,
+@@ -567,6 +652,11 @@ namespace dxvk {
+ 
+     commandList->addWaitSemaphore(swapchainImage.sync.acquire);
+ 
++    DlfgCapture& capture = dlfgCapture();
++    if (!capture.dir.empty() && interpolatedFrameIndex == 0) {
++      writeDlfgCaptures(m_device);
++    }
++
+     // run DLFG to populate the swapchain image
+     const bool interpolated = dlfg.dispatch(m_ctx,
+                                             commandList,
+@@ -615,6 +705,51 @@ namespace dxvk {
+       return true;
+     }
+ 
++    // Capture the generated frame (still in GENERAL layout) for image-quality tests.
++    // Frames are keyed by the application's frame id of the rendered frame they
++    // precede (Reflex frame id of the present), so frames presented without
++    // interpolation cannot shift the numbering.
++    const uint64_t captureFrameId = present.present.cachedReflexFrameId;
++    if (!capture.dir.empty() && captureFrameId >= capture.from + 1 && captureFrameId < capture.from + 1 + capture.count) {
++      const uint32_t w = m_info.imageExtent.width, h = m_info.imageExtent.height;
++      DxvkBufferCreateInfo bufferInfo = {};
++      bufferInfo.size = VkDeviceSize(w) * h * 4;
++      bufferInfo.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
++      bufferInfo.stages = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_HOST_BIT;
++      bufferInfo.access = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_HOST_READ_BIT;
++      Rc<DxvkBuffer> buffer = m_device->createBuffer(bufferInfo,
++        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
++        DxvkMemoryStats::Category::RTXBuffer, "DLFG capture");
++      commandList->trackResource<DxvkAccess::Write>(buffer);
++
++      VkImageMemoryBarrier toCopy = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
++      toCopy.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
++      toCopy.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
++      toCopy.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
++      toCopy.newLayout = VK_IMAGE_LAYOUT_GENERAL;
++      toCopy.srcQueueFamilyIndex = toCopy.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
++      toCopy.image = m_swapchainImages[swapchainImage.index]->handle();
++      toCopy.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
++      m_device->vkd()->vkCmdPipelineBarrier(commandList->getCmdBuffer(), VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
++        VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &toCopy);
++
++      VkBufferImageCopy region = {};
++      region.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
++      region.imageExtent = { w, h, 1 };
++      DxvkBufferSliceHandle slice = buffer->getSliceHandle();
++      m_device->vkd()->vkCmdCopyImageToBuffer(commandList->getCmdBuffer(), toCopy.image,
++        VK_IMAGE_LAYOUT_GENERAL, slice.handle, 1, &region);
++
++      VkMemoryBarrier toHost = { VK_STRUCTURE_TYPE_MEMORY_BARRIER };
++      toHost.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
++      toHost.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
++      m_device->vkd()->vkCmdPipelineBarrier(commandList->getCmdBuffer(), VK_PIPELINE_STAGE_TRANSFER_BIT,
++        VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &toHost, 0, nullptr, 0, nullptr);
++
++      capture.pending.push_back({ buffer, commandList->getSignalFence(), w, h, m_swapchainImages[swapchainImage.index]->info().format,
++        str::format(capture.dir, "/gen_", captureFrameId, "_", interpolatedFrameIndex + 1, ".ppm") });
++    }
++
+     {
+       ScopedGpuProfileZone_Present(m_device, commandList->getCmdBuffer(), "DLFG post-eval barriers");
+ 

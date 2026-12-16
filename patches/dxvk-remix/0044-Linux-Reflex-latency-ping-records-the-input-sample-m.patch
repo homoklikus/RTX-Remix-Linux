@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Wed, 16 Dec 2026 12:22:12 +0100
+Subject: [PATCH 44/54] Linux: Reflex latency ping records the input sample
+ marker
+
+PCL pings arrive as Win32 window messages on Windows. On Linux latencyPing()
+sets VK_LATENCY_MARKER_INPUT_SAMPLE_NV for the frame, so the input sample
+time and input-to-present latency are reported by vkGetLatencyTimingsNV.
+---
+ src/dxvk/rtx_render/rtx_reflex_linux.cpp | 12 +++++++++---
+ 1 file changed, 9 insertions(+), 3 deletions(-)
+
+diff --git a/src/dxvk/rtx_render/rtx_reflex_linux.cpp b/src/dxvk/rtx_render/rtx_reflex_linux.cpp
+index 7fd8892..45ee121 100644
+--- a/src/dxvk/rtx_render/rtx_reflex_linux.cpp
++++ b/src/dxvk/rtx_render/rtx_reflex_linux.cpp
+@@ -15,8 +15,12 @@
+ * without a swapchain (HdRemix in the Toolkit, offscreen tools) has nothing
+ * for Reflex to pace, so markers and sleep are skipped there.
+ *
+-* PC Latency Stats (PCL) pings rely on Win32 window messages and have no Linux
+-* counterpart; latencyPing() is a no-op.
++* PC Latency Stats (PCL): on Windows an external tool sends a ping through a
++* Win32 window message and Reflex records PC_LATENCY_PING. There is no such
++* message on Linux; latencyPing() records VK_LATENCY_MARKER_INPUT_SAMPLE_NV for
++* the frame instead (it is called once per presented frame from the game
++* thread), so vkGetLatencyTimingsNV reports the input sample time and the
++* input-to-present latency appears in the latency statistics.
+ */
+ #include "rtx_reflex.h"
+ #include "dxvk_device.h"
+@@ -127,7 +131,9 @@ void RtxReflex::sleep() const {
+ }
+ 
+ void RtxReflex::setLatencyPingThread() const { }
+-void RtxReflex::latencyPing(std::uint64_t) const { }
++void RtxReflex::latencyPing(std::uint64_t frameId) const {
++  setMarker(frameId, VK_LATENCY_MARKER_INPUT_SAMPLE_NV);
++}
+ 
+ void RtxReflex::beginSimulation(std::uint64_t frameId) const { setMarker(frameId, VK_LATENCY_MARKER_SIMULATION_START_NV); }
+ void RtxReflex::endSimulation(std::uint64_t frameId) const { setMarker(frameId, VK_LATENCY_MARKER_SIMULATION_END_NV); }

@@ -1,0 +1,343 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Wed, 16 Dec 2026 12:33:20 +0100
+Subject: [PATCH 46/54] HdRemix Linux: per-vertex displayColor and inotify
+ texture hot reload
+
+- displayColor with vertex/varying/faceVarying/uniform interpolation is
+  written per corner into the vertex colour; unbound meshes use a white
+  display-colour material modulated by the vertex colour (texture stage
+  MODULATE(TEXTURE, VERTEXCOLOR0)) instead of the averaged colour
+- texture hot reload watches the texture directories with inotify; a
+  material's texture fingerprint is recomputed only when one of its files
+  changed (modify, atomic replace, rename, create, delete), polling remains
+  the fallback when inotify is unavailable
+---
+ src/hdremix-linux/hdremixRenderDelegate.cpp |  26 ++++
+ src/hdremix-linux/hdremixRuntime.cpp        | 140 +++++++++++++++++++-
+ src/hdremix-linux/hdremixRuntime.h          |  16 +++
+ src/hdremix-linux/hdremixTypes.h            |   4 +
+ 4 files changed, 184 insertions(+), 2 deletions(-)
+
+diff --git a/src/hdremix-linux/hdremixRenderDelegate.cpp b/src/hdremix-linux/hdremixRenderDelegate.cpp
+index cbb47ab..0f5c0d1 100644
+--- a/src/hdremix-linux/hdremixRenderDelegate.cpp
++++ b/src/hdremix-linux/hdremixRenderDelegate.cpp
+@@ -1786,6 +1786,21 @@ void HdRemixMesh::Sync(HdSceneDelegate* delegate, HdRenderParam* renderParam,
+     }
+     const HdInterpolation stInterp = lookupInterp(interps, stName);
+ 
++    // displayColor with more than one value is interpolated per corner into
++    // the vertex colour (8-bit, linear) instead of being averaged.
++    VtVec3fArray displayColors;
++    bool havePerVertexColor = false;
++    HdInterpolation colorInterp = HdInterpolationConstant;
++    {
++        auto cIt = primvarValues.find(HdTokens->displayColor);
++        if (cIt != primvarValues.end() && extractVec3Array(cIt->second, displayColors) &&
++            displayColors.size() > 1) {
++            colorInterp = lookupInterp(interps, HdTokens->displayColor);
++            havePerVertexColor = colorInterp != HdInterpolationConstant;
++        }
++    }
++    mesh->displayColorPerVertex = havePerVertexColor;
++
+     VtVec3fArray smoothNormals;
+     if (!haveNormals && !points.empty() && !counts.empty()) {
+         smoothNormals.assign(points.size(), GfVec3f(0.0f));
+@@ -1899,6 +1914,17 @@ void HdRemixMesh::Sync(HdSceneDelegate* delegate, HdRenderParam* renderParam,
+             vertex.texcoord[0] = uv[0];
+             vertex.texcoord[1] = uv[1];
+             vertex.color = 0xFFFFFFFFu;
++            if (havePerVertexColor) {
++                GfVec3f c(1.0f);
++                if (sampleVec3(displayColors, colorInterp, face, globalCorner,
++                               localCorner, pointIndex, c)) {
++                    auto to8 = [](float v) {
++                        return uint32_t(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f));
++                    };
++                    // D3DCOLOR layout (ARGB) as Remix expects for vertex colours.
++                    vertex.color = 0xFF000000u | (to8(c[0]) << 16) | (to8(c[1]) << 8) | to8(c[2]);
++                }
++            }
+             const uint32_t index = static_cast<uint32_t>(mesh->vertices.size());
+             mesh->vertices.push_back(vertex);
+             return index;
+diff --git a/src/hdremix-linux/hdremixRuntime.cpp b/src/hdremix-linux/hdremixRuntime.cpp
+index 229ff89..7671c9e 100644
+--- a/src/hdremix-linux/hdremixRuntime.cpp
++++ b/src/hdremix-linux/hdremixRuntime.cpp
+@@ -17,6 +17,8 @@
+ 
+ #ifndef _WIN32
+ #include <unistd.h>
++#include <sys/inotify.h>
++#include <unordered_set>
+ #include <pxr/imaging/garch/glApi.h>
+ #include <pxr/imaging/glf/glContext.h>
+ #endif
+@@ -510,6 +512,88 @@ bool composeAlbedoTextureAlpha(const std::string& albedoPath,
+     return true;
+ }
+ 
++
++// inotify watcher for the directories that hold material textures.
++class TextureDirWatcher {
++public:
++    TextureDirWatcher() : m_fd(inotify_init1(IN_NONBLOCK | IN_CLOEXEC)) { }
++    ~TextureDirWatcher() {
++        if (m_fd >= 0) {
++            close(m_fd);
++        }
++    }
++    bool ok() const { return m_fd >= 0; }
++
++    void watchFile(const std::string& file) {
++        if (m_fd < 0 || file.empty()) {
++            return;
++        }
++        const std::string dir = std::filesystem::path(file).parent_path().string();
++        if (dir.empty() || m_dirs.count(dir)) {
++            return;
++        }
++        const int wd = inotify_add_watch(m_fd, dir.c_str(),
++            IN_CLOSE_WRITE | IN_MODIFY | IN_ATTRIB | IN_CREATE | IN_DELETE |
++            IN_MOVED_FROM | IN_MOVED_TO | IN_DELETE_SELF | IN_MOVE_SELF);
++        if (wd >= 0) {
++            m_dirs.insert(dir);
++            m_wdToDir[wd] = dir;
++        }
++    }
++
++    // Collects changed file paths. 'all' is set when a whole directory went
++    // away or the kernel queue overflowed: every fingerprint must be rechecked.
++    void drain(std::unordered_set<std::string>& changed, bool& all) {
++        if (m_fd < 0) {
++            return;
++        }
++        alignas(inotify_event) char buf[16384];
++        for (;;) {
++            const ssize_t n = read(m_fd, buf, sizeof(buf));
++            if (n <= 0) {
++                break;
++            }
++            for (char* p = buf; p < buf + n;) {
++                const auto* ev = reinterpret_cast<const inotify_event*>(p);
++                if (ev->mask & IN_Q_OVERFLOW) {
++                    all = true;
++                }
++                auto it = m_wdToDir.find(ev->wd);
++                if (it != m_wdToDir.end()) {
++                    if (ev->mask & (IN_DELETE_SELF | IN_MOVE_SELF | IN_IGNORED)) {
++                        all = true;
++                        m_dirs.erase(it->second);
++                        if (ev->mask & IN_IGNORED) {
++                            m_wdToDir.erase(it);
++                        }
++                    } else if (ev->len > 0) {
++                        changed.insert((std::filesystem::path(it->second) / ev->name).string());
++                    }
++                }
++                p += sizeof(inotify_event) + ev->len;
++            }
++        }
++    }
++
++private:
++    int m_fd;
++    std::unordered_set<std::string> m_dirs;
++    std::unordered_map<int, std::string> m_wdToDir;
++};
++
++template <typename Fn>
++void forEachMaterialTextureFile(const MaterialData& data, Fn&& fn) {
++    for (const std::string* path : { &data.albedoTexture, &data.normalTexture, &data.roughnessTexture,
++                                     &data.metallicTexture, &data.emissiveTexture, &data.opacityTexture }) {
++        if (path->empty()) {
++            continue;
++        }
++        std::string packagePath, memberPath;
++        splitPackageAssetPath(*path, packagePath, memberPath);
++        fn(packagePath);
++    }
++}
++
+ uint64_t materialTextureFingerprint(const MaterialData& data) {
+     std::string joined;
+     auto addPath = [&](const std::string& path, bool srgb) {
+@@ -1457,6 +1541,7 @@ void Runtime::shutdown() {
+                 destroyTextures(entry.second.textures);
+             }
+             m_materials.clear();
++            m_fingerprintCache.clear();
+             for (auto& entry : m_lights) {
+                 if (entry.second.handle && m_api.DestroyLight) {
+                     m_api.DestroyLight(entry.second.handle);
+@@ -2067,12 +2152,36 @@ void Runtime::syncScene(const SceneSnapshot& scene, std::string* error) {
+     // Determine materials whose revision changed. Any mesh bound to them has
+     // to be recreated because Remix meshes capture the material handle.
+     std::vector<std::string> changedMaterials;
++    if (!m_textureWatcher) {
++        m_textureWatcher = std::make_unique<TextureDirWatcher>();
++        if (!m_textureWatcher->ok()) {
++            std::fprintf(stderr, "[HdRemix] inotify unavailable, texture changes are polled every frame\n");
++        }
++    }
++    std::unordered_set<std::string> changedFiles;
++    bool recheckAll = !m_textureWatcher->ok();
++    m_textureWatcher->drain(changedFiles, recheckAll);
+     for (const auto& [path, data] : scene.materials) {
+         if (data == nullptr) {
+             continue;
+         }
+         auto it = m_materials.find(path);
+-        const uint64_t fingerprint = materialTextureFingerprint(*data);
++        auto cached = m_fingerprintCache.find(path);
++        bool recompute = recheckAll || cached == m_fingerprintCache.end() ||
++                         cached->second.revision != data->revision;
++        if (!recompute && !changedFiles.empty()) {
++            forEachMaterialTextureFile(*data, [&](const std::string& file) {
++                recompute = recompute || changedFiles.count(file) != 0;
++            });
++        }
++        uint64_t fingerprint;
++        if (recompute) {
++            fingerprint = materialTextureFingerprint(*data);
++            m_fingerprintCache[path] = CachedFingerprint{ data->revision, fingerprint };
++            forEachMaterialTextureFile(*data, [&](const std::string& file) { m_textureWatcher->watchFile(file); });
++        } else {
++            fingerprint = cached->second.fingerprint;
++        }
+         if (it == m_materials.end() ||
+             it->second.revision != data->revision ||
+             it->second.textureFingerprint != fingerprint) {
+@@ -2156,12 +2265,16 @@ void Runtime::syncScene(const SceneSnapshot& scene, std::string* error) {
+                 }
+             }
+         }
++        bool vertexColorModulate = false;
+         if (material == nullptr) {
+             material = fallback;
+             materialFound = false;
+             if (data->hasDisplayColor) {
+-                if (auto dc = ensureDisplayColorMaterial(data->displayColor, data->displayOpacity, error)) {
++                // Per-vertex colours: white material, the colour comes from the vertices.
++                const GfVec3f base = data->displayColorPerVertex ? GfVec3f(1.0f) : data->displayColor;
++                if (auto dc = ensureDisplayColorMaterial(base, data->displayOpacity, error)) {
+                     material = dc;
++                    vertexColorModulate = data->displayColorPerVertex;
+                 }
+             }
+         }
+@@ -2181,6 +2294,7 @@ void Runtime::syncScene(const SceneSnapshot& scene, std::string* error) {
+             runtimeMesh.revision = data->revision;
+             runtimeMesh.materialRevision = materialRevision;
+             runtimeMesh.materialPath = data->materialPath;
++            runtimeMesh.vertexColorModulate = vertexColorModulate;
+             std::string meshError;
+             runtimeMesh.handle = createMesh(*data, material, &meshError);
+             if (runtimeMesh.handle == nullptr) {
+@@ -2191,6 +2305,8 @@ void Runtime::syncScene(const SceneSnapshot& scene, std::string* error) {
+                 continue;
+             }
+             m_meshes[path] = runtimeMesh;
++        } else {
++            it->second.vertexColorModulate = vertexColorModulate;
+         }
+     }
+     // Remove meshes no longer present.
+@@ -2275,6 +2391,7 @@ void Runtime::renderInstances(const SceneSnapshot& scene) {
+             continue;
+         }
+         instance.mesh = meshIt->second.handle;
++        const bool vertexColorModulate = meshIt->second.vertexColorModulate;
+         instance.doubleSided = data->doubleSided ? 1u : 0u;
+         instance.categoryFlags = data->categoryFlags;
+ 
+@@ -2423,6 +2540,25 @@ void Runtime::renderInstances(const SceneSnapshot& scene) {
+             legacyBlend.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_BLEND_EXT;
+             legacyBlend.pNext = &picking;
+             instance.pNext = &legacyBlend;
++        } else if (vertexColorModulate) {
++            // albedo = material colour (white) * vertex colour, as a D3D9
++            // texture stage MODULATE(TEXTURE, DIFFUSE) would do.
++            legacyBlend.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_BLEND_EXT;
++            legacyBlend.pNext = &picking;
++            legacyBlend.textureColorArg1Source = 1; // RtTextureArgSource::Texture
++            legacyBlend.textureColorArg2Source = 2; // RtTextureArgSource::VertexColor0
++            legacyBlend.textureColorOperation = 3;  // DxvkRtTextureOperation::Modulate
++            legacyBlend.textureAlphaArg1Source = 1;
++            legacyBlend.textureAlphaArg2Source = 0;
++            legacyBlend.textureAlphaOperation = 1;  // SelectArg1
++            legacyBlend.tFactor = 0xFFFFFFFFu;
++            legacyBlend.srcColorBlendFactor = 2;    // ONE
++            legacyBlend.dstColorBlendFactor = 1;    // ZERO
++            legacyBlend.srcAlphaBlendFactor = 2;
++            legacyBlend.dstAlphaBlendFactor = 1;
++            legacyBlend.writeMask = 0xF;
++            legacyBlend.isVertexColorBakedLighting = false;
++            instance.pNext = &legacyBlend;
+         }
+ 
+         const auto& transforms = data->transforms;
+diff --git a/src/hdremix-linux/hdremixRuntime.h b/src/hdremix-linux/hdremixRuntime.h
+index f0a0c33..245034d 100644
+--- a/src/hdremix-linux/hdremixRuntime.h
++++ b/src/hdremix-linux/hdremixRuntime.h
+@@ -1,4 +1,6 @@
+ #pragma once
++#include <memory>
++#include <unordered_map>
+ 
+ #include "hdremixTypes.h"
+ 
+@@ -23,6 +25,8 @@ struct CameraState {
+     int height = 0;
+ };
+ 
++class TextureDirWatcher;
++
+ class Runtime {
+ public:
+     Runtime();
+@@ -91,6 +95,8 @@ private:
+         uint64_t materialRevision = 0;
+         std::string materialPath;
+         remixapi_MeshHandle handle = nullptr;
++        // Drawn with the display-colour material modulated by vertex colours.
++        bool vertexColorModulate = false;
+     };
+ 
+     struct RuntimeLight {
+@@ -204,6 +210,16 @@ private:
+     VkSemaphore m_vkGlComplete = VK_NULL_HANDLE;
+ 
+     std::map<std::string, RuntimeMaterial> m_materials;
++    // Texture hot reload: inotify on the directories of the texture files
++    // (rename, atomic replace, create, delete, modify). The texture
++    // fingerprint of a material is recomputed only when one of its files
++    // changed, instead of stat()-ing every texture every frame.
++    std::unique_ptr<TextureDirWatcher> m_textureWatcher;
++    struct CachedFingerprint {
++        uint64_t revision = 0;
++        uint64_t fingerprint = 0;
++    };
++    std::unordered_map<std::string, CachedFingerprint> m_fingerprintCache;
+     std::map<std::string, RuntimeMesh> m_meshes;
+     std::map<std::string, RuntimeLight> m_lights;
+ };
+diff --git a/src/hdremix-linux/hdremixTypes.h b/src/hdremix-linux/hdremixTypes.h
+index 31ed3b5..8d6e795 100644
+--- a/src/hdremix-linux/hdremixTypes.h
++++ b/src/hdremix-linux/hdremixTypes.h
+@@ -140,6 +140,10 @@ struct MeshData {
+     bool hasDisplayColor = false;
+     GfVec3f displayColor{0.5f, 0.5f, 0.5f};
+     float displayOpacity = 1.0f;
++    // displayColor varies over the mesh (vertex/varying/faceVarying/uniform):
++    // the per-corner colour is in remixapi_HardcodedVertex::color and the
++    // display-colour material is white, modulated by the vertex colour.
++    bool displayColorPerVertex = false;
+ };
+ 
+ struct LightData {

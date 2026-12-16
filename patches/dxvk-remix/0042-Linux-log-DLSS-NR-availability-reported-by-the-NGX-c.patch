@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Wed, 16 Dec 2026 11:51:49 +0100
+Subject: [PATCH 42/54] Linux: log DLSS-NR availability reported by the NGX
+ core
+
+DLSS-NR (NGX feature 18) has only Windows snippets (nvngx_dlssnr.dll,
+ngx_sdk_dlnr 2 / 310.9.16). Query DLSSNR.Available and FeatureInitResult
+on Linux and log them; the feature stays disabled.
+---
+ src/dxvk/rtx_render/rtx_ngx_wrapper_linux.cpp | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/src/dxvk/rtx_render/rtx_ngx_wrapper_linux.cpp b/src/dxvk/rtx_render/rtx_ngx_wrapper_linux.cpp
+index 9341bfd..910e26d 100644
+--- a/src/dxvk/rtx_render/rtx_ngx_wrapper_linux.cpp
++++ b/src/dxvk/rtx_render/rtx_ngx_wrapper_linux.cpp
+@@ -282,6 +282,21 @@ namespace dxvk
+     m_supportsDlssNeuralRendering = false;
+     s_dlssNeuralRenderingStatus.store(0, std::memory_order_release);
+ 
++    // DLSS-NR (NGX feature 18, "DLSSNR.*" parameters of the Remix ngx_sdk_dlnr
++    // package) ships only as a Windows snippet (nvngx_dlssnr.dll). Ask the
++    // Linux NGX core anyway and log the answer, so a future Linux snippet is
++    // noticed; the feature stays disabled because no Linux evaluation path exists.
++    {
++      int nrAvailable = 0;
++      int nrInitResult = NVSDK_NGX_Result_Fail;
++      const NVSDK_NGX_Result nrQuery = tempParams->Get("DLSSNR.Available", &nrAvailable);
++      const NVSDK_NGX_Result nrInitQuery = tempParams->Get("DLSSNR.FeatureInitResult", &nrInitResult);
++      Logger::info(str::format("[NGX] DLSS-NR on Linux: available=", nrAvailable,
++                               ", query ", resultToString(nrQuery),
++                               ", feature init ", NVSDK_NGX_FAILED(nrInitQuery) ? std::string("n/a") : resultToString(static_cast<NVSDK_NGX_Result>(nrInitResult)),
++                               " (no Linux snippet in DLSS SDK 310.9.16; DLSS-NR stays disabled)"));
++    }
++
+ #if defined(NVSDK_NGX_Parameter_SuperSampling_NeedsUpdatedDriver)        \
+     && defined (NVSDK_NGX_Parameter_SuperSampling_MinDriverVersionMajor) \
+     && defined (NVSDK_NGX_Parameter_SuperSampling_MinDriverVersionMinor)

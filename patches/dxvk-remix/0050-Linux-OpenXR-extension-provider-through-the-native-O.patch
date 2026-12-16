@@ -1,0 +1,326 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Wed, 16 Dec 2026 13:17:33 +0100
+Subject: [PATCH 50/54] Linux: OpenXR extension provider through the native
+ OpenXR loader
+
+Equivalent of the Windows wineopenxr path: when an OpenXR runtime is
+configured (XR_RUNTIME_JSON or active_runtime.json; RTX_OPENXR=0/1 overrides),
+libopenxr_loader.so.1 (or RTX_OPENXR_LOADER) is opened, an instance with
+XR_KHR_vulkan_enable is created for the head-mounted display system and the
+Vulkan instance/device extensions the runtime requires are added to the
+Remix device. No runtime configured: nothing is loaded. Remix has no stereo
+rendering path on either platform; this covers extension negotiation only.
+---
+ src/dxvk/dxvk_instance.cpp     |   3 +
+ src/dxvk/dxvk_openxr_linux.cpp | 287 +++++++++++++++++++++++++++++++++
+ 2 files changed, 290 insertions(+)
+ create mode 100644 src/dxvk/dxvk_openxr_linux.cpp
+
+diff --git a/src/dxvk/dxvk_instance.cpp b/src/dxvk/dxvk_instance.cpp
+index 74b97a3..352c7c8 100644
+--- a/src/dxvk/dxvk_instance.cpp
++++ b/src/dxvk/dxvk_instance.cpp
+@@ -538,6 +538,9 @@ namespace dxvk {
+ #ifdef _WIN32
+     m_extProviders.push_back(&VrInstance::s_instance);
+     m_extProviders.push_back(&DxvkXrProvider::s_instance);
++#elif defined(DXVK_OPENXR_LINUX)
++    // Linux: OpenXR loader queried directly (dxvk_openxr_linux.cpp); OpenVR has no native path.
++    m_extProviders.push_back(&DxvkXrProvider::s_instance);
+ #endif
+ 
+     // NV-DXVK start: RTXIO
+diff --git a/src/dxvk/dxvk_openxr_linux.cpp b/src/dxvk/dxvk_openxr_linux.cpp
+new file mode 100644
+index 0000000..5c00486
+--- /dev/null
++++ b/src/dxvk/dxvk_openxr_linux.cpp
+@@ -0,0 +1,287 @@
++/*
++* Native Linux OpenXR extension provider.
++*
++* On Windows DxvkXrProvider asks wineopenxr.dll which Vulkan instance and
++* device extensions the OpenXR runtime needs, so that a game running VR through
++* D3D9 can share Remix's Vulkan device with the runtime. Linux has no
++* wineopenxr: this file asks the OpenXR loader (libopenxr_loader.so.1, Khronos
++* OpenXR SDK, Apache-2.0) directly through XR_KHR_vulkan_enable, which returns
++* the same space-separated extension lists.
++*
++* The provider is used only when an OpenXR runtime is configured (XR_RUNTIME_JSON
++* or an active_runtime.json in the standard locations), so a normal start never
++* launches a VR runtime. RTX_OPENXR=0 disables it, RTX_OPENXR=1 forces the query
++* even without a manifest (the loader then uses its own discovery).
++*
++* This provides what the Windows component provides (extension negotiation);
++* Remix itself has no stereo rendering path on either platform.
++*/
++#include "dxvk_instance.h"
++#include "dxvk_openxr.h"
++
++#include <dlfcn.h>
++#include <cstdlib>
++#include <cstring>
++#include <string>
++#include <sys/stat.h>
++
++#define XR_USE_GRAPHICS_API_VULKAN
++#include <vulkan/vulkan.h>
++#include <openxr/openxr.h>
++#include <openxr/openxr_platform.h>
++
++namespace dxvk {
++
++  namespace {
++    struct XrState {
++      PFN_xrGetInstanceProcAddr getInstanceProcAddr = nullptr;
++      XrInstance instance = XR_NULL_HANDLE;
++      XrSystemId systemId = XR_NULL_SYSTEM_ID;
++    };
++    XrState g_xr;
++
++    bool fileExists(const std::string& path) {
++      struct stat st;
++      return !path.empty() && ::stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode);
++    }
++
++    // Where the OpenXR loader looks for the active runtime (loader specification,
++    // "Runtime Discovery", Linux).
++    std::string configuredRuntime() {
++      if (const char* json = std::getenv("XR_RUNTIME_JSON"); json && *json)
++        return json;
++      std::string home = std::getenv("HOME") ? std::getenv("HOME") : "";
++      const char* xdgConfig = std::getenv("XDG_CONFIG_HOME");
++      std::string candidates[] = {
++        xdgConfig && *xdgConfig ? std::string(xdgConfig) + "/openxr/1/active_runtime.json" : std::string(),
++        home.empty() ? std::string() : home + "/.config/openxr/1/active_runtime.json",
++        "/etc/xdg/openxr/1/active_runtime.json",
++        "/etc/openxr/1/active_runtime.json",
++      };
++      for (const auto& c : candidates)
++        if (fileExists(c))
++          return c;
++      return std::string();
++    }
++
++    template<typename T>
++    T xrProc(const char* name) {
++      PFN_xrVoidFunction fn = nullptr;
++      if (g_xr.getInstanceProcAddr(g_xr.instance, name, &fn) != XR_SUCCESS)
++        return nullptr;
++      return reinterpret_cast<T>(fn);
++    }
++  }
++
++  DxvkXrProvider DxvkXrProvider::s_instance;
++
++  DxvkXrProvider:: DxvkXrProvider() { }
++
++  DxvkXrProvider::~DxvkXrProvider() { }
++
++
++  std::string_view DxvkXrProvider::getName() {
++    return "OpenXR";
++  }
++
++
++  DxvkNameSet DxvkXrProvider::getInstanceExtensions() {
++    std::lock_guard<dxvk::mutex> lock(m_mutex);
++    return m_insExtensions;
++  }
++
++
++  DxvkNameSet DxvkXrProvider::getDeviceExtensions(uint32_t adapterId) {
++    std::lock_guard<dxvk::mutex> lock(m_mutex);
++    return m_devExtensions;
++  }
++
++
++  void DxvkXrProvider::initInstanceExtensions() {
++    std::lock_guard<dxvk::mutex> lock(m_mutex);
++
++    if (m_initializedInsExt)
++      return;
++    m_initializedInsExt = true;
++
++    const char* mode = std::getenv("RTX_OPENXR");
++    if (mode && std::strcmp(mode, "0") == 0)
++      return;
++    const std::string runtime = configuredRuntime();
++    if (runtime.empty() && !(mode && std::strcmp(mode, "1") == 0)) {
++      Logger::info("OpenXR: no runtime configured (XR_RUNTIME_JSON / active_runtime.json), VR extension query skipped");
++      return;
++    }
++
++    m_wineOxr = this->loadLibrary();
++    if (!m_wineOxr) {
++      Logger::warn(str::format("OpenXR: runtime configured (", runtime, ") but libopenxr_loader.so.1 could not be loaded"));
++      return;
++    }
++    if (!this->loadFunctions()) {
++      this->shutdown();
++      return;
++    }
++    m_insExtensions = this->queryInstanceExtensions();
++  }
++
++
++  bool DxvkXrProvider::loadFunctions() {
++    g_xr.getInstanceProcAddr = reinterpret_cast<PFN_xrGetInstanceProcAddr>(this->getSym("xrGetInstanceProcAddr"));
++    if (!g_xr.getInstanceProcAddr) {
++      Logger::warn("OpenXR: loader has no xrGetInstanceProcAddr");
++      return false;
++    }
++
++    auto enumerateExts = xrProc<PFN_xrEnumerateInstanceExtensionProperties>("xrEnumerateInstanceExtensionProperties");
++    auto createInstance = xrProc<PFN_xrCreateInstance>("xrCreateInstance");
++    if (!enumerateExts || !createInstance)
++      return false;
++
++    uint32_t count = 0;
++    if (enumerateExts(nullptr, 0, &count, nullptr) != XR_SUCCESS) {
++      Logger::warn("OpenXR: the runtime could not be loaded (xrEnumerateInstanceExtensionProperties failed)");
++      return false;
++    }
++    std::vector<XrExtensionProperties> props(count, { XR_TYPE_EXTENSION_PROPERTIES });
++    enumerateExts(nullptr, count, &count, props.data());
++    bool hasVulkanEnable = false;
++    for (const auto& p : props)
++      hasVulkanEnable |= std::strcmp(p.extensionName, XR_KHR_VULKAN_ENABLE_EXTENSION_NAME) == 0;
++    if (!hasVulkanEnable) {
++      Logger::warn("OpenXR: runtime does not offer XR_KHR_vulkan_enable");
++      return false;
++    }
++
++    const char* exts[] = { XR_KHR_VULKAN_ENABLE_EXTENSION_NAME };
++    XrInstanceCreateInfo info = { XR_TYPE_INSTANCE_CREATE_INFO };
++    std::strncpy(info.applicationInfo.applicationName, "RTX Remix Linux", XR_MAX_APPLICATION_NAME_SIZE - 1);
++    std::strncpy(info.applicationInfo.engineName, "dxvk-remix", XR_MAX_ENGINE_NAME_SIZE - 1);
++    info.applicationInfo.apiVersion = XR_API_VERSION_1_0;
++    info.enabledExtensionCount = 1;
++    info.enabledExtensionNames = exts;
++    XrResult res = createInstance(&info, &g_xr.instance);
++    if (res != XR_SUCCESS) {
++      Logger::warn(str::format("OpenXR: xrCreateInstance failed (", int(res), ")"));
++      g_xr.instance = XR_NULL_HANDLE;
++      return false;
++    }
++
++    auto getProps = xrProc<PFN_xrGetInstanceProperties>("xrGetInstanceProperties");
++    XrInstanceProperties ip = { XR_TYPE_INSTANCE_PROPERTIES };
++    if (getProps && getProps(g_xr.instance, &ip) == XR_SUCCESS) {
++      Logger::info(str::format("OpenXR: runtime ", ip.runtimeName, " ",
++        XR_VERSION_MAJOR(ip.runtimeVersion), ".", XR_VERSION_MINOR(ip.runtimeVersion), ".", XR_VERSION_PATCH(ip.runtimeVersion)));
++    }
++
++    auto getSystem = xrProc<PFN_xrGetSystem>("xrGetSystem");
++    XrSystemGetInfo sys = { XR_TYPE_SYSTEM_GET_INFO };
++    sys.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
++    res = getSystem ? getSystem(g_xr.instance, &sys, &g_xr.systemId) : XR_ERROR_FUNCTION_UNSUPPORTED;
++    if (res != XR_SUCCESS) {
++      Logger::info(str::format("OpenXR: no head-mounted display available (xrGetSystem ", int(res), ")"));
++      return false;
++    }
++    auto getSystemProps = xrProc<PFN_xrGetSystemProperties>("xrGetSystemProperties");
++    XrSystemProperties sp = { XR_TYPE_SYSTEM_PROPERTIES };
++    if (getSystemProps && getSystemProps(g_xr.instance, g_xr.systemId, &sp) == XR_SUCCESS) {
++      Logger::info(str::format("OpenXR: system ", sp.systemName, " (vendor 0x", std::hex, sp.vendorId, std::dec,
++        "), max swapchain ", sp.graphicsProperties.maxSwapchainImageWidth, "x", sp.graphicsProperties.maxSwapchainImageHeight));
++    }
++    m_loadedOxrApi = true;
++    return true;
++  }
++
++
++  void DxvkXrProvider::initDeviceExtensions(const DxvkInstance* instance) {
++    std::lock_guard<dxvk::mutex> lock(m_mutex);
++
++    if (!m_wineOxr || m_initializedDevExt)
++      return;
++
++    m_devExtensions = this->queryDeviceExtensions();
++    m_initializedDevExt = true;
++
++    this->shutdown();
++  }
++
++
++  DxvkNameSet DxvkXrProvider::queryInstanceExtensions() const {
++    auto fn = xrProc<PFN_xrGetVulkanInstanceExtensionsKHR>("xrGetVulkanInstanceExtensionsKHR");
++    uint32_t len = 0;
++    if (!fn || fn(g_xr.instance, g_xr.systemId, 0, &len, nullptr) != XR_SUCCESS) {
++      Logger::warn("OpenXR: Unable to get required Vulkan instance extensions size");
++      return DxvkNameSet();
++    }
++    std::vector<char> list(len + 1, '\0');
++    if (fn(g_xr.instance, g_xr.systemId, len, &len, list.data()) != XR_SUCCESS) {
++      Logger::warn("OpenXR: Unable to get required Vulkan instance extensions");
++      return DxvkNameSet();
++    }
++    Logger::info(str::format("OpenXR: runtime requires Vulkan instance extensions: ", list.data()));
++    return parseExtensionList(std::string(list.data()));
++  }
++
++
++  DxvkNameSet DxvkXrProvider::queryDeviceExtensions() const {
++    auto fn = xrProc<PFN_xrGetVulkanDeviceExtensionsKHR>("xrGetVulkanDeviceExtensionsKHR");
++    uint32_t len = 0;
++    if (!fn || fn(g_xr.instance, g_xr.systemId, 0, &len, nullptr) != XR_SUCCESS) {
++      Logger::warn("OpenXR: Unable to get required Vulkan Device extensions size");
++      return DxvkNameSet();
++    }
++    std::vector<char> list(len + 1, '\0');
++    if (fn(g_xr.instance, g_xr.systemId, len, &len, list.data()) != XR_SUCCESS) {
++      Logger::warn("OpenXR: Unable to get required Vulkan Device extensions");
++      return DxvkNameSet();
++    }
++    Logger::info(str::format("OpenXR: runtime requires Vulkan device extensions: ", list.data()));
++    return parseExtensionList(std::string(list.data()));
++  }
++
++
++  DxvkNameSet DxvkXrProvider::parseExtensionList(const std::string& str) const {
++    DxvkNameSet result;
++
++    std::stringstream strstream(str);
++    std::string       section;
++
++    while (std::getline(strstream, section, ' '))
++      if (!section.empty())
++        result.add(section.c_str());
++
++    return result;
++  }
++
++
++  void DxvkXrProvider::shutdown() {
++    if (g_xr.instance != XR_NULL_HANDLE && g_xr.getInstanceProcAddr) {
++      if (auto destroy = xrProc<PFN_xrDestroyInstance>("xrDestroyInstance"))
++        destroy(g_xr.instance);
++    }
++    g_xr.instance = XR_NULL_HANDLE;
++    g_xr.systemId = XR_NULL_SYSTEM_ID;
++    g_xr.getInstanceProcAddr = nullptr;
++    if (m_wineOxr)
++      this->freeLibrary();
++    m_loadedOxrApi = false;
++    m_wineOxr = nullptr;
++  }
++
++
++  HMODULE DxvkXrProvider::loadLibrary() {
++    // RTX_OPENXR_LOADER: path of a loader that is not installed system-wide.
++    const char* path = std::getenv("RTX_OPENXR_LOADER");
++    return reinterpret_cast<HMODULE>(::dlopen(path && *path ? path : "libopenxr_loader.so.1", RTLD_NOW | RTLD_LOCAL));
++  }
++
++
++  void DxvkXrProvider::freeLibrary() {
++    ::dlclose(reinterpret_cast<void*>(m_wineOxr));
++  }
++
++
++  void* DxvkXrProvider::getSym(const char* sym) {
++    return ::dlsym(reinterpret_cast<void*>(m_wineOxr), sym);
++  }
++}

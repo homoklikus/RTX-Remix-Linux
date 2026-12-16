@@ -1,0 +1,126 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Wed, 16 Dec 2026 22:56:11 +0100
+Subject: [PATCH 54/54] Linux GPU profile: read NVML once per process (file
+ descriptor leak)
+
+libnvidia-ml creates an eventfd on first use and never closes it. The GPU
+profile loaded and unloaded the library on every runtime initialisation, so
+each runtime start/stop leaked one descriptor (runtime_lifecycle_tests,
+cycles scenario: 100 cycles, fd delta 100). The facts are cached per GPU UUID
+and the library stays loaded; after the change the delta is 0.
+---
+ src/dxvk/rtx_render/rtx_gpu_profile_linux.cpp | 71 ++++++++++++++-----
+ 1 file changed, 53 insertions(+), 18 deletions(-)
+
+diff --git a/src/dxvk/rtx_render/rtx_gpu_profile_linux.cpp b/src/dxvk/rtx_render/rtx_gpu_profile_linux.cpp
+index dd8dd01..de92ff2 100644
+--- a/src/dxvk/rtx_render/rtx_gpu_profile_linux.cpp
++++ b/src/dxvk/rtx_render/rtx_gpu_profile_linux.cpp
+@@ -16,6 +16,9 @@
+ #include <dlfcn.h>
+ #include <cstdio>
+ #include <cstring>
++#include <string>
++#include <mutex>
++#include <map>
+ 
+ namespace dxvk {
+ 
+@@ -47,9 +50,46 @@ const char* nvmlArchName(unsigned int a) {
+   }
+ }
+ 
++// NVML facts per GPU UUID, read once per process: the hardware does not change,
++// and libnvidia-ml creates an eventfd on first use that it never closes, so
++// loading and unloading it for every runtime initialisation leaked one file
++// descriptor per runtime start/stop (runtime_lifecycle_tests, cycles scenario).
++struct NvmlFacts {
++  std::string logLine;
++  std::string archTag;
++  std::string pcieTag;
++  uint32_t cores = 0;
++  bool hasCores = false;
++};
++std::mutex g_nvmlMutex;
++std::map<std::string, NvmlFacts> g_nvmlCache;
++void* g_nvmlLib = nullptr;   // kept loaded for the process lifetime (see above)
++
++void applyNvmlFacts(const NvmlFacts& f) {
++  if (f.hasCores)
++    g_hardwareInfo.nvapiCoreCount = f.cores; // diagnostics only, as on Windows
++  Logger::info(f.logLine);
++  sentry::setTag("gpu_architecture", f.archTag.c_str());
++  sentry::setTag("gpu_pcie", f.pcieTag.c_str());
++}
++
+ // Reads NVML facts for the NVIDIA GPU whose UUID matches the Vulkan device.
+ void queryNvml(const VkPhysicalDeviceIDProperties& id) {
+-  void* lib = dlopen("libnvidia-ml.so.1", RTLD_NOW | RTLD_LOCAL);
++  // Vulkan deviceUUID -> NVML text form "GPU-xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx".
++  char wanted[64];
++  const uint8_t* u = id.deviceUUID;
++  std::snprintf(wanted, sizeof(wanted),
++    "GPU-%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
++    u[0], u[1], u[2], u[3], u[4], u[5], u[6], u[7], u[8], u[9], u[10], u[11], u[12], u[13], u[14], u[15]);
++
++  std::lock_guard<std::mutex> lock(g_nvmlMutex);
++  if (auto it = g_nvmlCache.find(wanted); it != g_nvmlCache.end()) {
++    applyNvmlFacts(it->second);
++    return;
++  }
++  if (!g_nvmlLib)
++    g_nvmlLib = dlopen("libnvidia-ml.so.1", RTLD_NOW | RTLD_LOCAL);
++  void* lib = g_nvmlLib;
+   if (!lib) {
+     Logger::info("[GpuProfile] NVML (libnvidia-ml.so.1) not available");
+     return;
+@@ -70,15 +110,8 @@ void queryNvml(const VkPhysicalDeviceIDProperties& id) {
+   auto getDriver = reinterpret_cast<PFN_nvmlSystemGetDriverVersion>(sym("nvmlSystemGetDriverVersion"));
+   if (!init || !shutdown || !getCount || !getHandle || !getUuid || init() != 0) {
+     Logger::info("[GpuProfile] NVML could not be initialised");
+-    dlclose(lib);
+     return;
+   }
+-  // Vulkan deviceUUID -> NVML text form "GPU-xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx".
+-  char wanted[64];
+-  const uint8_t* u = id.deviceUUID;
+-  std::snprintf(wanted, sizeof(wanted),
+-    "GPU-%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+-    u[0], u[1], u[2], u[3], u[4], u[5], u[6], u[7], u[8], u[9], u[10], u[11], u[12], u[13], u[14], u[15]);
+   unsigned int count = 0;
+   getCount(&count);
+   bool found = false;
+@@ -99,20 +132,22 @@ void queryNvml(const VkPhysicalDeviceIDProperties& id) {
+     if (getMem) getMem(dev, &mem);
+     if (getPcieGen) getPcieGen(dev, &pcieGen);
+     if (getPcieWidth) getPcieWidth(dev, &pcieWidth);
+-    if (hasCores)
+-      g_hardwareInfo.nvapiCoreCount = cores; // diagnostics only, as on Windows
+-    Logger::info(str::format("[GpuProfile] NVML: ", name, ", architecture ", hasArch ? nvmlArchName(arch) : "n/a",
+-                             ", CUDA cores ", hasCores ? std::to_string(cores) : std::string("n/a"),
+-                             ", max SM clock ", smClock, " MHz, max memory clock ", memClock, " MHz",
+-                             ", memory ", mem.total >> 20, " MiB (", mem.used >> 20, " MiB used)",
+-                             ", PCIe gen ", pcieGen, " x", pcieWidth, ", driver ", driver));
+-    sentry::setTag("gpu_architecture", hasArch ? nvmlArchName(arch) : "n/a");
+-    sentry::setTag("gpu_pcie", str::format("gen", pcieGen, "x", pcieWidth));
++    NvmlFacts f;
++    f.hasCores = hasCores;
++    f.cores = cores;
++    f.logLine = str::format("[GpuProfile] NVML: ", name, ", architecture ", hasArch ? nvmlArchName(arch) : "n/a",
++                            ", CUDA cores ", hasCores ? std::to_string(cores) : std::string("n/a"),
++                            ", max SM clock ", smClock, " MHz, max memory clock ", memClock, " MHz",
++                            ", memory ", mem.total >> 20, " MiB",
++                            ", PCIe gen ", pcieGen, " x", pcieWidth, ", driver ", driver);
++    f.archTag = hasArch ? nvmlArchName(arch) : "n/a";
++    f.pcieTag = str::format("gen", pcieGen, "x", pcieWidth);
++    g_nvmlCache.emplace(wanted, f);
++    applyNvmlFacts(f);
+   }
+   if (!found)
+     Logger::info(str::format("[GpuProfile] NVML has no GPU with UUID ", wanted));
+   shutdown();
+-  dlclose(lib);
+ }
+ }
+ 

@@ -1,0 +1,686 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Wed, 16 Dec 2026 11:51:49 +0100
+Subject: [PATCH 41/54] Linux: independent temporal upscaler in the XeSS slot
+
+Intel XeSS ships Windows binaries only and forbids reverse engineering. On
+Linux rtx.upscalerType = XeSS now runs an own compute upscaler
+(rtx_render/tue_linux/tue_linux_upscale.comp, rtx_xess_linux.cpp) with the
+same inputs and presets: jittered 3x3 reconstruction, dilated motion vectors,
+Catmull-Rom history, depth-based disocclusion, YCoCg history clipping,
+auto-exposure aware luminance compression, history reset. The runtime menu
+labels it 'Temporal Upscaler (Linux)', not XeSS. Replaces
+rtx_xess_unavailable.cpp.
+---
+ src/dxvk/imgui/dxvk_imgui.cpp                 |  15 +-
+ src/dxvk/rtx_render/rtx_xess.h                |   9 +
+ src/dxvk/rtx_render/rtx_xess_linux.cpp        | 283 ++++++++++++++++++
+ src/dxvk/rtx_render/rtx_xess_unavailable.cpp  |  64 ----
+ .../rtx_render/tue_linux/tue_linux_bindings.h |  17 ++
+ .../tue_linux/tue_linux_upscale.comp          | 206 +++++++++++++
+ 6 files changed, 527 insertions(+), 67 deletions(-)
+ create mode 100644 src/dxvk/rtx_render/rtx_xess_linux.cpp
+ delete mode 100644 src/dxvk/rtx_render/rtx_xess_unavailable.cpp
+ create mode 100644 src/dxvk/rtx_render/tue_linux/tue_linux_bindings.h
+ create mode 100644 src/dxvk/rtx_render/tue_linux/tue_linux_upscale.comp
+
+diff --git a/src/dxvk/imgui/dxvk_imgui.cpp b/src/dxvk/imgui/dxvk_imgui.cpp
+index e373988..fdb196b 100644
+--- a/src/dxvk/imgui/dxvk_imgui.cpp
++++ b/src/dxvk/imgui/dxvk_imgui.cpp
+@@ -280,13 +280,22 @@ namespace dxvk {
+       {AlphaBlendDissolvePattern::SpatialNoise, "Spatial Noise"}
+   } });
+ 
++#if defined(_WIN32)
++  static constexpr const char* kXeSSUpscalerLabel = "XeSS";
++  static constexpr const char* kXeSSPresetLabel = "XeSS Preset";
++#else
++  // Linux: the XeSS slot runs an independent temporal upscaler, not Intel XeSS.
++  static constexpr const char* kXeSSUpscalerLabel = "Temporal Upscaler (Linux)";
++  static constexpr const char* kXeSSPresetLabel = "Temporal Upscaler Preset";
++#endif
++
+   static auto upscalerNoDLSSCombo = RemixGui::ComboWithKey<UpscalerType>(
+     "Upscaler Type",
+     { {
+       {UpscalerType::None, "None"},
+       {UpscalerType::NIS, "NIS"},
+       {UpscalerType::TAAU, "TAA-U"},
+-      {UpscalerType::XeSS, "XeSS"},
++      {UpscalerType::XeSS, kXeSSUpscalerLabel},
+   } });
+ 
+   static auto upscalerDLSSCombo = RemixGui::ComboWithKey<UpscalerType>(
+@@ -296,7 +305,7 @@ namespace dxvk {
+       {UpscalerType::DLSS, "DLSS"},
+       {UpscalerType::NIS, "NIS"},
+       {UpscalerType::TAAU, "TAA-U"},
+-      {UpscalerType::XeSS, "XeSS"},
++      {UpscalerType::XeSS, kXeSSUpscalerLabel},
+   } });
+ 
+   RemixGui::ComboWithKey<DLSSProfile> dlssProfileCombo{
+@@ -325,7 +334,7 @@ namespace dxvk {
+   };
+ 
+   RemixGui::ComboWithKey<XeSSPreset> xessPresetCombo{
+-    "XeSS Preset",
++    kXeSSPresetLabel,
+     RemixGui::ComboWithKey<XeSSPreset>::ComboEntries{ {
+         {XeSSPreset::UltraPerf, "Ultra Performance"},
+         {XeSSPreset::Performance, "Performance"},
+diff --git a/src/dxvk/rtx_render/rtx_xess.h b/src/dxvk/rtx_render/rtx_xess.h
+index 7abb134..39a6b77 100644
+--- a/src/dxvk/rtx_render/rtx_xess.h
++++ b/src/dxvk/rtx_render/rtx_xess.h
+@@ -122,6 +122,15 @@ namespace dxvk {
+     bool m_recreate;
+     float m_lastResolutionScale; // Track resolution scale changes for Custom preset
+ 
++#if !defined(_WIN32)
++    // Linux: the slot runs an independent temporal upscaler (rtx_xess_linux.cpp).
++    Resources::Resource m_tueHistory[2];
++    Resources::Resource m_tuePrevDepth[2];
++    Resources::Resource m_tueUnitExposure;
++    uint32_t m_tueFrame = 0;
++    bool m_tueHistoryValid = false;
++#endif
++
+ #else
+ 
+     // Constructor with device
+diff --git a/src/dxvk/rtx_render/rtx_xess_linux.cpp b/src/dxvk/rtx_render/rtx_xess_linux.cpp
+new file mode 100644
+index 0000000..5229f21
+--- /dev/null
++++ b/src/dxvk/rtx_render/rtx_xess_linux.cpp
+@@ -0,0 +1,283 @@
++/*
++* Copyright (c) 2026, RTX Remix Linux port contributors.
++*
++* Permission is hereby granted, free of charge, to any person obtaining a
++* copy of this software and associated documentation files (the "Software"),
++* to deal in the Software without restriction, including without limitation
++* the rights to use, copy, modify, merge, publish, distribute, sublicense,
++* and/or sell copies of the Software, and to permit persons to whom the
++* Software is furnished to do so, subject to the following conditions:
++*
++* The above copyright notice and this permission notice shall be included in
++* all copies or substantial portions of the Software.
++*
++* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++* IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++* FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
++* THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++* LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
++* FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
++* DEALINGS IN THE SOFTWARE.
++*/
++
++// Linux backend of the XeSS upscaler slot: an independent temporal upscaler.
++//
++// Intel's XeSS library is Windows-only and its licence forbids reverse
++// engineering, so on Linux the slot (rtx.upscalerType = XeSS) runs our own
++// compute shader (tue_linux/tue_linux_upscale.comp) with the same inputs:
++// colour, motion vectors, depth, camera jitter, auto-exposure and history
++// reset, and the same presets / render resolutions / jitter sequence lengths.
++// It is NOT XeSS: no neural network, different image quality. The user
++// interface names it "Temporal Upscaler (Linux)" (dxvk_imgui.cpp).
++
++#include "rtx_xess.h"
++
++#include "dxvk_device.h"
++#include "rtx_context.h"
++#include "rtx_render/rtx_shader_manager.h"
++#include "rtx_auto_exposure.h"
++
++#include "tue_linux/tue_linux_bindings.h"
++#include "tue_linux/tue_linux_upscale.h"
++
++#include <algorithm>
++#include <cmath>
++
++namespace dxvk {
++
++  namespace {
++    struct TuePushConstants {
++      uint32_t inputSize[2];
++      uint32_t outputSize[2];
++      float jitter[2];
++      float maxSamples;
++      float depthTolerance;
++      uint32_t reset;
++      uint32_t useExposure;
++      float clipGamma;
++      float pad;
++    };
++
++    class TueUpscaleShader : public ManagedShader {
++      SHADER_SOURCE(TueUpscaleShader, VK_SHADER_STAGE_COMPUTE_BIT, tue_linux_upscale)
++
++      PUSH_CONSTANTS(TuePushConstants)
++
++      BEGIN_PARAMETER()
++        TEXTURE2D(TUE_BINDING_COLOR_INPUT)
++        TEXTURE2D(TUE_BINDING_MOTION_INPUT)
++        TEXTURE2D(TUE_BINDING_DEPTH_INPUT)
++        TEXTURE2D(TUE_BINDING_PREV_DEPTH_INPUT)
++        TEXTURE2D(TUE_BINDING_HISTORY_INPUT)
++        TEXTURE2D(TUE_BINDING_EXPOSURE_INPUT)
++        RW_TEXTURE2D(TUE_BINDING_HISTORY_OUTPUT)
++        RW_TEXTURE2D(TUE_BINDING_DEPTH_OUTPUT)
++        RW_TEXTURE2D(TUE_BINDING_COLOR_OUTPUT)
++        SAMPLER(TUE_BINDING_LINEAR_SAMPLER)
++      END_PARAMETER()
++    };
++
++    float presetUpscaleFactor(XeSSPreset preset) {
++      switch (preset) {
++      case XeSSPreset::UltraPerf:    return 3.0f;
++      case XeSSPreset::Performance:  return 2.3f;
++      case XeSSPreset::Balanced:     return 2.0f;
++      case XeSSPreset::Quality:      return 1.7f;
++      case XeSSPreset::UltraQuality: return 1.5f;
++      case XeSSPreset::UltraQualityPlus: return 1.3f;
++      case XeSSPreset::NativeAA:     return 1.0f;
++      default:                       return 2.0f;
++      }
++    }
++  }
++
++  DxvkXeSS::DxvkXeSS(DxvkDevice* device)
++    : RtxPass(device), CommonDeviceObject(device),
++      m_initialized(false), m_xessContext(nullptr), m_targetExtent{0, 0, 1},
++      m_currentPreset(XeSSPreset::Balanced), m_preset(XeSSPreset::Balanced),
++      m_actualPreset(XeSSPreset::Balanced), m_inputSize{0, 0}, m_xessOutputSize{0, 0},
++      m_recreate(false), m_lastResolutionScale(0.0f) {
++  }
++
++  DxvkXeSS::~DxvkXeSS() = default;
++
++  float DxvkXeSS::calcUpscaleFactor() const {
++    if (XessOptions::preset() == XeSSPreset::Custom)
++      return 1.0f / std::max(RtxOptions::resolutionScale(), 0.01f);
++    return presetUpscaleFactor(XessOptions::preset());
++  }
++
++  void DxvkXeSS::initialize(Rc<DxvkContext> ctx, const VkExtent3D& targetExtent) {
++    if (m_initialized && m_targetExtent.width == targetExtent.width && m_targetExtent.height == targetExtent.height &&
++        m_currentPreset == XessOptions::preset() && m_tuePrevDepth[0].image != nullptr &&
++        m_tuePrevDepth[0].image->info().extent.width == m_inputSize.width &&
++        m_tuePrevDepth[0].image->info().extent.height == m_inputSize.height) {
++      return;
++    }
++    m_targetExtent = targetExtent;
++    m_currentPreset = XessOptions::preset();
++    if (m_inputSize.width == 0 || m_inputSize.height == 0) {
++      const float factor = calcUpscaleFactor();
++      m_inputSize = { std::max(1u, uint32_t(float(targetExtent.width) / factor)),
++                      std::max(1u, uint32_t(float(targetExtent.height) / factor)) };
++    }
++    const VkExtent3D inputExtent { m_inputSize.width, m_inputSize.height, 1 };
++    for (uint32_t i = 0; i < 2; ++i) {
++      m_tueHistory[i] = Resources::createImageResource(ctx, "Temporal upscaler (Linux) history", targetExtent, VK_FORMAT_R16G16B16A16_SFLOAT);
++      m_tuePrevDepth[i] = Resources::createImageResource(ctx, "Temporal upscaler (Linux) previous depth", inputExtent, VK_FORMAT_R32_SFLOAT);
++    }
++    m_tueUnitExposure = Resources::createImageResource(ctx, "Temporal upscaler (Linux) unit exposure", VkExtent3D { 1, 1, 1 }, VK_FORMAT_R32_SFLOAT);
++    VkClearColorValue one {};
++    one.float32[0] = 1.0f;
++    VkImageSubresourceRange range { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
++    ctx->clearColorImage(m_tueUnitExposure.image, one, range);
++    m_tueHistoryValid = false;
++    m_initialized = true;
++    Logger::info(str::format("Temporal upscaler (Linux, independent; XeSS slot): ", m_inputSize.width, "x", m_inputSize.height,
++                             " -> ", targetExtent.width, "x", targetExtent.height));
++  }
++
++  VkExtent3D DxvkXeSS::getInputSize(const VkExtent3D& targetExtent) const {
++    const float factor = calcUpscaleFactor();
++    return { std::max(1u, uint32_t(float(targetExtent.width) / factor)),
++             std::max(1u, uint32_t(float(targetExtent.height) / factor)), 1 };
++  }
++
++  void DxvkXeSS::dispatch(Rc<DxvkContext> ctx, DxvkBarrierSet&, const Resources::RaytracingOutput& rtOutput, bool resetHistory) {
++    const auto& output = rtOutput.m_finalOutput.resource(Resources::AccessType::Write);
++    if (m_recreate || !m_initialized) {
++      const VkExtent3D target = (m_xessOutputSize.width > 0 && m_xessOutputSize.height > 0)
++        ? VkExtent3D { m_xessOutputSize.width, m_xessOutputSize.height, 1 }
++        : output.image->info().extent;
++      m_initialized = false;
++      initialize(ctx, target);
++      m_recreate = false;
++    }
++    const VkExtent3D& inputExtent = rtOutput.m_compositeOutput.image(Resources::AccessType::Read)->info().extent;
++    const VkExtent3D& outputExtent = output.image->info().extent;
++    if (!isActive() || !m_initialized ||
++        m_tueHistory[0].image->info().extent.width != outputExtent.width ||
++        m_tueHistory[0].image->info().extent.height != outputExtent.height ||
++        m_tuePrevDepth[0].image->info().extent.width != inputExtent.width ||
++        m_tuePrevDepth[0].image->info().extent.height != inputExtent.height) {
++      // Sizes changed under us (resolution switch): rebuild on the next frame.
++      m_recreate = true;
++      m_inputSize = { inputExtent.width, inputExtent.height };
++      m_xessOutputSize = { outputExtent.width, outputExtent.height };
++      ctx->copyImage(output.image, { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, { 0, 0, 0 },
++                     rtOutput.m_compositeOutput.image(Resources::AccessType::Read), { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, { 0, 0, 0 },
++                     rtOutput.m_compositeOutputExtent);
++      return;
++    }
++
++    RtCamera& camera = device()->getCommon()->getSceneManager().getCamera();
++    float jitter[2];
++    camera.getJittering(jitter);
++
++    TuePushConstants pc {};
++    pc.inputSize[0] = inputExtent.width;
++    pc.inputSize[1] = inputExtent.height;
++    pc.outputSize[0] = outputExtent.width;
++    pc.outputSize[1] = outputExtent.height;
++    pc.jitter[0] = jitter[0] * XessOptions::jitterScale();
++    pc.jitter[1] = jitter[1] * XessOptions::jitterScale();
++    pc.maxSamples = 24.0f;
++    pc.depthTolerance = 0.05f;
++    pc.reset = (resetHistory || !m_tueHistoryValid || camera.isViewHistoryInvalidated(device()->getCurrentFrameId())) ? 1u : 0u;
++    pc.clipGamma = 1.25f;
++
++    auto& autoExposure = device()->getCommon()->metaAutoExposure();
++    const bool useExposure = autoExposure.enabled() && autoExposure.getExposureTexture().image != nullptr;
++    pc.useExposure = useExposure ? 1u : 0u;
++
++    const uint32_t src = m_tueFrame & 1u;
++    const uint32_t dst = src ^ 1u;
++    RtxContext* rtx = static_cast<RtxContext*>(ctx.ptr());
++
++    ctx->bindResourceView(TUE_BINDING_COLOR_INPUT, rtOutput.m_compositeOutput.view(Resources::AccessType::Read), nullptr);
++    ctx->bindResourceView(TUE_BINDING_MOTION_INPUT, rtOutput.m_primaryScreenSpaceMotionVector.view, nullptr);
++    ctx->bindResourceView(TUE_BINDING_DEPTH_INPUT, rtOutput.m_primaryDepth.view, nullptr);
++    ctx->bindResourceView(TUE_BINDING_PREV_DEPTH_INPUT, m_tuePrevDepth[src].view, nullptr);
++    ctx->bindResourceView(TUE_BINDING_HISTORY_INPUT, m_tueHistory[src].view, nullptr);
++    ctx->bindResourceView(TUE_BINDING_EXPOSURE_INPUT, useExposure ? autoExposure.getExposureTexture().view : m_tueUnitExposure.view, nullptr);
++    ctx->bindResourceView(TUE_BINDING_HISTORY_OUTPUT, m_tueHistory[dst].view, nullptr);
++    ctx->bindResourceView(TUE_BINDING_DEPTH_OUTPUT, m_tuePrevDepth[dst].view, nullptr);
++    ctx->bindResourceView(TUE_BINDING_COLOR_OUTPUT, rtOutput.m_finalOutput.view(Resources::AccessType::Write), nullptr);
++    ctx->bindResourceSampler(TUE_BINDING_LINEAR_SAMPLER,
++      rtx->getResourceManager().getSampler(VK_FILTER_LINEAR, VK_SAMPLER_MIPMAP_MODE_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE));
++    ctx->bindShader(VK_SHADER_STAGE_COMPUTE_BIT, TueUpscaleShader::getShader());
++    ctx->pushConstants(0, sizeof(pc), &pc);
++    // The thread grid covers the output and the input (depth copy).
++    const VkExtent3D grid { std::max(outputExtent.width, inputExtent.width), std::max(outputExtent.height, inputExtent.height), 1 };
++    const VkExtent3D groups = util::computeBlockCount(grid, VkExtent3D { 8, 8, 1 });
++    ctx->dispatch(groups.width, groups.height, groups.depth);
++
++    m_tueFrame++;
++    m_tueHistoryValid = true;
++  }
++
++  void DxvkXeSS::setSetting(const uint32_t displaySize[2], const XeSSPreset preset, uint32_t outRenderSize[2]) {
++    bool resolutionScaleChanged = false;
++    if (preset == XeSSPreset::Custom) {
++      const float currentScale = RtxOptions::resolutionScale();
++      resolutionScaleChanged = currentScale != m_lastResolutionScale;
++      m_lastResolutionScale = currentScale;
++    }
++    if (m_actualPreset == preset && displaySize[0] == m_xessOutputSize.width && displaySize[1] == m_xessOutputSize.height &&
++        !resolutionScaleChanged && m_inputSize.width != 0) {
++      outRenderSize[0] = m_inputSize.width;
++      outRenderSize[1] = m_inputSize.height;
++      return;
++    }
++    m_actualPreset = preset;
++    m_preset = preset;
++    m_recreate = true;
++    float factor;
++    if (preset == XeSSPreset::Custom)
++      factor = 1.0f / std::max(RtxOptions::resolutionScale(), 0.01f);
++    else
++      factor = presetUpscaleFactor(preset);
++    m_inputSize.width = outRenderSize[0] = std::max(1u, uint32_t(float(displaySize[0]) / factor));
++    m_inputSize.height = outRenderSize[1] = std::max(1u, uint32_t(float(displaySize[1]) / factor));
++    m_xessOutputSize = { displaySize[0], displaySize[1] };
++  }
++
++  void DxvkXeSS::getInputSize(uint32_t& width, uint32_t& height) const {
++    width = m_inputSize.width;
++    height = m_inputSize.height;
++  }
++
++  uint32_t DxvkXeSS::calcRecommendedJitterSequenceLength() const {
++    if (!XessOptions::useRecommendedJitterSequenceLength())
++      return RtxOptions::cameraJitterSequenceLength();
++    const float factor = calcUpscaleFactor();
++    // Enough samples to cover every output pixel of an input pixel footprint.
++    const uint32_t length = uint32_t(std::ceil(factor * factor * 8.0f));
++    return std::clamp(length, std::max(8u, XessOptions::minJitterSequenceLength()), 1024u);
++  }
++
++  float DxvkXeSS::calcRecommendedMipBias() const {
++    return -std::log2(calcUpscaleFactor());
++  }
++
++  bool DxvkXeSS::isEnabled() const {
++    return RtxOptions::isXeSSEnabled();
++  }
++
++  bool DxvkXeSS::onActivation(Rc<DxvkContext>&) {
++    m_recreate = true;
++    Logger::info("Temporal upscaler (Linux, independent; XeSS slot) activated");
++    return true;
++  }
++
++  void DxvkXeSS::onDeactivation() {
++    for (uint32_t i = 0; i < 2; ++i) {
++      m_tueHistory[i].reset();
++      m_tuePrevDepth[i].reset();
++    }
++    m_tueUnitExposure.reset();
++    m_initialized = false;
++    m_tueHistoryValid = false;
++  }
++
++}
+diff --git a/src/dxvk/rtx_render/rtx_xess_unavailable.cpp b/src/dxvk/rtx_render/rtx_xess_unavailable.cpp
+deleted file mode 100644
+index a752a0a..0000000
+--- a/src/dxvk/rtx_render/rtx_xess_unavailable.cpp
++++ /dev/null
+@@ -1,64 +0,0 @@
+-/*
+-* Native XeSS layer for Linux: the Intel XeSS library is not available.
+-* The upscaler stays inactive and queries report it as unsupported.
+-*/
+-#include "rtx_xess.h"
+-
+-#include "../util/log/log.h"
+-
+-namespace dxvk {
+-
+-DxvkXeSS::DxvkXeSS(DxvkDevice* device)
+-  : RtxPass(device), CommonDeviceObject(device),
+-    m_initialized(false), m_xessContext(nullptr), m_targetExtent{0, 0, 1},
+-    m_currentPreset(XeSSPreset::Balanced), m_preset(XeSSPreset::Balanced),
+-    m_actualPreset(XeSSPreset::Balanced), m_inputSize{0, 0}, m_xessOutputSize{0, 0},
+-    m_recreate(false), m_lastResolutionScale(0.0f) {
+-}
+-
+-DxvkXeSS::~DxvkXeSS() = default;
+-
+-void DxvkXeSS::initialize(Rc<DxvkContext>, const VkExtent3D& targetExtent) {
+-  m_targetExtent = targetExtent;
+-  m_initialized = false;
+-}
+-
+-VkExtent3D DxvkXeSS::getInputSize(const VkExtent3D& targetExtent) const {
+-  return targetExtent;
+-}
+-
+-void DxvkXeSS::dispatch(Rc<DxvkContext>, DxvkBarrierSet&, const Resources::RaytracingOutput&, bool) {
+-}
+-
+-void DxvkXeSS::setSetting(const uint32_t displaySize[2], const XeSSPreset preset, uint32_t outRenderSize[2]) {
+-  m_preset = preset;
+-  m_actualPreset = preset;
+-  outRenderSize[0] = displaySize[0];
+-  outRenderSize[1] = displaySize[1];
+-}
+-
+-void DxvkXeSS::getInputSize(uint32_t& width, uint32_t& height) const {
+-  width = 0;
+-  height = 0;
+-}
+-
+-uint32_t DxvkXeSS::calcRecommendedJitterSequenceLength() const {
+-  return DxvkXeSS::XessOptions::minJitterSequenceLength();
+-}
+-
+-float DxvkXeSS::calcRecommendedMipBias() const {
+-  return 0.0f;
+-}
+-
+-bool DxvkXeSS::isEnabled() const {
+-  return false;
+-}
+-
+-bool DxvkXeSS::onActivation(Rc<DxvkContext>&) {
+-  return false;
+-}
+-
+-void DxvkXeSS::onDeactivation() {
+-}
+-
+-}
+diff --git a/src/dxvk/rtx_render/tue_linux/tue_linux_bindings.h b/src/dxvk/rtx_render/tue_linux/tue_linux_bindings.h
+new file mode 100644
+index 0000000..fdeb313
+--- /dev/null
++++ b/src/dxvk/rtx_render/tue_linux/tue_linux_bindings.h
+@@ -0,0 +1,17 @@
++// Bindings of the independent Linux temporal upscaler (tue_linux_upscale.comp).
++// Shared between GLSL and C++.
++#ifndef TUE_LINUX_BINDINGS_H
++#define TUE_LINUX_BINDINGS_H
++
++#define TUE_BINDING_COLOR_INPUT 0
++#define TUE_BINDING_MOTION_INPUT 1
++#define TUE_BINDING_DEPTH_INPUT 2
++#define TUE_BINDING_PREV_DEPTH_INPUT 3
++#define TUE_BINDING_HISTORY_INPUT 4
++#define TUE_BINDING_EXPOSURE_INPUT 5
++#define TUE_BINDING_HISTORY_OUTPUT 6
++#define TUE_BINDING_DEPTH_OUTPUT 7
++#define TUE_BINDING_COLOR_OUTPUT 8
++#define TUE_BINDING_LINEAR_SAMPLER 9
++
++#endif
+diff --git a/src/dxvk/rtx_render/tue_linux/tue_linux_upscale.comp b/src/dxvk/rtx_render/tue_linux/tue_linux_upscale.comp
+new file mode 100644
+index 0000000..f47e916
+--- /dev/null
++++ b/src/dxvk/rtx_render/tue_linux/tue_linux_upscale.comp
+@@ -0,0 +1,206 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#extension GL_EXT_samplerless_texture_functions : require
++/*
++* Copyright (c) 2026, RTX Remix Linux port contributors.
++*
++* Permission is hereby granted, free of charge, to any person obtaining a
++* copy of this software and associated documentation files (the "Software"),
++* to deal in the Software without restriction, including without limitation
++* the rights to use, copy, modify, merge, publish, distribute, sublicense,
++* and/or sell copies of the Software, and to permit persons to whom the
++* Software is furnished to do so, subject to the following conditions:
++*
++* The above copyright notice and this permission notice shall be included in
++* all copies or substantial portions of the Software.
++*
++* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++* IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++* FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
++* THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++* LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
++* FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
++* DEALINGS IN THE SOFTWARE.
++*/
++
++// Independent temporal upscaler for Linux (takes the inputs XeSS takes:
++// colour, motion vectors, depth, jitter, exposure, reset). Written from
++// scratch; Intel's XeSS library is Windows-only and closed, nothing of it is
++// used or imitated beyond the shared input contract.
++//
++// Per output pixel:
++//  1. reconstruct the current frame at the output pixel centre from the 3x3
++//     jittered input samples around it (Gaussian weights in output pixels),
++//     collecting neighbourhood moments for history rectification;
++//  2. reproject with the motion vector of the closest surface in the 3x3
++//     neighbourhood (dilation), sample history with Catmull-Rom;
++//  3. reject history on reset, off-screen reprojection or depth mismatch
++//     (disocclusion), otherwise clip it to the neighbourhood in YCoCg;
++//  4. accumulate with a per-pixel sample count (history alpha), in a
++//     luminance-compressed space that suppresses fireflies.
++#include "tue_linux_bindings.h"
++
++layout(local_size_x = 8, local_size_y = 8) in;
++
++layout(binding = TUE_BINDING_COLOR_INPUT) uniform texture2D ColorInput;
++layout(binding = TUE_BINDING_MOTION_INPUT) uniform texture2D MotionInput;
++layout(binding = TUE_BINDING_DEPTH_INPUT) uniform texture2D DepthInput;
++layout(binding = TUE_BINDING_PREV_DEPTH_INPUT) uniform texture2D PrevDepthInput;
++layout(binding = TUE_BINDING_HISTORY_INPUT) uniform texture2D HistoryInput;
++layout(binding = TUE_BINDING_EXPOSURE_INPUT) uniform texture2D ExposureInput;
++layout(binding = TUE_BINDING_HISTORY_OUTPUT, rgba16f) uniform writeonly image2D HistoryOutput;
++layout(binding = TUE_BINDING_DEPTH_OUTPUT, r32f) uniform writeonly image2D DepthOutput;
++layout(binding = TUE_BINDING_COLOR_OUTPUT) uniform writeonly image2D ColorOutput;
++layout(binding = TUE_BINDING_LINEAR_SAMPLER) uniform sampler LinearSampler;
++
++layout(push_constant) uniform TuePush {
++  uvec2 inputSize;
++  uvec2 outputSize;
++  vec2 jitter;          // input pixels
++  float maxSamples;     // history length cap for static pixels
++  float depthTolerance; // relative depth difference treated as disocclusion
++  uint reset;
++  uint useExposure;
++  float clipGamma;
++  float pad;
++} pc;
++
++float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
++
++// Reversible luminance compression (Karis): blends of HDR samples are not
++// dominated by single bright outliers.
++vec3 compress(vec3 c, float exposure) { return c / (1.0 + luma(c) * exposure); }
++vec3 decompress(vec3 c, float exposure) { return c / max(1.0 - luma(c) * exposure, 1e-4); }
++
++vec3 toYCoCg(vec3 c) {
++  return vec3(0.25 * c.r + 0.5 * c.g + 0.25 * c.b, 0.5 * c.r - 0.5 * c.b, -0.25 * c.r + 0.5 * c.g - 0.25 * c.b);
++}
++vec3 fromYCoCg(vec3 c) {
++  return vec3(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z);
++}
++
++// Catmull-Rom history sample with 5 bilinear taps.
++vec4 sampleHistory(vec2 uv) {
++  vec2 size = vec2(pc.outputSize);
++  vec2 pos = uv * size;
++  vec2 c1 = floor(pos - 0.5) + 0.5;
++  vec2 f = pos - c1;
++  vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
++  vec2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
++  vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
++  vec2 w3 = f * f * (-0.5 + 0.5 * f);
++  vec2 w12 = w1 + w2;
++  vec2 t0 = (c1 - 1.0) / size;
++  vec2 t3 = (c1 + 2.0) / size;
++  vec2 t12 = (c1 + w2 / w12) / size;
++  vec4 r = vec4(0.0);
++  r += textureLod(sampler2D(HistoryInput, LinearSampler), vec2(t12.x, t0.y), 0.0) * (w12.x * w0.y);
++  r += textureLod(sampler2D(HistoryInput, LinearSampler), vec2(t0.x, t12.y), 0.0) * (w0.x * w12.y);
++  r += textureLod(sampler2D(HistoryInput, LinearSampler), vec2(t12.x, t12.y), 0.0) * (w12.x * w12.y);
++  r += textureLod(sampler2D(HistoryInput, LinearSampler), vec2(t3.x, t12.y), 0.0) * (w3.x * w12.y);
++  r += textureLod(sampler2D(HistoryInput, LinearSampler), vec2(t12.x, t3.y), 0.0) * (w12.x * w3.y);
++  float wsum = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
++  return max(r / max(wsum, 1e-4), vec4(0.0));
++}
++
++// Clips history towards the neighbourhood mean so it ends inside the box.
++vec3 clipToBox(vec3 history, vec3 boxMin, vec3 boxMax) {
++  vec3 center = 0.5 * (boxMax + boxMin);
++  vec3 extent = max(0.5 * (boxMax - boxMin), vec3(1e-5));
++  vec3 v = history - center;
++  vec3 unit = abs(v / extent);
++  float m = max(unit.x, max(unit.y, unit.z));
++  return m > 1.0 ? center + v / m : history;
++}
++
++void main() {
++  ivec2 p = ivec2(gl_GlobalInvocationID.xy);
++  ivec2 outSize = ivec2(pc.outputSize);
++  ivec2 inSize = ivec2(pc.inputSize);
++
++  // Keep the previous-frame depth for disocclusion tests (input resolution).
++  if (all(lessThan(p, inSize)))
++    imageStore(DepthOutput, p, vec4(texelFetch(DepthInput, p, 0).r));
++  if (any(greaterThanEqual(p, outSize)))
++    return;
++
++  float exposure = pc.useExposure != 0u ? max(texelFetch(ExposureInput, ivec2(0), 0).r, 1e-6) : 1.0;
++  vec2 ratio = vec2(pc.inputSize) / vec2(pc.outputSize);
++  vec2 inPos = (vec2(p) + 0.5) * ratio - 0.5 + pc.jitter;
++  ivec2 ip = ivec2(floor(inPos + 0.5));
++
++  // 1. Current frame reconstruction and neighbourhood statistics.
++  vec3 curSum = vec3(0.0);
++  float wSum = 0.0;
++  vec3 m1 = vec3(0.0), m2 = vec3(0.0);
++  float closestDepth = 1e30;
++  ivec2 closest = clamp(ip, ivec2(0), inSize - 1);
++  for (int dy = -1; dy <= 1; ++dy) {
++    for (int dx = -1; dx <= 1; ++dx) {
++      ivec2 q = clamp(ip + ivec2(dx, dy), ivec2(0), inSize - 1);
++      vec3 c = compress(max(texelFetch(ColorInput, q, 0).rgb, vec3(0.0)), exposure);
++      if (any(isnan(c)) || any(isinf(c)))
++        c = vec3(0.0);
++      vec2 d = (vec2(q) - inPos) / ratio; // distance in output pixels
++      float w = exp(-2.29 * dot(d, d) / max(1.0, 1.0 / (ratio.x * ratio.y)));
++      curSum += c * w;
++      wSum += w;
++      vec3 y = toYCoCg(c);
++      m1 += y;
++      m2 += y * y;
++      float depth = texelFetch(DepthInput, q, 0).r;
++      if (abs(depth) < closestDepth) {
++        closestDepth = abs(depth);
++        closest = q;
++      }
++    }
++  }
++  m1 /= 9.0;
++  vec3 sigma = sqrt(max(m2 / 9.0 - m1 * m1, vec3(0.0)));
++  vec3 current = wSum > 1e-4 ? curSum / wSum : vec3(0.0);
++  // How well this frame covers the output pixel (1 = a sample at its centre).
++  float coverage = clamp(exp(-2.29 * dot((vec2(ip) - inPos) / ratio, (vec2(ip) - inPos) / ratio)), 0.05, 1.0);
++
++  // 2. Reprojection (motion vector of the closest surface, input pixels).
++  vec2 mv = texelFetch(MotionInput, closest, 0).rg;
++  vec2 uv = (vec2(p) + 0.5) / vec2(pc.outputSize);
++  vec2 prevUv = uv + mv / vec2(pc.inputSize);
++  bool valid = pc.reset == 0u && all(greaterThanEqual(prevUv, vec2(0.0))) && all(lessThan(prevUv, vec2(1.0)));
++
++  // 3. Disocclusion: the surface seen now was not where we reproject from.
++  if (valid) {
++    ivec2 prevIp = clamp(ivec2(prevUv * vec2(pc.inputSize)), ivec2(0), inSize - 1);
++    float prevDepth = abs(texelFetch(PrevDepthInput, prevIp, 0).r);
++    float rel = abs(prevDepth - closestDepth) / max(closestDepth, 1e-4);
++    float speed = length(mv);
++    if (rel > pc.depthTolerance * (1.0 + 0.25 * speed))
++      valid = false;
++  }
++
++  vec3 result;
++  float samples;
++  if (valid) {
++    vec4 h = sampleHistory(prevUv);
++    vec3 hist = h.rgb;
++    float hSamples = h.a;
++    // Wider box for static pixels, tighter when moving.
++    float gamma = mix(pc.clipGamma, 1.0, clamp(length(mv) * 0.5, 0.0, 1.0));
++    vec3 boxMin = m1 - gamma * sigma;
++    vec3 boxMax = m1 + gamma * sigma;
++    vec3 histY = clipToBox(toYCoCg(hist), boxMin, boxMax);
++    float clipped = length(histY - toYCoCg(hist)) / max(luma(hist) + 1e-3, 1e-3);
++    // History that had to be moved a lot is trusted less.
++    hSamples *= clamp(1.0 - clipped, 0.25, 1.0);
++    hist = fromYCoCg(histY);
++    float wCur = coverage;
++    samples = min(hSamples + wCur, pc.maxSamples);
++    float alpha = wCur / max(samples, 1e-3);
++    result = mix(hist, current, clamp(alpha, 0.02, 1.0));
++  } else {
++    result = current;
++    samples = coverage;
++  }
++
++  imageStore(HistoryOutput, p, vec4(result, samples));
++  imageStore(ColorOutput, p, vec4(max(decompress(result, exposure), vec3(0.0)), 1.0));
++}

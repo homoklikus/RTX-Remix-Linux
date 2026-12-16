@@ -1,0 +1,126 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Wed, 16 Dec 2026 11:14:29 +0100
+Subject: [PATCH 39/54] Linux: bound the deferred pipeline destruction queue
+
+Pipeline destruction deferred while ray tracing pipelines are being created
+(driver workaround) now waits once 64 destructions are pending, and the
+pending list is drained under the lock when the last creation ends. Adds
+DxvkPipelineLifetime::stats() for tests.
+---
+ src/dxvk/dxvk_pipeline_lifetime.h         | 14 +++++++-
+ src/dxvk/dxvk_pipeline_lifetime_linux.cpp | 39 +++++++++++++++++++----
+ 2 files changed, 46 insertions(+), 7 deletions(-)
+
+diff --git a/src/dxvk/dxvk_pipeline_lifetime.h b/src/dxvk/dxvk_pipeline_lifetime.h
+index 9efac1c..7e5c891 100644
+--- a/src/dxvk/dxvk_pipeline_lifetime.h
++++ b/src/dxvk/dxvk_pipeline_lifetime.h
+@@ -34,18 +34,30 @@
+ * when no ray tracing pipeline creation is in flight avoids it.
+ *
+ * Pipelines destroyed meanwhile are queued and destroyed when the last ray
+-* tracing pipeline creation ends. RTX_DEFER_PIPELINE_DESTROY=0 turns this off.
++* tracing pipeline creation ends. The queue is bounded: past 64 entries new
++* creations wait until it has drained. RTX_DEFER_PIPELINE_DESTROY=0 turns
++* this off.
+ * On Windows these are plain calls.
+ */
+ #include "../vulkan/vulkan_loader.h"
+ 
+ namespace dxvk::pipeline_lifetime {
+ 
++  struct Stats {
++    bool     enabled = false;
++    uint32_t creating = 0;        // ray tracing creations in flight
++    size_t   pending = 0;         // destructions waiting for them
++    uint64_t deferredTotal = 0;   // destructions deferred so far
++    uint64_t gateWaits = 0;       // creations that waited for the queue to drain
++  };
++
+ #ifndef _WIN32
++  Stats stats();
+   void beginRaytracingPipelineCreation();
+   void endRaytracingPipelineCreation();
+   void destroyPipeline(const Rc<vk::DeviceFn>& vkd, VkPipeline pipeline);
+ #else
++  inline Stats stats() { return Stats(); }
+   inline void beginRaytracingPipelineCreation() { }
+   inline void endRaytracingPipelineCreation() { }
+   inline void destroyPipeline(const Rc<vk::DeviceFn>& vkd, VkPipeline pipeline) {
+diff --git a/src/dxvk/dxvk_pipeline_lifetime_linux.cpp b/src/dxvk/dxvk_pipeline_lifetime_linux.cpp
+index d3f9521..057ade5 100644
+--- a/src/dxvk/dxvk_pipeline_lifetime_linux.cpp
++++ b/src/dxvk/dxvk_pipeline_lifetime_linux.cpp
+@@ -24,6 +24,7 @@
+ #include "../util/log/log.h"
+ #include "../util/util_env.h"
+ 
++#include <condition_variable>
+ #include <mutex>
+ #include <utility>
+ #include <vector>
+@@ -31,9 +32,16 @@
+ namespace dxvk::pipeline_lifetime {
+ 
+   namespace {
++    // Queued pipelines past which new ray tracing creations wait until the
++    // creations in flight have finished and the queue is drained, so the queue
++    // cannot grow without bound under continuous compilation.
++    constexpr size_t kMaxPending = 64;
++
+     struct State {
+       std::mutex mutex;
++      std::condition_variable drained;
+       uint32_t creating = 0;
++      uint64_t gateWaits = 0;
+       std::vector<std::pair<Rc<vk::DeviceFn>, VkPipeline>> pending;
+       bool enabled = true;
+       uint64_t deferred = 0;
+@@ -54,7 +62,11 @@ namespace dxvk::pipeline_lifetime {
+     if (!s.enabled) {
+       return;
+     }
+-    std::lock_guard<std::mutex> lock(s.mutex);
++    std::unique_lock<std::mutex> lock(s.mutex);
++    if (s.pending.size() >= kMaxPending) {
++      s.gateWaits++;
++      s.drained.wait(lock, [&s] { return s.pending.size() < kMaxPending; });
++    }
+     s.creating++;
+   }
+ 
+@@ -64,13 +76,28 @@ namespace dxvk::pipeline_lifetime {
+       return;
+     }
+     // Destroyed under the lock so no creation can start in between.
+-    std::lock_guard<std::mutex> lock(s.mutex);
+-    if (--s.creating == 0 && !s.pending.empty()) {
+-      for (auto& entry : s.pending) {
+-        entry.first->vkDestroyPipeline(entry.first->device(), entry.second, nullptr);
++    {
++      std::lock_guard<std::mutex> lock(s.mutex);
++      if (--s.creating == 0 && !s.pending.empty()) {
++        for (auto& entry : s.pending) {
++          entry.first->vkDestroyPipeline(entry.first->device(), entry.second, nullptr);
++        }
++        s.pending.clear();
+       }
+-      s.pending.clear();
+     }
++    s.drained.notify_all();
++  }
++
++  Stats stats() {
++    State& s = state();
++    std::lock_guard<std::mutex> lock(s.mutex);
++    Stats r;
++    r.enabled = s.enabled;
++    r.creating = s.creating;
++    r.pending = s.pending.size();
++    r.deferredTotal = s.deferred;
++    r.gateWaits = s.gateWaits;
++    return r;
+   }
+ 
+   void destroyPipeline(const Rc<vk::DeviceFn>& vkd, VkPipeline pipeline) {

@@ -1,0 +1,2008 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Wed, 16 Dec 2026 11:14:29 +0100
+Subject: [PATCH 40/54] Linux: independent implementation of the NRC interface
+
+NVIDIA's NRC library ships Windows binaries only and its licence forbids
+reverse engineering. rtx_nrc_linux.cpp implements nrc::vulkan::Context from
+the public headers with Vulkan compute shaders (rtx_render/nrc_linux):
+multiresolution hash grid + 64-wide MLP, online Adam training on the
+training paths written by the unchanged path tracer, inference with an
+exponential moving average of the weights, Resolve and debug views.
+Replaces rtx_nrc_unavailable.cpp; NrcContext::checkIsSupported now requires
+float atomics on storage buffers instead of reporting NRC as unsupported.
+---
+ .../rtx_render/nrc_linux/nrc_linux_adam.comp  |   35 +
+ .../nrc_linux/nrc_linux_build_records.comp    |  108 ++
+ .../nrc_linux/nrc_linux_common.glsl           |  315 +++++
+ .../rtx_render/nrc_linux/nrc_linux_infer.comp |   44 +
+ .../rtx_render/nrc_linux/nrc_linux_init.comp  |   30 +
+ .../nrc_linux/nrc_linux_resolve.comp          |   81 ++
+ .../rtx_render/nrc_linux/nrc_linux_train.comp |  154 +++
+ src/dxvk/rtx_render/rtx_nrc_context.cpp       |   25 +-
+ src/dxvk/rtx_render/rtx_nrc_linux.cpp         | 1036 +++++++++++++++++
+ src/dxvk/rtx_render/rtx_nrc_unavailable.cpp   |   80 --
+ 10 files changed, 1820 insertions(+), 88 deletions(-)
+ create mode 100644 src/dxvk/rtx_render/nrc_linux/nrc_linux_adam.comp
+ create mode 100644 src/dxvk/rtx_render/nrc_linux/nrc_linux_build_records.comp
+ create mode 100644 src/dxvk/rtx_render/nrc_linux/nrc_linux_common.glsl
+ create mode 100644 src/dxvk/rtx_render/nrc_linux/nrc_linux_infer.comp
+ create mode 100644 src/dxvk/rtx_render/nrc_linux/nrc_linux_init.comp
+ create mode 100644 src/dxvk/rtx_render/nrc_linux/nrc_linux_resolve.comp
+ create mode 100644 src/dxvk/rtx_render/nrc_linux/nrc_linux_train.comp
+ create mode 100644 src/dxvk/rtx_render/rtx_nrc_linux.cpp
+ delete mode 100644 src/dxvk/rtx_render/rtx_nrc_unavailable.cpp
+
+diff --git a/src/dxvk/rtx_render/nrc_linux/nrc_linux_adam.comp b/src/dxvk/rtx_render/nrc_linux/nrc_linux_adam.comp
+new file mode 100644
+index 0000000..05105dd
+--- /dev/null
++++ b/src/dxvk/rtx_render/nrc_linux/nrc_linux_adam.comp
+@@ -0,0 +1,35 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++// Independent NRC for Linux: Adam update of all parameters plus the
++// exponential moving average used for inference. Hash grid entries without a
++// gradient in this step are left untouched (as in Instant NGP), so cells that
++// were not visited keep what they learned.
++#include "nrc_linux_common.glsl"
++
++layout(local_size_x = 64) in;
++
++void main() {
++  uint i = nrcLinearGroup() * 64u + gl_LocalInvocationID.x;
++  if (i >= pc.paramCount)
++    return;
++  float g = grads[i];
++  if (i >= NRC_HASH_BASE && g == 0.0)
++    return;
++  if (i >= NRC_MLP_PARAMS && i < NRC_HASH_BASE)
++    return; // padding
++  if (isnan(g) || isinf(g))
++    return;
++
++  const float beta1 = 0.9;
++  const float beta2 = 0.99;
++  const float eps = 1e-10;
++  float m = beta1 * adamM[i] + (1.0 - beta1) * g;
++  float v = beta2 * adamV[i] + (1.0 - beta2) * g * g;
++  adamM[i] = m;
++  adamV[i] = v;
++  float mHat = m / pc.adamCorr1;
++  float vHat = v / pc.adamCorr2;
++  float p = params[i] - pc.lr * mHat / (sqrt(vHat) + eps);
++  params[i] = p;
++  paramsEma[i] = mix(p, paramsEma[i], pc.emaDecay);
++}
+diff --git a/src/dxvk/rtx_render/nrc_linux/nrc_linux_build_records.comp b/src/dxvk/rtx_render/nrc_linux/nrc_linux_build_records.comp
+new file mode 100644
+index 0000000..a9857b2
+--- /dev/null
++++ b/src/dxvk/rtx_render/nrc_linux/nrc_linux_build_records.comp
+@@ -0,0 +1,108 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#extension GL_KHR_shader_subgroup_basic : require
++#extension GL_KHR_shader_subgroup_arithmetic : require
++#extension GL_KHR_shader_subgroup_ballot : require
++// Independent NRC for Linux: turns the training paths written by the path
++// tracer into training records (target radiance + encoded inputs).
++//
++// For each path vertex i the path tracer stores radiance_i (light gathered at
++// vertex i: emission and next event estimation) and throughput_i (weight to the
++// next vertex). Reflected radiance follows R(i) = radiance_i + throughput_i * R(i+1).
++// The tail of a path that did not leave the scene is closed with the cache's own
++// prediction at the last vertex (self-training). When the cache excludes direct
++// lighting it learns the indirect part I(i) = throughput_i * R(i+1).
++#include "nrc_linux_common.glsl"
++
++layout(local_size_x = 64) in;
++
++vec3 nrcDemod(NrcPackedVertex v) {
++  return nrcUnpackR11G11B10(v.d[5]) + nrcUnpackR11G11B10(v.d[6]);
++}
++
++bool nrcKeepVertex(uint pathIndex, int i) {
++  float keep = (i == 0) ? pc.propPrimary : ((i >= 2) ? pc.propTertiary : 1.0);
++  return keep >= 1.0 || nrcRand(pathIndex, uint(i), pc.frameIndex ^ 0xa511u) < keep;
++}
++
++void main() {
++  uint id = nrcLinearGroup() * 64u + gl_LocalInvocationID.x;
++  uint usedW = pc.usedTrainDim.x;
++  bool inRange = id < usedW * pc.usedTrainDim.y;
++  uvec2 pixel = uvec2(id % max(usedW, 1u), id / max(usedW, 1u));
++  uint pathIndex = pixel.y * pc.trainDim.x + pixel.x;
++
++  uvec2 info = inRange ? trainingPathInfo[pathIndex] : uvec2(0u);
++  uint packedData = info.x & 0xFFFFu;
++  uint n = min(packedData & 0x7Fu, pc.maxPathVertices);
++
++  // Reserve the output slots with one atomic per subgroup: count the records
++  // of this path first (the selection is deterministic), then scan.
++  // A path that left the scene after its last vertex carries a complete
++  // estimate of that vertex's reflected radiance, which is a valid target when
++  // the cache includes direct lighting (the split is unknown otherwise).
++  bool exitedPath = (packedData & (1u << 12)) != 0u;
++  bool trainLast = exitedPath && n > 0u && (pc.flags & NRC_FLAG_INCLUDE_DIRECT) != 0u &&
++                   nrcKeepVertex(pathIndex, int(n) - 1);
++  uint count = trainLast ? 1u : 0u;
++  for (int i = int(n) - 2; i >= 0; --i)
++    count += nrcKeepVertex(pathIndex, i) ? 1u : 0u;
++  uint offset = subgroupExclusiveAdd(count);
++  uint total = subgroupAdd(count);
++  uint base = 0u;
++  if (subgroupElect() && total > 0u)
++    base = atomicAdd(counters[1], total);
++  uint slot = subgroupBroadcastFirst(base) + offset;
++  if (count == 0u)
++    return;
++
++  bool exited = (packedData & (1u << 12)) != 0u;
++  bool unbiased = (packedData & (1u << 13)) != 0u;
++  bool learnIrradiance = (pc.flags & NRC_FLAG_LEARN_IRRADIANCE) != 0u;
++  bool includeDirect = (pc.flags & NRC_FLAG_INCLUDE_DIRECT) != 0u;
++  uint numQueries = min(counters[0], pc.queryCap);
++  uint vbase = pathIndex * pc.maxPathVertices;
++
++  NrcPackedVertex last = trainingPathVertices[vbase + n - 1u];
++  vec3 tail = vec3(0.0);
++  bool selfTrain = !exited && info.y < numQueries;
++  if (selfTrain && unbiased)
++    selfTrain = nrcRand(pathIndex, pc.frameIndex, 0x5e1fu) < pc.propUnbiasedSelfTrain;
++  if (selfTrain) {
++    tail = nrcSanitize(queryRadiance[info.y]) * pc.selfTrainAtt;
++    if (learnIrradiance)
++      tail *= nrcDemod(last);
++  }
++  vec3 R = nrcSanitize(nrcDecodeLogLuv(last.d[0])) * pc.radianceScale + tail;
++  if (trainLast) {
++    vec3 target = R;
++    if (learnIrradiance)
++      target /= max(nrcDemod(last), vec3(0.01));
++    uint r = slot++;
++    if (r < pc.recordCap) {
++      trainingRadiance[r] = clamp(nrcSanitize(target), vec3(0.0), vec3(256.0));
++      trainingParams[r] = nrcParamsFromVertex(last);
++    }
++  }
++
++  for (int i = int(n) - 2; i >= 0; --i) {
++    NrcPackedVertex v = trainingPathVertices[vbase + uint(i)];
++    vec3 radI = nrcSanitize(nrcDecodeLogLuv(v.d[0])) * pc.radianceScale;
++    vec3 thrI = nrcSanitize(nrcDecodeLogLuv(v.d[1]));
++    vec3 indirect = thrI * R;
++    R = radI + indirect;
++    if (!nrcKeepVertex(pathIndex, i))
++      continue;
++
++    vec3 target = includeDirect ? R : indirect;
++    if (learnIrradiance)
++      target /= max(nrcDemod(v), vec3(0.01));
++    target = clamp(nrcSanitize(target), vec3(0.0), vec3(256.0));
++
++    uint r = slot++;
++    if (r >= pc.recordCap)
++      continue;
++    trainingRadiance[r] = target;
++    trainingParams[r] = nrcParamsFromVertex(v);
++  }
++}
+diff --git a/src/dxvk/rtx_render/nrc_linux/nrc_linux_common.glsl b/src/dxvk/rtx_render/nrc_linux/nrc_linux_common.glsl
+new file mode 100644
+index 0000000..9499ba8
+--- /dev/null
++++ b/src/dxvk/rtx_render/nrc_linux/nrc_linux_common.glsl
+@@ -0,0 +1,315 @@
++/*
++* Copyright (c) 2026, RTX Remix Linux port contributors.
++*
++* Permission is hereby granted, free of charge, to any person obtaining a
++* copy of this software and associated documentation files (the "Software"),
++* to deal in the Software without restriction, including without limitation
++* the rights to use, copy, modify, merge, publish, distribute, sublicense,
++* and/or sell copies of the Software, and to permit persons to whom the
++* Software is furnished to do so, subject to the following conditions:
++*
++* The above copyright notice and this permission notice shall be included in
++* all copies or substantial portions of the Software.
++*
++* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++* IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++* FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
++* THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++* LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
++* FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
++* DEALINGS IN THE SOFTWARE.
++*/
++
++// Independent neural radiance cache for Linux (shared declarations).
++//
++// Written from scratch for the RTX Remix Linux port. It is NOT derived from the
++// NVIDIA NRC library (whose binaries are Windows-only and whose licence forbids
++// disassembly); it only follows the data layout of the public NRC headers that
++// the path tracer already writes (NrcStructures.h / NrcHelpers.hlsli), so the
++// unchanged Remix shaders can feed it.
++//
++// Model: multiresolution hash grid encoding of the position (Mueller et al.,
++// "Instant Neural Graphics Primitives", 2022) + frequency encoding of the
++// directions + raw material inputs, followed by a 64-wide MLP with three hidden
++// ReLU layers. Trained online with Adam on a relative L2 loss and evaluated
++// with an exponential moving average of the weights (Mueller et al.,
++// "Real-time Neural Radiance Caching for Path Tracing", 2021).
++
++#extension GL_EXT_scalar_block_layout : require
++#extension GL_EXT_shader_atomic_float : require
++#extension GL_EXT_control_flow_attributes : require
++
++#define NRC_HIDDEN 64
++#define NRC_INPUT 64
++#define NRC_HASH_LEVELS 12
++#define NRC_HASH_FEATURES 2
++#define NRC_DIR_FREQS 4
++
++// Parameter layout (floats). Weights are stored [input k][output t] so that
++// thread t of a work group reads consecutive addresses.
++#define NRC_W0 0
++#define NRC_B0 (NRC_W0 + NRC_INPUT * NRC_HIDDEN)
++#define NRC_W1 (NRC_B0 + NRC_HIDDEN)
++#define NRC_B1 (NRC_W1 + NRC_HIDDEN * NRC_HIDDEN)
++#define NRC_W2 (NRC_B1 + NRC_HIDDEN)
++#define NRC_B2 (NRC_W2 + NRC_HIDDEN * NRC_HIDDEN)
++#define NRC_W3 (NRC_B2 + NRC_HIDDEN)
++#define NRC_B3 (NRC_W3 + NRC_HIDDEN * 4)
++#define NRC_MLP_PARAMS (NRC_B3 + 4)
++#define NRC_HASH_BASE 12800
++
++#define NRC_FLAG_LEARN_IRRADIANCE 1u
++#define NRC_FLAG_INCLUDE_DIRECT 2u
++#define NRC_FLAG_COMPUTE_LOSS 4u
++#define NRC_FLAG_USE_EMA 8u
++
++#define NRC_INVALID_INDEX 0xFFFFFFFFu
++
++struct NrcPackedVertex {
++  uint d[7];
++  uint pad0;
++  vec3 encodedPosition;
++  uint pad1;
++};
++
++struct NrcParams {
++  vec3 encodedPosition;
++  float roughness;
++  vec2 normal;
++  vec2 viewDirection;
++  vec3 albedo;
++  vec3 specular;
++};
++
++struct NrcNetState {
++  uint levelRes[16];
++  uint levelOffset[16];
++  uint levelSize[16];
++  uint levelDense[16];
++  float lossSum;
++  uint lossCount;
++  uint pad0;
++  uint pad1;
++};
++
++layout(set = 0, binding = 0, scalar) buffer NrcCounters { uint counters[]; };
++layout(set = 0, binding = 1, scalar) buffer NrcQueryPathInfo { uvec2 queryPathInfo[]; };
++layout(set = 0, binding = 2, scalar) buffer NrcTrainingPathInfo { uvec2 trainingPathInfo[]; };
++layout(set = 0, binding = 3, scalar) buffer NrcTrainingPathVertices { NrcPackedVertex trainingPathVertices[]; };
++layout(set = 0, binding = 4, scalar) buffer NrcTrainingRadiance { vec3 trainingRadiance[]; };
++layout(set = 0, binding = 5, scalar) buffer NrcTrainingRadianceParams { NrcParams trainingParams[]; };
++layout(set = 0, binding = 6, scalar) buffer NrcQueryRadiance { vec3 queryRadiance[]; };
++layout(set = 0, binding = 7, scalar) buffer NrcQueryRadianceParams { NrcParams queryParams[]; };
++layout(set = 0, binding = 8, scalar) buffer NrcWeights { float params[]; };
++layout(set = 0, binding = 9, scalar) buffer NrcWeightsEma { float paramsEma[]; };
++layout(set = 0, binding = 10, scalar) buffer NrcGradients { float grads[]; };
++layout(set = 0, binding = 11, scalar) buffer NrcAdamM { float adamM[]; };
++layout(set = 0, binding = 12, scalar) buffer NrcAdamV { float adamV[]; };
++layout(set = 0, binding = 13, scalar) buffer NrcState { NrcNetState net; };
++
++layout(push_constant, scalar) uniform NrcPush {
++  uvec2 frameDim;
++  uvec2 trainDim;
++  uvec2 usedTrainDim;
++  uint spp;
++  uint maxPathVertices;
++  uint flags;
++  uint frameIndex;
++  uint iteration;
++  uint recordCap;
++  float radianceScale;     // 1 / maxExpectedAverageRadianceValue
++  float invRadianceScale;  // maxExpectedAverageRadianceValue
++  float lr;
++  float adamCorr1;         // 1 - beta1^t
++  float adamCorr2;         // 1 - beta2^t
++  float emaDecay;
++  float selfTrainAtt;
++  float propPrimary;
++  float propTertiary;
++  float propUnbiasedSelfTrain;
++  uint resolveMode;
++  uint batchSize;
++  uint queryCap;
++  uint paramCount;
++  uint seed;
++  uint pad;
++} pc;
++
++// ---------------------------------------------------------------------------
++// Random numbers (PCG hash)
++
++uint nrcHash(uint v) {
++  uint state = v * 747796405u + 2891336453u;
++  uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
++  return (word >> 22u) ^ word;
++}
++
++float nrcRand(uint a, uint b, uint c) {
++  return float(nrcHash(a ^ nrcHash(b ^ nrcHash(c))) >> 8) * (1.0 / 16777216.0);
++}
++
++uint nrcLinearGroup() {
++  return gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
++}
++
++// ---------------------------------------------------------------------------
++// Decoders for the formats written by the path tracer (see NrcHelpers.hlsli)
++
++vec3 nrcXyzToRgb(vec3 c) {
++  return vec3(
++     3.240969941904522 * c.x - 1.537383177570094 * c.y - 0.4986107602930032 * c.z,
++    -0.9692436362808803 * c.x + 1.875967501507721 * c.y + 0.04155505740717569 * c.z,
++     0.05563007969699373 * c.x - 0.2039769588889765 * c.y + 1.056971514242878 * c.z);
++}
++
++vec3 nrcDecodeLogLuv(uint packedColor) {
++  uint le = packedColor >> 18;
++  if (le == 0u)
++    return vec3(0.0);
++  float logY = (float(le) + 0.5) / 409.6 - 20.0;
++  float Y = exp2(logY);
++  vec2 uv = (vec2(uvec2(packedColor >> 9, packedColor) & 0x1ffu) + 0.5) / 820.0;
++  float invDenom = 1.0 / (6.0 * uv.x - 16.0 * uv.y + 12.0);
++  vec2 xy = vec2(9.0, 4.0) * uv * invDenom;
++  float s = Y / xy.y;
++  return max(nrcXyzToRgb(vec3(s * xy.x, Y, s * (1.0 - xy.x - xy.y))), vec3(0.0));
++}
++
++vec2 nrcUnpackSnorm2x16(uint packedValue) {
++  ivec2 bits = ivec2(int(packedValue << 16), int(packedValue)) >> 16;
++  return max(vec2(bits) / 32767.0, vec2(-1.0));
++}
++
++vec3 nrcOctToDirection(vec2 p) {
++  vec3 n = vec3(p.x, p.y, 1.0 - abs(p.x) - abs(p.y));
++  if (n.z < 0.0) {
++    vec2 w = vec2((1.0 - abs(n.y)) * (n.x >= 0.0 ? 1.0 : -1.0),
++                  (1.0 - abs(n.x)) * (n.y >= 0.0 ? 1.0 : -1.0));
++    n.xy = w;
++  }
++  return normalize(n);
++}
++
++vec3 nrcUnpackR11G11B10(uint p) {
++  float r = unpackHalf2x16((p << 4) & 0x7FF0u).x;
++  float g = unpackHalf2x16((p >> 7) & 0x7FF0u).x;
++  float b = unpackHalf2x16((p >> 17) & 0x7FE0u).x;
++  return vec3(r, g, b);
++}
++
++bool nrcFinite(vec3 v) {
++  return !(any(isnan(v)) || any(isinf(v)));
++}
++
++vec3 nrcSanitize(vec3 v) {
++  return nrcFinite(v) ? v : vec3(0.0);
++}
++
++vec2 nrcSphericalUnorm(vec3 p) {
++  if (!nrcFinite(p))
++    return vec2(0.0);
++  p = normalize(p);
++  return vec2(acos(clamp(p.z, -1.0, 1.0)) * 0.318309886183790671538,
++              atan(-p.y, -p.x) * 0.159154943091895335769 + 0.5);
++}
++
++NrcParams nrcParamsFromVertex(NrcPackedVertex v) {
++  NrcParams p;
++  p.encodedPosition = v.encodedPosition;
++  p.roughness = uintBitsToFloat(v.d[2]);
++  p.normal = nrcSphericalUnorm(nrcOctToDirection(nrcUnpackSnorm2x16(v.d[3])));
++  p.viewDirection = nrcSphericalUnorm(nrcOctToDirection(nrcUnpackSnorm2x16(v.d[4])));
++  p.albedo = nrcUnpackR11G11B10(v.d[5]);
++  p.specular = nrcUnpackR11G11B10(v.d[6]);
++  return p;
++}
++
++// ---------------------------------------------------------------------------
++// Encoding
++
++float nrcParam(uint i) {
++  return (pc.flags & NRC_FLAG_USE_EMA) != 0u ? paramsEma[i] : params[i];
++}
++
++// Entry (feature pair) index of corner c on a level.
++uint nrcHashEntry(uint level, uvec3 c) {
++  uint res1 = net.levelRes[level] + 1u;
++  uint idx;
++  if (net.levelDense[level] != 0u)
++    idx = c.x + res1 * (c.y + res1 * c.z);
++  else
++    idx = c.x ^ (c.y * 2654435761u) ^ (c.z * 805459861u);
++  return net.levelOffset[level] + idx % net.levelSize[level];
++}
++
++// Grid cell and trilinear fractions of a position on a level.
++void nrcCell(uint level, vec3 pos, out uvec3 c0, out vec3 f) {
++  float res = float(net.levelRes[level]);
++  vec3 x = clamp(pos, vec3(0.0), vec3(1.0)) * res;
++  vec3 fl = min(floor(x), vec3(res - 1.0));
++  c0 = uvec3(fl);
++  f = x - fl;
++}
++
++vec2 nrcHashFeature(uint level, vec3 pos) {
++  uvec3 c0;
++  vec3 f;
++  nrcCell(level, pos, c0, f);
++  vec2 acc = vec2(0.0);
++  for (uint corner = 0u; corner < 8u; ++corner) {
++    uvec3 o = uvec3(corner & 1u, (corner >> 1) & 1u, (corner >> 2) & 1u);
++    vec3 w3 = mix(vec3(1.0) - f, f, vec3(o));
++    float w = w3.x * w3.y * w3.z;
++    uint e = NRC_HASH_BASE + 2u * nrcHashEntry(level, c0 + o);
++    acc += w * vec2(nrcParam(e), nrcParam(e + 1u));
++  }
++  return acc;
++}
++
++// Activations live in shared memory as [sample][16] vec4 (+1 vec4 padding):
++// one vec4 load feeds four multiply-adds.
++#define NRC_ACT_VEC4 17
++#define NRC_ACT(buf, s, k) buf[s][(k) >> 2][(k) & 3]
++
++// Writes the 64 network inputs of one sample into row dst (vec4[NRC_ACT_VEC4]).
++#define NRC_ENCODE(dst, p)                                                     \
++  {                                                                            \
++    vec3 nrcPos = (p).encodedPosition;                                         \
++    [[unroll]] for (uint l = 0u; l < NRC_HASH_LEVELS; l += 2u) {               \
++      vec2 fa = nrcHashFeature(l, nrcPos);                                     \
++      vec2 fb = nrcHashFeature(l + 1u, nrcPos);                                \
++      dst[l >> 1] = vec4(fa, fb);                                              \
++    }                                                                          \
++    vec4 dirs = vec4((p).normal, (p).viewDirection);                           \
++    [[unroll]] for (uint dIdx = 0u; dIdx < 4u; ++dIdx) {                       \
++      vec4 a = 6.28318530718 * vec4(1.0, 1.0, 2.0, 2.0) * dirs[dIdx];          \
++      vec4 b = 6.28318530718 * vec4(4.0, 4.0, 8.0, 8.0) * dirs[dIdx];          \
++      dst[6u + dIdx * 2u] = vec4(sin(a.x), cos(a.y), sin(a.z), cos(a.w));      \
++      dst[7u + dIdx * 2u] = vec4(sin(b.x), cos(b.y), sin(b.z), cos(b.w));      \
++    }                                                                          \
++    vec3 alb = clamp(nrcSanitize((p).albedo), vec3(0.0), vec3(1.0));           \
++    vec3 spc = clamp(nrcSanitize((p).specular), vec3(0.0), vec3(1.0));         \
++    dst[14] = vec4(clamp((p).roughness, 0.0, 1.0), alb);                       \
++    dst[15] = vec4(spc, 0.0);                                                  \
++    dst[16] = vec4(0.0);                                                       \
++  }
++
++// One hidden layer for a block of samples in shared memory: thread t computes
++// output neuron t of every sample. inBuf/outBuf are shared [S][NRC_ACT_VEC4] vec4.
++#define NRC_LAYER(inBuf, outBuf, numSamples, wOff, bOff)                       \
++  {                                                                            \
++    uint t = gl_LocalInvocationID.x;                                           \
++    vec4 w[16];                                                                \
++    [[unroll]] for (uint k = 0u; k < 16u; ++k)                                 \
++      w[k] = vec4(nrcParam((wOff) + (4u * k) * 64u + t),                       \
++                  nrcParam((wOff) + (4u * k + 1u) * 64u + t),                  \
++                  nrcParam((wOff) + (4u * k + 2u) * 64u + t),                  \
++                  nrcParam((wOff) + (4u * k + 3u) * 64u + t));                 \
++    float b = nrcParam((bOff) + t);                                            \
++    for (uint s = 0u; s < (numSamples); ++s) {                                 \
++      float acc = b;                                                           \
++      [[unroll]] for (uint k = 0u; k < 16u; ++k)                               \
++        acc += dot(inBuf[s][k], w[k]);                                         \
++      NRC_ACT(outBuf, s, t) = max(acc, 0.0);                                   \
++    }                                                                          \
++  }
+diff --git a/src/dxvk/rtx_render/nrc_linux/nrc_linux_infer.comp b/src/dxvk/rtx_render/nrc_linux/nrc_linux_infer.comp
+new file mode 100644
+index 0000000..f618489
+--- /dev/null
++++ b/src/dxvk/rtx_render/nrc_linux/nrc_linux_infer.comp
+@@ -0,0 +1,44 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++// Independent NRC for Linux: evaluates the cache for every query record
++// written by the path tracer (QueryRadianceParams -> QueryRadiance).
++// Output is in network units; NrcConstants::radianceUnpackMultiplier scales it back.
++#include "nrc_linux_common.glsl"
++
++layout(local_size_x = 64) in;
++
++shared vec4 sA[64][NRC_ACT_VEC4];
++shared vec4 sB[64][NRC_ACT_VEC4];
++
++void main() {
++  uint t = gl_LocalInvocationID.x;
++  uint base = nrcLinearGroup() * 64u;
++  uint numQueries = min(counters[0], pc.queryCap);
++  if (base >= numQueries)
++    return; // uniform for the whole work group
++
++  uint q = base + t;
++  if (q < numQueries) {
++    NrcParams p = queryParams[q];
++    NRC_ENCODE(sA[t], p)
++  } else {
++    for (uint k = 0u; k < NRC_ACT_VEC4; ++k)
++      sA[t][k] = vec4(0.0);
++  }
++  barrier();
++  NRC_LAYER(sA, sB, 64u, NRC_W0, NRC_B0)
++  barrier();
++  NRC_LAYER(sB, sA, 64u, NRC_W1, NRC_B1)
++  barrier();
++  NRC_LAYER(sA, sB, 64u, NRC_W2, NRC_B2)
++  barrier();
++
++  if (q < numQueries) {
++    vec3 o = vec3(nrcParam(NRC_B3), nrcParam(NRC_B3 + 1u), nrcParam(NRC_B3 + 2u));
++    [[unroll]] for (uint k = 0u; k < 64u; ++k) {
++      float a = NRC_ACT(sB, t, k);
++      o += a * vec3(nrcParam(NRC_W3 + k * 4u), nrcParam(NRC_W3 + k * 4u + 1u), nrcParam(NRC_W3 + k * 4u + 2u));
++    }
++    queryRadiance[q] = max(nrcSanitize(o), vec3(0.0));
++  }
++}
+diff --git a/src/dxvk/rtx_render/nrc_linux/nrc_linux_init.comp b/src/dxvk/rtx_render/nrc_linux/nrc_linux_init.comp
+new file mode 100644
+index 0000000..8a7af6c
+--- /dev/null
++++ b/src/dxvk/rtx_render/nrc_linux/nrc_linux_init.comp
+@@ -0,0 +1,30 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++// Independent NRC for Linux: (re)initialises the network.
++// MLP weights: Xavier uniform; biases: 0; hash grid: uniform +-1e-4.
++#include "nrc_linux_common.glsl"
++
++layout(local_size_x = 64) in;
++
++void main() {
++  uint i = nrcLinearGroup() * 64u + gl_LocalInvocationID.x;
++  if (i >= pc.paramCount)
++    return;
++  float u = nrcRand(i, pc.seed, 0x1a17u) * 2.0 - 1.0;
++  float p = 0.0;
++  if (i < NRC_B0)
++    p = u * sqrt(6.0 / float(NRC_INPUT + NRC_HIDDEN));
++  else if (i >= NRC_W1 && i < NRC_B1)
++    p = u * sqrt(6.0 / float(2 * NRC_HIDDEN));
++  else if (i >= NRC_W2 && i < NRC_B2)
++    p = u * sqrt(6.0 / float(2 * NRC_HIDDEN));
++  else if (i >= NRC_W3 && i < NRC_B3)
++    p = ((i - NRC_W3) % 4u == 3u) ? 0.0 : u * sqrt(6.0 / float(NRC_HIDDEN + 3));
++  else if (i >= NRC_HASH_BASE)
++    p = u * 1e-4;
++  params[i] = p;
++  paramsEma[i] = p;
++  grads[i] = 0.0;
++  adamM[i] = 0.0;
++  adamV[i] = 0.0;
++}
+diff --git a/src/dxvk/rtx_render/nrc_linux/nrc_linux_resolve.comp b/src/dxvk/rtx_render/nrc_linux/nrc_linux_resolve.comp
+new file mode 100644
+index 0000000..e7dc587
+--- /dev/null
++++ b/src/dxvk/rtx_render/nrc_linux/nrc_linux_resolve.comp
+@@ -0,0 +1,81 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#extension GL_EXT_shader_image_load_formatted : require
++// Independent NRC for Linux: Context::Resolve. Remix uses its own resolve pass
++// by default; this one serves rtx.neuralRadianceCache.enableNrcResolver and the
++// debug views. Modes that need per-path debug buffers are not implemented and
++// write black (the C++ side logs it once).
++#include "nrc_linux_common.glsl"
++
++layout(local_size_x = 8, local_size_y = 8) in;
++layout(set = 0, binding = 14) uniform image2D outputImage;
++
++// NrcResolveMode values (NrcStructures.h)
++#define MODE_ADD 0u
++#define MODE_REPLACE 1u
++#define MODE_HEATMAP 2u
++#define MODE_HEATMAP_SMOOTHED 3u
++#define MODE_QUERY_INDEX 8u
++#define MODE_DIRECT_CACHE 10u
++
++vec3 indexToColor(uint i) {
++  uint h = nrcHash(i);
++  return vec3(float(h & 0xffu), float((h >> 8) & 0xffu), float((h >> 16) & 0xffu)) / 255.0;
++}
++
++vec3 heatColor(uint vertices) {
++  switch (vertices) {
++  case 1u: return vec3(0.5, 0.0, 0.0);
++  case 2u: return vec3(1.0, 0.0, 0.0);
++  case 3u: return vec3(0.5, 0.5, 0.0);
++  case 4u: return vec3(0.0, 1.0, 0.0);
++  case 5u: return vec3(0.0, 0.5, 0.5);
++  case 6u: return vec3(0.0, 0.0, 1.0);
++  case 7u: return vec3(0.5, 0.5, 1.0);
++  default: return vec3(1.0);
++  }
++}
++
++void main() {
++  uvec2 pixel = gl_GlobalInvocationID.xy;
++  if (any(greaterThanEqual(pixel, pc.frameDim)))
++    return;
++  uint numQueries = min(counters[0], pc.queryCap);
++  vec4 current = imageLoad(outputImage, ivec2(pixel));
++  vec3 cache = vec3(0.0);
++  uint firstIndex = NRC_INVALID_INDEX;
++  for (uint s = 0u; s < pc.spp; ++s) {
++    uvec2 info = queryPathInfo[(pixel.y * pc.frameDim.x + pixel.x) * pc.spp + s];
++    if (info.y < numQueries) {
++      cache += nrcDecodeLogLuv(info.x) * queryRadiance[info.y] * pc.invRadianceScale;
++      if (firstIndex == NRC_INVALID_INDEX)
++        firstIndex = info.y;
++    }
++  }
++  vec3 result;
++  switch (pc.resolveMode) {
++  case MODE_ADD:
++    result = current.rgb + cache;
++    break;
++  case MODE_REPLACE:
++  case MODE_DIRECT_CACHE:
++    result = cache;
++    break;
++  case MODE_QUERY_INDEX:
++    result = firstIndex == NRC_INVALID_INDEX ? vec3(0.0) : indexToColor(firstIndex);
++    break;
++  case MODE_HEATMAP:
++  case MODE_HEATMAP_SMOOTHED: {
++    uvec2 tp = min(pixel * pc.trainDim / max(pc.frameDim, uvec2(1u)), pc.trainDim - uvec2(1u));
++    uint packedData = trainingPathInfo[tp.y * pc.trainDim.x + tp.x].x & 0xFFFFu;
++    bool exited = (packedData & (1u << 12)) != 0u;
++    uint n = packedData & 0x7Fu;
++    result = (exited || n > 8u) ? vec3(1.0) : heatColor(n);
++    break;
++  }
++  default:
++    result = vec3(0.0);
++    break;
++  }
++  imageStore(outputImage, ivec2(pixel), vec4(nrcSanitize(result), current.a));
++}
+diff --git a/src/dxvk/rtx_render/nrc_linux/nrc_linux_train.comp b/src/dxvk/rtx_render/nrc_linux/nrc_linux_train.comp
+new file mode 100644
+index 0000000..7cf592b
+--- /dev/null
++++ b/src/dxvk/rtx_render/nrc_linux/nrc_linux_train.comp
+@@ -0,0 +1,154 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++// Independent NRC for Linux: one training step on a batch of records.
++// Each work group handles 32 random records: forward pass, relative L2 loss
++// (Mueller et al. 2021), backpropagation through the MLP and into the hash
++// grid. Gradients are summed with float atomics; nrc_linux_adam applies them.
++#include "nrc_linux_common.glsl"
++
++layout(local_size_x = 64) in;
++
++#define S 32u
++
++shared vec4 sAct[4][S][NRC_ACT_VEC4]; // inputs of layers 0..3; reused in place for deltas
++shared float sOut[S][4];     // dL/doutput
++shared vec3 sPos[S];
++
++void main() {
++  uint t = gl_LocalInvocationID.x;
++  uint numRecords = min(counters[1], pc.recordCap);
++  if (numRecords == 0u)
++    return;
++  uint batch = max(pc.batchSize, 1u);
++  uint group = nrcLinearGroup();
++
++  // Pick and encode the records (threads 0..31).
++  if (t < S) {
++    uint j = group * S + t;
++    uint r = nrcHash(j ^ nrcHash(pc.iteration ^ nrcHash(pc.seed))) % numRecords;
++    NrcParams p = trainingParams[r];
++    sPos[t] = p.encodedPosition;
++    NRC_ENCODE(sAct[0][t], p)
++    vec3 target = trainingRadiance[r];
++    sOut[t][0] = target.x;
++    sOut[t][1] = target.y;
++    sOut[t][2] = target.z;
++    sOut[t][3] = 0.0;
++  }
++  barrier();
++  NRC_LAYER(sAct[0], sAct[1], S, NRC_W0, NRC_B0)
++  barrier();
++  NRC_LAYER(sAct[1], sAct[2], S, NRC_W1, NRC_B1)
++  barrier();
++  NRC_LAYER(sAct[2], sAct[3], S, NRC_W2, NRC_B2)
++  barrier();
++
++  // Output layer and loss gradient (threads 0..31).
++  if (t < S) {
++    vec3 o = vec3(params[NRC_B3], params[NRC_B3 + 1u], params[NRC_B3 + 2u]);
++    for (uint k = 0u; k < 64u; ++k)
++      o += NRC_ACT(sAct[3], t, k) * vec3(params[NRC_W3 + k * 4u], params[NRC_W3 + k * 4u + 1u], params[NRC_W3 + k * 4u + 2u]);
++    vec3 target = vec3(sOut[t][0], sOut[t][1], sOut[t][2]);
++    vec3 denom = o * o + vec3(0.01);
++    vec3 diff = o - target;
++    vec3 d = nrcSanitize(2.0 * diff / denom) / float(batch * 3u);
++    sOut[t][0] = d.x;
++    sOut[t][1] = d.y;
++    sOut[t][2] = d.z;
++    if ((pc.flags & NRC_FLAG_COMPUTE_LOSS) != 0u) {
++      vec3 l = diff * diff / denom;
++      if (nrcFinite(l)) {
++        atomicAdd(net.lossSum, (l.x + l.y + l.z) / 3.0);
++        atomicAdd(net.lossCount, 1u);
++      }
++    }
++  }
++  barrier();
++
++  // Output layer gradients: thread t is input k = t.
++  {
++    vec3 g = vec3(0.0);
++    for (uint s = 0u; s < S; ++s)
++      g += NRC_ACT(sAct[3], s, t) * vec3(sOut[s][0], sOut[s][1], sOut[s][2]);
++    atomicAdd(grads[NRC_W3 + t * 4u], g.x);
++    atomicAdd(grads[NRC_W3 + t * 4u + 1u], g.y);
++    atomicAdd(grads[NRC_W3 + t * 4u + 2u], g.z);
++    if (t < 3u) {
++      float gb = 0.0;
++      for (uint s = 0u; s < S; ++s)
++        gb += sOut[s][t];
++      atomicAdd(grads[NRC_B3 + t], gb);
++    }
++  }
++  // Delta of layer 3 input (in place): thread t owns neuron t.
++  {
++    vec3 w3 = vec3(params[NRC_W3 + t * 4u], params[NRC_W3 + t * 4u + 1u], params[NRC_W3 + t * 4u + 2u]);
++    barrier(); // everybody finished reading sAct[3] for the gradients
++    for (uint s = 0u; s < S; ++s) {
++      float a = NRC_ACT(sAct[3], s, t);
++      float dlt = dot(w3, vec3(sOut[s][0], sOut[s][1], sOut[s][2]));
++      NRC_ACT(sAct[3], s, t) = a > 0.0 ? dlt : 0.0;
++    }
++  }
++  barrier();
++
++  // Hidden layers 2, 1, 0: delta of layer output in sAct[l+1], input in sAct[l].
++  for (int layer = 2; layer >= 0; --layer) {
++    uint wOff = (layer == 2) ? NRC_W2 : ((layer == 1) ? NRC_W1 : NRC_W0);
++    uint bOff = (layer == 2) ? NRC_B2 : ((layer == 1) ? NRC_B1 : NRC_B0);
++    uint li = uint(layer);
++    // Weight gradients: thread t is output neuron t.
++    float gb = 0.0;
++    for (uint s = 0u; s < S; ++s)
++      gb += NRC_ACT(sAct[li + 1u], s, t);
++    atomicAdd(grads[bOff + t], gb);
++    [[unroll]] for (uint k4 = 0u; k4 < 16u; ++k4) {
++      vec4 g = vec4(0.0);
++      for (uint s = 0u; s < S; ++s)
++        g += sAct[li][s][k4] * NRC_ACT(sAct[li + 1u], s, t);
++      atomicAdd(grads[wOff + (4u * k4) * 64u + t], g.x);
++      atomicAdd(grads[wOff + (4u * k4 + 1u) * 64u + t], g.y);
++      atomicAdd(grads[wOff + (4u * k4 + 2u) * 64u + t], g.z);
++      atomicAdd(grads[wOff + (4u * k4 + 3u) * 64u + t], g.w);
++    }
++    // Delta of the layer input: thread t is input k = t.
++    vec4 w[16];
++    [[unroll]] for (uint o = 0u; o < 16u; ++o)
++      w[o] = vec4(params[wOff + t * 64u + 4u * o], params[wOff + t * 64u + 4u * o + 1u],
++                  params[wOff + t * 64u + 4u * o + 2u], params[wOff + t * 64u + 4u * o + 3u]);
++    float newDelta[S];
++    for (uint s = 0u; s < S; ++s) {
++      float acc = 0.0;
++      [[unroll]] for (uint o = 0u; o < 16u; ++o)
++        acc += dot(w[o], sAct[li + 1u][s][o]);
++      // ReLU derivative of the previous hidden layer; the encoding has none.
++      newDelta[s] = (layer == 0 || NRC_ACT(sAct[li], s, t) > 0.0) ? acc : 0.0;
++    }
++    barrier(); // all reads of sAct[li] / sAct[li+1] done
++    for (uint s = 0u; s < S; ++s)
++      NRC_ACT(sAct[li], s, t) = newDelta[s];
++    barrier();
++  }
++
++  // Hash grid gradients: NRC_ACT(sAct[0], s, 2l+f) is dL/dfeature.
++  for (uint task = t; task < S * NRC_HASH_LEVELS; task += 64u) {
++    uint s = task / NRC_HASH_LEVELS;
++    uint level = task % NRC_HASH_LEVELS;
++    vec2 dFeat = vec2(NRC_ACT(sAct[0], s, 2u * level), NRC_ACT(sAct[0], s, 2u * level + 1u));
++    if (dFeat == vec2(0.0))
++      continue;
++    uvec3 c0;
++    vec3 f;
++    nrcCell(level, sPos[s], c0, f);
++    for (uint corner = 0u; corner < 8u; ++corner) {
++      uvec3 o = uvec3(corner & 1u, (corner >> 1) & 1u, (corner >> 2) & 1u);
++      vec3 w3 = mix(vec3(1.0) - f, f, vec3(o));
++      float wgt = w3.x * w3.y * w3.z;
++      if (wgt == 0.0)
++        continue;
++      uint e = NRC_HASH_BASE + 2u * nrcHashEntry(level, c0 + o);
++      atomicAdd(grads[e], wgt * dFeat.x);
++      atomicAdd(grads[e + 1u], wgt * dFeat.y);
++    }
++  }
++}
+diff --git a/src/dxvk/rtx_render/rtx_nrc_context.cpp b/src/dxvk/rtx_render/rtx_nrc_context.cpp
+index ee170fe..ad2125d 100644
+--- a/src/dxvk/rtx_render/rtx_nrc_context.cpp
++++ b/src/dxvk/rtx_render/rtx_nrc_context.cpp
+@@ -147,14 +147,23 @@ namespace dxvk {
+     s_isNrcSupported = true;
+ 
+ #if !defined(_WIN32)
+-    // NRC is not available natively on Linux: the NVIDIA NRC library ships
+-    // Windows binaries only and the Linux layer returns UnsupportedHardware.
+-    // Report it as unsupported instead of a false success and do not prewarm
+-    // the NRC shaders.
+-    s_isNrcSupported = false;
+-    Logger::info("[RTX Neural Radiance Cache] not supported on this platform (no native NVIDIA NRC library)");
+-    s_hasCheckedNrcSupport = true;
+-    return s_isNrcSupported;
++    // Linux: the NVIDIA NRC library ships Windows binaries only. The nrc::vulkan
++    // interface is provided by an independent implementation (rtx_nrc_linux.cpp,
++    // Vulkan compute, vendor neutral). It needs float atomics on storage buffers
++    // for gradient accumulation and storage images without format for Resolve.
++    {
++      const auto& features = device->features();
++      s_isNrcSupported =
++        features.extShaderAtomicFloat.shaderBufferFloat32AtomicAdd &&
++        features.core.features.shaderStorageImageReadWithoutFormat &&
++        features.core.features.shaderStorageImageWriteWithoutFormat &&
++        features.vulkan12Features.scalarBlockLayout;
++      // No CUDA interop, so the Nsight Graphics restriction of the NVIDIA library does not apply.
++      Logger::info(str::format("[RTX info] Neural Radiance Cache (independent Linux implementation): ",
++                               s_isNrcSupported ? "supported" : "not supported (needs shaderBufferFloat32AtomicAdd)"));
++      s_hasCheckedNrcSupport = true;
++      return s_isNrcSupported;
++    }
+ #endif
+ 
+     struct ExtensionSupportCapability {
+diff --git a/src/dxvk/rtx_render/rtx_nrc_linux.cpp b/src/dxvk/rtx_render/rtx_nrc_linux.cpp
+new file mode 100644
+index 0000000..a27d8ce
+--- /dev/null
++++ b/src/dxvk/rtx_render/rtx_nrc_linux.cpp
+@@ -0,0 +1,1036 @@
++/*
++* Copyright (c) 2026, RTX Remix Linux port contributors.
++*
++* Permission is hereby granted, free of charge, to any person obtaining a
++* copy of this software and associated documentation files (the "Software"),
++* to deal in the Software without restriction, including without limitation
++* the rights to use, copy, modify, merge, publish, distribute, sublicense,
++* and/or sell copies of the Software, and to permit persons to whom the
++* Software is furnished to do so, subject to the following conditions:
++*
++* The above copyright notice and this permission notice shall be included in
++* all copies or substantial portions of the Software.
++*
++* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++* IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++* FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
++* THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++* LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
++* FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
++* DEALINGS IN THE SOFTWARE.
++*/
++
++// Independent implementation of the nrc::vulkan interface for Linux.
++//
++// NVIDIA's NRC library ships Windows binaries only and its licence forbids
++// reverse engineering, so this is a clean-room implementation written against
++// the public headers (NrcVk.h, NrcCommon.h, NrcStructures.h) and the open
++// Remix integration code. It trains a small neural radiance cache on the GPU
++// with Vulkan compute shaders (nrc_linux/*.comp): a multiresolution hash grid
++// plus a 64-wide MLP, trained online with Adam. It is a functional equivalent,
++// not a binary-compatible copy: network size, encoding and training schedule
++// are our own and results differ from NVIDIA's library.
++//
++// It records into the command buffers given by the caller and never submits
++// work itself; EndFrame only advances the frame counter.
++
++#include <NrcVk.h>
++
++#include <dlfcn.h>
++
++#include <algorithm>
++#include <array>
++#include <cmath>
++#include <cstdint>
++#include <cstddef>
++#include <cstdlib>
++#include <cstring>
++#include <mutex>
++#include <string>
++#include <vector>
++
++#include "nrc_linux/nrc_linux_adam.h"
++#include "nrc_linux/nrc_linux_build_records.h"
++#include "nrc_linux/nrc_linux_infer.h"
++#include "nrc_linux/nrc_linux_init.h"
++#include "nrc_linux/nrc_linux_resolve.h"
++#include "nrc_linux/nrc_linux_train.h"
++
++namespace nrc {
++
++namespace {
++
++  // Must match nrc_linux_common.glsl.
++  constexpr uint32_t kHashLevels = 12;
++  constexpr uint32_t kHashLog2Size = 18;
++  constexpr uint32_t kHashTableSize = 1u << kHashLog2Size;
++  constexpr uint32_t kHashBase = 12800;
++  constexpr uint32_t kMaxParams = kHashBase + 2 * kHashLevels * kHashTableSize;
++  constexpr uint32_t kBatchSize = 16384;   // records per training iteration
++  constexpr uint32_t kTrainSamplesPerGroup = 32;
++  constexpr uint32_t kResolveRing = 16;
++  constexpr uint32_t kLossRing = 8;
++  constexpr float kEmaDecay = 0.95f;
++  constexpr uint32_t kProfileSlots = 4;
++  constexpr uint32_t kProfileQueries = 40; // per frame
++  constexpr float kMinResolution = 16.f;
++  constexpr float kMaxResolution = 1u << 19;
++
++  struct PushConstants {
++    uint32_t frameDim[2];
++    uint32_t trainDim[2];
++    uint32_t usedTrainDim[2];
++    uint32_t spp;
++    uint32_t maxPathVertices;
++    uint32_t flags;
++    uint32_t frameIndex;
++    uint32_t iteration;
++    uint32_t recordCap;
++    float radianceScale;
++    float invRadianceScale;
++    float lr;
++    float adamCorr1;
++    float adamCorr2;
++    float emaDecay;
++    float selfTrainAtt;
++    float propPrimary;
++    float propTertiary;
++    float propUnbiasedSelfTrain;
++    uint32_t resolveMode;
++    uint32_t batchSize;
++    uint32_t queryCap;
++    uint32_t paramCount;
++    uint32_t seed;
++    uint32_t pad;
++  };
++  static_assert(sizeof(PushConstants) == 112, "push constant layout");
++
++  struct NetState {
++    uint32_t levelRes[16];
++    uint32_t levelOffset[16];
++    uint32_t levelSize[16];
++    uint32_t levelDense[16];
++    float lossSum;
++    uint32_t lossCount;
++    uint32_t pad[2];
++  };
++
++  constexpr uint32_t kFlagLearnIrradiance = 1;
++  constexpr uint32_t kFlagIncludeDirect = 2;
++  constexpr uint32_t kFlagComputeLoss = 4;
++  constexpr uint32_t kFlagUseEma = 8;
++
++  struct GlobalState {
++    std::mutex mutex;
++    bool initialized = false;
++    GlobalSettings settings;
++  };
++
++  GlobalState& global() {
++    static GlobalState s;
++    return s;
++  }
++
++  void logMessage(LogLevel level, const std::string& msg) {
++    CustomLoggerPtr fn = global().settings.loggerFn;
++    std::string text = "[independent NRC] " + msg;
++    if (fn)
++      fn(text.c_str(), level);
++  }
++
++  uint32_t ceilDiv(uint64_t a, uint64_t b) {
++    return uint32_t((a + b - 1) / b);
++  }
++
++  // Vulkan entry points, resolved from the system loader with the caller's handles.
++  struct Vk {
++    PFN_vkGetInstanceProcAddr getInstanceProcAddr = nullptr;
++    PFN_vkGetDeviceProcAddr getDeviceProcAddr = nullptr;
++    PFN_vkGetPhysicalDeviceMemoryProperties getPhysicalDeviceMemoryProperties = nullptr;
++    PFN_vkGetPhysicalDeviceProperties getPhysicalDeviceProperties = nullptr;
++#define NRC_VK_DEVICE_FUNCS(X) \
++    X(vkCreateBuffer) X(vkDestroyBuffer) X(vkGetBufferMemoryRequirements) \
++    X(vkAllocateMemory) X(vkFreeMemory) X(vkBindBufferMemory) X(vkMapMemory) X(vkUnmapMemory) \
++    X(vkCreateShaderModule) X(vkDestroyShaderModule) \
++    X(vkCreateComputePipelines) X(vkDestroyPipeline) \
++    X(vkCreatePipelineLayout) X(vkDestroyPipelineLayout) \
++    X(vkCreateDescriptorSetLayout) X(vkDestroyDescriptorSetLayout) \
++    X(vkCreateDescriptorPool) X(vkDestroyDescriptorPool) \
++    X(vkAllocateDescriptorSets) X(vkUpdateDescriptorSets) \
++    X(vkCmdBindPipeline) X(vkCmdBindDescriptorSets) X(vkCmdPushConstants) X(vkCmdDispatch) \
++    X(vkCmdPipelineBarrier) X(vkCmdFillBuffer) X(vkCmdUpdateBuffer) X(vkCmdCopyBuffer) \
++    X(vkCreateQueryPool) X(vkDestroyQueryPool) X(vkCmdResetQueryPool) X(vkCmdWriteTimestamp) X(vkGetQueryPoolResults)
++#define NRC_VK_DECLARE(name) PFN_##name name = nullptr;
++    NRC_VK_DEVICE_FUNCS(NRC_VK_DECLARE)
++#undef NRC_VK_DECLARE
++  };
++
++  bool loadVulkan(Vk& vk, VkInstance instance, VkDevice device) {
++    // RTLD_NOLOAD first: use the loader the process already has.
++    void* lib = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL | RTLD_NOLOAD);
++    if (!lib)
++      lib = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
++    if (!lib)
++      return false;
++    vk.getInstanceProcAddr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(lib, "vkGetInstanceProcAddr"));
++    if (!vk.getInstanceProcAddr)
++      return false;
++    vk.getDeviceProcAddr = reinterpret_cast<PFN_vkGetDeviceProcAddr>(vk.getInstanceProcAddr(instance, "vkGetDeviceProcAddr"));
++    vk.getPhysicalDeviceMemoryProperties = reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties>(
++      vk.getInstanceProcAddr(instance, "vkGetPhysicalDeviceMemoryProperties"));
++    vk.getPhysicalDeviceProperties = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(
++      vk.getInstanceProcAddr(instance, "vkGetPhysicalDeviceProperties"));
++    if (!vk.getDeviceProcAddr || !vk.getPhysicalDeviceMemoryProperties || !vk.getPhysicalDeviceProperties)
++      return false;
++    bool ok = true;
++#define NRC_VK_LOAD(name) \
++    vk.name = reinterpret_cast<PFN_##name>(vk.getDeviceProcAddr(device, #name)); \
++    ok = ok && vk.name != nullptr;
++    NRC_VK_DEVICE_FUNCS(NRC_VK_LOAD)
++#undef NRC_VK_LOAD
++    return ok;
++  }
++
++  struct OwnedBuffer {
++    VkBuffer buffer = VK_NULL_HANDLE;
++    VkDeviceMemory memory = VK_NULL_HANDLE;
++    VkDeviceSize size = 0;
++    void* mapped = nullptr;
++  };
++
++  enum PipelineId { kInit, kInfer, kBuildRecords, kTrain, kAdam, kResolve, kPipelineCount };
++
++  // Descriptor sets referencing one generation of caller buffers. Retired
++  // generations are destroyed once no frame in flight can use them.
++  struct Generation {
++    VkDescriptorPool pool = VK_NULL_HANDLE;
++    VkDescriptorSet mainSet = VK_NULL_HANDLE;
++    std::array<VkDescriptorSet, kResolveRing> resolveSets {};
++    std::array<VkImageView, kResolveRing> resolveViews {};
++    uint64_t retireFrame = 0;
++  };
++
++  const char* const kResolveModeNames =
++    "AddQueryResultToOutput\0"
++    "ReplaceOutputWithQueryResult\0"
++    "TrainingBounceHeatMap\0"
++    "TrainingBounceHeatMapSmoothed (same as TrainingBounceHeatMap)\0"
++    "PrimaryVertexTrainingRadiance (n/a in independent implementation)\0"
++    "PrimaryVertexTrainingRadianceSmoothed (n/a in independent implementation)\0"
++    "SecondaryVertexTrainingRadiance (n/a in independent implementation)\0"
++    "SecondaryVertexTrainingRadianceSmoothed (n/a in independent implementation)\0"
++    "QueryIndex\0"
++    "TrainingQueryIndex (n/a in independent implementation)\0"
++    "DirectCacheView\0";
++
++  bool isResolveModeImplemented(NrcResolveMode mode) {
++    switch (mode) {
++    case NrcResolveMode::AddQueryResultToOutput:
++    case NrcResolveMode::ReplaceOutputWithQueryResult:
++    case NrcResolveMode::TrainingBounceHeatMap:
++    case NrcResolveMode::TrainingBounceHeatMapSmoothed:
++    case NrcResolveMode::QueryIndex:
++    case NrcResolveMode::DirectCacheView:
++      return true;
++    default:
++      return false;
++    }
++  }
++
++  BuffersAllocationInfo computeAllocationInfo(const ContextSettings& s, bool debugBuffers) {
++    BuffersAllocationInfo info {};
++    const size_t queryPaths = size_t(s.frameDimensions.x) * s.frameDimensions.y * std::max(s.samplesPerPixel, 1u);
++    const size_t trainingPaths = size_t(s.trainingDimensions.x) * s.trainingDimensions.y;
++    const size_t trainingVertices = trainingPaths * std::max(s.maxPathVertices, 1u);
++    const size_t queries = queryPaths + trainingPaths;
++
++    auto set = [&](BufferIdx idx, size_t count, size_t elementSize, const char* name) {
++      AllocationInfo& a = info[idx];
++      a.elementCount = count;
++      a.elementSize = elementSize;
++      a.isOnSharedHeap = false;
++      a.allowUAV = true;
++      a.useReadbackHeap = false;
++      a.debugName = name;
++    };
++    set(BufferIdx::Counter, uint32_t(NrcCounter::Count), sizeof(uint32_t), "NRC counters");
++    set(BufferIdx::QueryPathInfo, queryPaths, sizeof(NrcPackedQueryPathInfo), "NRC query path info");
++    set(BufferIdx::TrainingPathInfo, trainingPaths, sizeof(NrcPackedTrainingPathInfo), "NRC training path info");
++    set(BufferIdx::TrainingPathVertices, trainingVertices, sizeof(NrcPackedPathVertex), "NRC training path vertices");
++    set(BufferIdx::TrainingRadiance, trainingVertices, sizeof(nrc_float3), "NRC training radiance");
++    set(BufferIdx::TrainingRadianceParams, trainingVertices, sizeof(NrcRadianceParams), "NRC training radiance params");
++    set(BufferIdx::QueryRadiance, queries, sizeof(nrc_float3), "NRC query radiance");
++    set(BufferIdx::QueryRadianceParams, queries, sizeof(NrcRadianceParams), "NRC query radiance params");
++    set(BufferIdx::DebugTrainingPathInfo, debugBuffers ? trainingPaths : 0, sizeof(NrcDebugTrainingPathInfo), "NRC debug training path info");
++    return info;
++  }
++
++  static_assert(sizeof(NrcPackedPathVertex) == 48, "vertex layout");
++  static_assert(sizeof(NrcRadianceParams) == 56, "params layout");
++
++  class ContextImpl final : public vulkan::Context {
++  public:
++    ContextImpl(VkDevice device, VkPhysicalDevice gpu, VkInstance instance)
++      : m_device(device), m_gpu(gpu), m_instance(instance) { }
++
++    ~ContextImpl() {
++      destroyAll();
++    }
++
++    Status create() {
++      if (!loadVulkan(m_vk, m_instance, m_device)) {
++        logMessage(LogLevel::Error, "could not resolve the Vulkan entry points");
++        return Status::InternalError;
++      }
++      m_vk.getPhysicalDeviceMemoryProperties(m_gpu, &m_memProps);
++
++      if (!createLayouts() || !createPipelines())
++        return Status::InternalError;
++
++      const VkDeviceSize paramBytes = VkDeviceSize(kMaxParams) * sizeof(float);
++      for (OwnedBuffer* b : { &m_params, &m_paramsEma, &m_grads, &m_adamM, &m_adamV }) {
++        if (!createBuffer(*b, paramBytes, false))
++          return Status::OutOfMemory;
++      }
++      if (!createBuffer(m_netState, sizeof(NetState), false) ||
++          !createBuffer(m_lossReadback, kLossRing * 2 * sizeof(uint32_t), true))
++        return Status::OutOfMemory;
++      std::memset(m_lossReadback.mapped, 0, size_t(m_lossReadback.size));
++
++      // Optional GPU timing of the passes (RTX_NRC_LINUX_PROFILE=1), logged every 120 frames.
++      if (const char* env = std::getenv("RTX_NRC_LINUX_PROFILE"); env && env[0] == '1') {
++        VkPhysicalDeviceProperties props;
++        m_vk.getPhysicalDeviceProperties(m_gpu, &props);
++        m_timestampPeriod = props.limits.timestampPeriod;
++        VkQueryPoolCreateInfo qp { VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
++        qp.queryType = VK_QUERY_TYPE_TIMESTAMP;
++        qp.queryCount = kProfileSlots * kProfileQueries;
++        if (m_vk.vkCreateQueryPool(m_device, &qp, nullptr, &m_queryPool) != VK_SUCCESS)
++          m_queryPool = VK_NULL_HANDLE;
++        if (!createBuffer(m_statsReadback, kProfileSlots * 2 * sizeof(uint32_t), true))
++          return Status::OutOfMemory;
++        std::memset(m_statsReadback.mapped, 0, size_t(m_statsReadback.size));
++      }
++
++      logMessage(LogLevel::Info, "created: hash grid " + std::to_string(kHashLevels) + " levels x 2^" +
++        std::to_string(kHashLog2Size) + " entries, MLP 64x3 hidden, " +
++        std::to_string((paramBytes * 5 + (1 << 20) - 1) >> 20) + " MiB of network state");
++      return Status::OK;
++    }
++
++    Status configure(const ContextSettings& settings, const vulkan::Buffers* buffers, const char* networkConfig) {
++      if (!buffers) {
++        logMessage(LogLevel::Error, "Configure: GPU memory allocation inside the library is not supported, buffers are required");
++        return Status::MemoryNotProvided;
++      }
++      if (networkConfig && !m_warnedNetworkConfig) {
++        logMessage(LogLevel::Warning, std::string("Configure: custom network configuration '") + networkConfig +
++          "' is ignored by the independent implementation");
++        m_warnedNetworkConfig = true;
++      }
++      const BuffersAllocationInfo needed = computeAllocationInfo(settings, global().settings.enableDebugBuffers);
++      for (int i = 0; i < int(BufferIdx::DebugTrainingPathInfo); ++i) {
++        const AllocationInfo& a = needed.allocationInfo[i];
++        const vulkan::BufferInfo& b = buffers->buffers[i];
++        if (a.elementCount && (b.resource == VK_NULL_HANDLE || b.allocatedSize < a.elementCount * a.elementSize)) {
++          logMessage(LogLevel::Error, std::string("Configure: missing or too small buffer: ") + a.debugName);
++          return Status::MemoryNotProvided;
++        }
++      }
++      if (settings.frameDimensions.x == 0 || settings.frameDimensions.y == 0 ||
++          settings.trainingDimensions.x == 0 || settings.trainingDimensions.y == 0 ||
++          settings.maxPathVertices == 0 || settings.maxPathVertices > 127)
++        return Status::WrongParameter;
++
++      const bool needReset = !m_configured || settings.requestReset ||
++        settings.learnIrradiance != m_settings.learnIrradiance ||
++        settings.includeDirectLighting != m_settings.includeDirectLighting ||
++        std::memcmp(&settings.sceneBoundsMin, &m_settings.sceneBoundsMin, sizeof(nrc_float3)) != 0 ||
++        std::memcmp(&settings.sceneBoundsMax, &m_settings.sceneBoundsMax, sizeof(nrc_float3)) != 0 ||
++        settings.smallestResolvableFeatureSize != m_settings.smallestResolvableFeatureSize;
++
++      m_settings = settings;
++      m_buffers = *buffers;
++      m_queryCap = uint32_t(needed[BufferIdx::QueryRadiance].elementCount);
++      m_recordCap = uint32_t(needed[BufferIdx::TrainingRadiance].elementCount);
++
++      // Position encoding: a uniform scale keeps grid cells cubic.
++      const float ext[3] = {
++        settings.sceneBoundsMax.x - settings.sceneBoundsMin.x,
++        settings.sceneBoundsMax.y - settings.sceneBoundsMin.y,
++        settings.sceneBoundsMax.z - settings.sceneBoundsMin.z };
++      float extent = std::max({ ext[0], ext[1], ext[2], 1e-4f });
++      m_posScale = 1.f / extent;
++      m_posBias = { -settings.sceneBoundsMin.x * m_posScale, -settings.sceneBoundsMin.y * m_posScale, -settings.sceneBoundsMin.z * m_posScale };
++
++      if (needReset) {
++        buildNetState(extent, settings.smallestResolvableFeatureSize);
++        m_pendingInit = true;
++        m_adamStep = 0;
++        ++m_seed;
++      }
++      m_configured = true;
++
++      if (!newGeneration())
++        return Status::OutOfMemory;
++      return Status::OK;
++    }
++
++    void populateConstants(NrcConstants& c) const {
++      std::memset(&c, 0, sizeof(c));
++      c.frameDimensions = m_settings.frameDimensions;
++      c.trainingDimensions = m_settings.trainingDimensions;
++      c.scenePosScale = { m_posScale, m_posScale, m_posScale };
++      c.samplesPerPixel = m_settings.samplesPerPixel;
++      c.scenePosBias = m_posBias;
++      c.maxPathVertices = m_settings.maxPathVertices;
++      c.learnIrradiance = m_settings.learnIrradiance ? 1 : 0;
++      c.radianceCacheDirect = m_settings.includeDirectLighting ? 1 : 0;
++      c.radianceUnpackMultiplier = m_frame.maxExpectedAverageRadianceValue;
++      c.resolveMode = m_frame.resolveMode;
++      // The path is terminated into the cache once its footprint has spread
++      // enough (Mueller et al. 2021); DirectCacheView queries vertex zero instead.
++      c.enableTerminationHeuristic = m_frame.resolveMode != NrcResolveMode::DirectCacheView ? 1 : 0;
++      c.skipDeltaVertices = m_frame.skipDeltaVertices ? 1 : 0;
++      c.terminationHeuristicThreshold = m_frame.terminationHeuristicThreshold;
++      c.trainingTerminationHeuristicThreshold = m_frame.trainingTerminationHeuristicThreshold;
++      c.proportionUnbiased = m_frame.proportionUnbiased;
++    }
++
++    Status beginFrame(VkCommandBuffer cmd, const FrameSettings& frame) {
++      if (!m_configured)
++        return Status::WrongParameter;
++      m_frame = frame;
++      if (m_frame.maxExpectedAverageRadianceValue <= 0.f)
++        m_frame.maxExpectedAverageRadianceValue = 1.f;
++      if (!isResolveModeImplemented(frame.resolveMode) && !m_warnedResolveMode) {
++        logMessage(LogLevel::Warning, "the selected resolve debug mode is not implemented and shows black");
++        m_warnedResolveMode = true;
++      }
++
++      profileCollect();
++      barrier(cmd);
++      if (m_pendingInit) {
++        m_vk.vkCmdUpdateBuffer(cmd, m_netState.buffer, 0, sizeof(NetState), &m_net);
++        barrier(cmd);
++        PushConstants pc = basePush();
++        pc.paramCount = m_paramCount;
++        dispatch(cmd, kInit, m_generations.back().mainSet, pc, ceilDiv(m_paramCount, 64));
++        m_pendingInit = false;
++        logMessage(LogLevel::Info, "network (re)initialised, finest grid resolution " + std::to_string(m_net.levelRes[kHashLevels - 1]));
++      }
++      const vulkan::BufferInfo& counter = m_buffers[BufferIdx::Counter];
++      m_vk.vkCmdFillBuffer(cmd, counter.resource, counter.allocatedOffset, 2 * sizeof(uint32_t), 0);
++      barrier(cmd);
++      return Status::OK;
++    }
++
++    Status queryAndTrain(VkCommandBuffer cmd, float* lossOut, bool doQuery) {
++      if (!m_configured)
++        return Status::WrongParameter;
++      const VkDescriptorSet set = m_generations.back().mainSet;
++      barrier(cmd);
++      profileBegin(cmd);
++      m_profIterCount[m_frameIndex % kProfileSlots] = 0;
++
++      if (doQuery) {
++        PushConstants pc = basePush();
++        pc.flags |= kFlagUseEma;
++        dispatch(cmd, kInfer, set, pc, ceilDiv(m_queryCap, 64));
++        barrier(cmd);
++        profileMark(cmd, kMarkInfer);
++
++        pc = basePush();
++        const uint32_t used = pc.usedTrainDim[0] * pc.usedTrainDim[1];
++        dispatch(cmd, kBuildRecords, set, pc, ceilDiv(used, 64));
++        barrier(cmd);
++        profileMark(cmd, kMarkBuild);
++        if (m_queryPool && m_statsReadback.buffer) {
++          const vulkan::BufferInfo& counter = m_buffers[BufferIdx::Counter];
++          const uint32_t slot = uint32_t(m_frameIndex % kProfileSlots);
++          VkBufferCopy copy { counter.allocatedOffset, slot * 2 * sizeof(uint32_t), 2 * sizeof(uint32_t) };
++          m_vk.vkCmdCopyBuffer(cmd, counter.resource, m_statsReadback.buffer, 1, &copy);
++          barrier(cmd, true);
++        }
++      }
++
++      const bool computeLoss = lossOut != nullptr;
++      if (computeLoss) {
++        m_vk.vkCmdFillBuffer(cmd, m_netState.buffer, offsetof(NetState, lossSum), 2 * sizeof(uint32_t), 0);
++        barrier(cmd);
++      }
++
++      if (m_frame.trainTheCache) {
++        const uint32_t iterations = std::clamp(m_frame.numTrainingIterations, 0u, 16u);
++        m_profIterCount[m_frameIndex % kProfileSlots] = iterations;
++        for (uint32_t it = 0; it < iterations; ++it) {
++          m_vk.vkCmdFillBuffer(cmd, m_grads.buffer, 0, VkDeviceSize(m_paramCount) * sizeof(float), 0);
++          barrier(cmd);
++          ++m_adamStep;
++          PushConstants pc = basePush();
++          pc.iteration = uint32_t(m_frameIndex * 16 + it);
++          pc.batchSize = kBatchSize;
++          if (computeLoss)
++            pc.flags |= kFlagComputeLoss;
++          dispatch(cmd, kTrain, set, pc, kBatchSize / kTrainSamplesPerGroup);
++          barrier(cmd);
++          profileMark(cmd, kMarkTrain);
++          pc.adamCorr1 = 1.f - std::pow(0.9f, float(std::min<uint64_t>(m_adamStep, 10000)));
++          pc.adamCorr2 = 1.f - std::pow(0.99f, float(std::min<uint64_t>(m_adamStep, 10000)));
++          pc.paramCount = m_paramCount;
++          dispatch(cmd, kAdam, set, pc, ceilDiv(m_paramCount, 64));
++          barrier(cmd);
++          profileMark(cmd, kMarkAdam);
++        }
++      }
++
++      if (computeLoss) {
++        const uint32_t slot = uint32_t(m_frameIndex % kLossRing);
++        VkBufferCopy copy { offsetof(NetState, lossSum), slot * 2 * sizeof(uint32_t), 2 * sizeof(uint32_t) };
++        m_vk.vkCmdCopyBuffer(cmd, m_netState.buffer, m_lossReadback.buffer, 1, &copy);
++        barrier(cmd, true);
++        // Oldest slot: written kLossRing frames ago, long finished on the GPU.
++        const uint32_t readSlot = uint32_t((m_frameIndex + 1) % kLossRing);
++        const uint32_t* data = static_cast<const uint32_t*>(m_lossReadback.mapped) + readSlot * 2;
++        float sum;
++        std::memcpy(&sum, &data[0], sizeof(float));
++        *lossOut = data[1] ? sum / float(data[1]) : 0.f;
++      }
++      return Status::OK;
++    }
++
++    Status resolve(VkCommandBuffer cmd, VkImageView output) {
++      if (!m_configured || output == VK_NULL_HANDLE)
++        return Status::WrongParameter;
++      Generation& gen = m_generations.back();
++      const uint32_t slot = m_resolveCounter++ % kResolveRing;
++      if (gen.resolveViews[slot] != output) {
++        VkDescriptorImageInfo imageInfo { VK_NULL_HANDLE, output, VK_IMAGE_LAYOUT_GENERAL };
++        VkWriteDescriptorSet write { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
++        write.dstSet = gen.resolveSets[slot];
++        write.dstBinding = 14;
++        write.descriptorCount = 1;
++        write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
++        write.pImageInfo = &imageInfo;
++        m_vk.vkUpdateDescriptorSets(m_device, 1, &write, 0, nullptr);
++        gen.resolveViews[slot] = output;
++      }
++      barrier(cmd);
++      PushConstants pc = basePush();
++      m_vk.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipelines[kResolve]);
++      m_vk.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipelineLayout, 0, 1, &gen.resolveSets[slot], 0, nullptr);
++      m_vk.vkCmdPushConstants(cmd, m_pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
++      m_vk.vkCmdDispatch(cmd, ceilDiv(m_settings.frameDimensions.x, 8), ceilDiv(m_settings.frameDimensions.y, 8), 1);
++      barrier(cmd);
++      return Status::OK;
++    }
++
++    void endFrame() {
++      ++m_frameIndex;
++      const uint64_t safeAfter = uint64_t(std::max(global().settings.maxNumFramesInFlight, 1u)) + 2;
++      while (m_generations.size() > 1 && m_generations.front().retireFrame != 0 &&
++             m_frameIndex >= m_generations.front().retireFrame + safeAfter) {
++        m_vk.vkDestroyDescriptorPool(m_device, m_generations.front().pool, nullptr);
++        m_generations.erase(m_generations.begin());
++      }
++    }
++
++    const vulkan::Buffers* buffers() const { return &m_buffers; }
++    VkDevice device() const { return m_device; }
++
++  private:
++    VkDevice m_device;
++    VkPhysicalDevice m_gpu;
++    VkInstance m_instance;
++    Vk m_vk;
++    VkPhysicalDeviceMemoryProperties m_memProps {};
++
++    VkDescriptorSetLayout m_setLayout = VK_NULL_HANDLE;
++    VkPipelineLayout m_pipelineLayout = VK_NULL_HANDLE;
++    std::array<VkPipeline, kPipelineCount> m_pipelines {};
++
++    OwnedBuffer m_params, m_paramsEma, m_grads, m_adamM, m_adamV, m_netState, m_lossReadback;
++    std::vector<Generation> m_generations;
++
++    ContextSettings m_settings {};
++    FrameSettings m_frame {};
++    vulkan::Buffers m_buffers {};
++    NetState m_net {};
++    uint32_t m_paramCount = kHashBase;
++    uint32_t m_queryCap = 0;
++    uint32_t m_recordCap = 0;
++    float m_posScale = 1.f;
++    nrc_float3 m_posBias {};
++    bool m_configured = false;
++    bool m_pendingInit = false;
++    bool m_warnedNetworkConfig = false;
++    bool m_warnedResolveMode = false;
++    uint64_t m_adamStep = 0;
++    uint64_t m_frameIndex = 0;
++    uint32_t m_resolveCounter = 0;
++    uint32_t m_seed = 0x6d2b79f5u;
++
++    // Profiling (RTX_NRC_LINUX_PROFILE=1)
++    enum Mark : uint32_t { kMarkStart, kMarkInfer, kMarkBuild, kMarkTrain, kMarkAdam };
++    VkQueryPool m_queryPool = VK_NULL_HANDLE;
++    float m_timestampPeriod = 1.f;
++    std::array<std::vector<Mark>, kProfileSlots> m_profMarks;
++    std::array<uint64_t, kProfileSlots> m_profFrame {};
++    std::array<bool, kProfileSlots> m_profPending {};
++    double m_profSum[5] {};
++    uint64_t m_profQueries = 0, m_profRecords = 0, m_profIterations = 0;
++    std::array<uint32_t, kProfileSlots> m_profIterCount {};
++    OwnedBuffer m_statsReadback;
++    uint32_t m_profFrames = 0;
++
++    void profileBegin(VkCommandBuffer cmd) {
++      if (!m_queryPool)
++        return;
++      const uint32_t slot = uint32_t(m_frameIndex % kProfileSlots);
++      if (m_profPending[slot])
++        return; // previous results not collected yet, skip this frame
++      m_vk.vkCmdResetQueryPool(cmd, m_queryPool, slot * kProfileQueries, kProfileQueries);
++      m_profMarks[slot].clear();
++      m_profFrame[slot] = m_frameIndex;
++      m_profPending[slot] = true;
++      profileMark(cmd, kMarkStart);
++    }
++
++    void profileMark(VkCommandBuffer cmd, Mark mark) {
++      if (!m_queryPool)
++        return;
++      const uint32_t slot = uint32_t(m_frameIndex % kProfileSlots);
++      if (!m_profPending[slot] || m_profFrame[slot] != m_frameIndex || m_profMarks[slot].size() >= kProfileQueries)
++        return;
++      m_vk.vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, m_queryPool,
++        slot * kProfileQueries + uint32_t(m_profMarks[slot].size()));
++      m_profMarks[slot].push_back(mark);
++    }
++
++    void profileCollect() {
++      if (!m_queryPool)
++        return;
++      for (uint32_t slot = 0; slot < kProfileSlots; ++slot) {
++        if (!m_profPending[slot] || m_profFrame[slot] + kProfileSlots - 1 > m_frameIndex)
++          continue;
++        const uint32_t n = uint32_t(m_profMarks[slot].size());
++        std::array<uint64_t, kProfileQueries> ts {};
++        if (n < 2 || m_vk.vkGetQueryPoolResults(m_device, m_queryPool, slot * kProfileQueries, n, n * sizeof(uint64_t),
++              ts.data(), sizeof(uint64_t), VK_QUERY_RESULT_64_BIT) != VK_SUCCESS)
++          continue;
++        for (uint32_t i = 1; i < n; ++i)
++          m_profSum[m_profMarks[slot][i]] += double(ts[i] - ts[i - 1]) * m_timestampPeriod * 1e-6;
++        m_profSum[kMarkStart] += double(ts[n - 1] - ts[0]) * m_timestampPeriod * 1e-6;
++        if (m_statsReadback.mapped) {
++          const uint32_t* c = static_cast<const uint32_t*>(m_statsReadback.mapped) + slot * 2;
++          m_profQueries += c[0];
++          m_profRecords += c[1];
++        }
++        m_profIterations += m_profIterCount[slot];
++        m_profPending[slot] = false;
++        if (++m_profFrames == 120) {
++          const double k = 1.0 / m_profFrames;
++          logMessage(LogLevel::Info, "GPU ms/frame: total " + std::to_string(m_profSum[kMarkStart] * k) +
++            ", inference " + std::to_string(m_profSum[kMarkInfer] * k) +
++            ", training records " + std::to_string(m_profSum[kMarkBuild] * k) +
++            ", training " + std::to_string(m_profSum[kMarkTrain] * k) +
++            ", optimizer " + std::to_string(m_profSum[kMarkAdam] * k) +
++            "; per frame: queries " + std::to_string(uint64_t(double(m_profQueries) * k)) +
++            ", training records " + std::to_string(uint64_t(double(m_profRecords) * k)) +
++            ", training iterations " + std::to_string(double(m_profIterations) * k));
++          m_profQueries = m_profRecords = m_profIterations = 0;
++          std::fill(std::begin(m_profSum), std::end(m_profSum), 0.0);
++          m_profFrames = 0;
++        }
++      }
++    }
++
++    void buildNetState(float extent, float featureSize) {
++      std::memset(&m_net, 0, sizeof(m_net));
++      const float finest = std::clamp(featureSize > 0.f ? extent / featureSize : kMaxResolution, kMinResolution, kMaxResolution);
++      const float growth = std::exp((std::log(finest) - std::log(kMinResolution)) / float(kHashLevels - 1));
++      uint32_t offset = 0;
++      for (uint32_t l = 0; l < kHashLevels; ++l) {
++        const uint32_t res = std::max(1u, uint32_t(std::floor(kMinResolution * std::pow(growth, float(l)))));
++        const uint64_t dense = uint64_t(res + 1) * (res + 1) * (res + 1);
++        m_net.levelRes[l] = res;
++        m_net.levelDense[l] = dense <= kHashTableSize ? 1 : 0;
++        m_net.levelSize[l] = uint32_t(std::min<uint64_t>(dense, kHashTableSize));
++        m_net.levelOffset[l] = offset;
++        offset += m_net.levelSize[l];
++      }
++      m_paramCount = kHashBase + 2 * offset;
++    }
++
++    PushConstants basePush() const {
++      PushConstants pc {};
++      pc.frameDim[0] = m_settings.frameDimensions.x;
++      pc.frameDim[1] = m_settings.frameDimensions.y;
++      pc.trainDim[0] = m_settings.trainingDimensions.x;
++      pc.trainDim[1] = m_settings.trainingDimensions.y;
++      nrc_uint2 used = m_frame.usedTrainingDimensions;
++      if (used.x == 0 || used.y == 0)
++        used = m_settings.trainingDimensions;
++      pc.usedTrainDim[0] = std::min(used.x, m_settings.trainingDimensions.x);
++      pc.usedTrainDim[1] = std::min(used.y, m_settings.trainingDimensions.y);
++      pc.spp = std::max(m_settings.samplesPerPixel, 1u);
++      pc.maxPathVertices = m_settings.maxPathVertices;
++      pc.flags = (m_settings.learnIrradiance ? kFlagLearnIrradiance : 0) |
++                 (m_settings.includeDirectLighting ? kFlagIncludeDirect : 0);
++      pc.frameIndex = uint32_t(m_frameIndex);
++      pc.recordCap = m_recordCap;
++      pc.radianceScale = 1.f / m_frame.maxExpectedAverageRadianceValue;
++      pc.invRadianceScale = m_frame.maxExpectedAverageRadianceValue;
++      pc.lr = m_frame.learningRate;
++      pc.adamCorr1 = 1.f;
++      pc.adamCorr2 = 1.f;
++      pc.emaDecay = kEmaDecay;
++      pc.selfTrainAtt = m_frame.selfTrainingAttenuation;
++      pc.propPrimary = m_frame.proportionPrimarySegmentsToTrainOn;
++      pc.propTertiary = m_frame.proportionTertiaryPlusSegmentsToTrainOn;
++      pc.propUnbiasedSelfTrain = m_frame.proportionUnbiasedToSelfTrain;
++      pc.resolveMode = uint32_t(m_frame.resolveMode);
++      pc.queryCap = m_queryCap;
++      pc.paramCount = m_paramCount;
++      pc.seed = m_seed;
++      return pc;
++    }
++
++    void dispatch(VkCommandBuffer cmd, PipelineId id, VkDescriptorSet set, const PushConstants& pc, uint32_t groups) {
++      if (groups == 0)
++        return;
++      const uint32_t x = std::min(groups, 65535u);
++      const uint32_t y = ceilDiv(groups, x);
++      m_vk.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipelines[id]);
++      m_vk.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipelineLayout, 0, 1, &set, 0, nullptr);
++      m_vk.vkCmdPushConstants(cmd, m_pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
++      m_vk.vkCmdDispatch(cmd, x, y, 1);
++    }
++
++    void barrier(VkCommandBuffer cmd, bool toHost = false) {
++      VkMemoryBarrier b { VK_STRUCTURE_TYPE_MEMORY_BARRIER };
++      b.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
++      b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT |
++                        VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT |
++                        (toHost ? VK_ACCESS_HOST_READ_BIT : 0);
++      m_vk.vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
++        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | (toHost ? VK_PIPELINE_STAGE_HOST_BIT : 0),
++        0, 1, &b, 0, nullptr, 0, nullptr);
++    }
++
++    bool findMemoryType(uint32_t typeBits, VkMemoryPropertyFlags flags, uint32_t& out) const {
++      for (uint32_t i = 0; i < m_memProps.memoryTypeCount; ++i) {
++        if ((typeBits & (1u << i)) && (m_memProps.memoryTypes[i].propertyFlags & flags) == flags) {
++          out = i;
++          return true;
++        }
++      }
++      return false;
++    }
++
++    bool createBuffer(OwnedBuffer& b, VkDeviceSize size, bool hostVisible) {
++      VkBufferCreateInfo info { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
++      info.size = size;
++      info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
++      info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
++      if (m_vk.vkCreateBuffer(m_device, &info, nullptr, &b.buffer) != VK_SUCCESS)
++        return false;
++      VkMemoryRequirements req;
++      m_vk.vkGetBufferMemoryRequirements(m_device, b.buffer, &req);
++      uint32_t type;
++      const VkMemoryPropertyFlags flags = hostVisible
++        ? (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)
++        : VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
++      if (!findMemoryType(req.memoryTypeBits, flags, type))
++        return false;
++      VkMemoryAllocateInfo alloc { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
++      alloc.allocationSize = req.size;
++      alloc.memoryTypeIndex = type;
++      if (m_vk.vkAllocateMemory(m_device, &alloc, nullptr, &b.memory) != VK_SUCCESS)
++        return false;
++      if (m_vk.vkBindBufferMemory(m_device, b.buffer, b.memory, 0) != VK_SUCCESS)
++        return false;
++      b.size = size;
++      if (hostVisible && m_vk.vkMapMemory(m_device, b.memory, 0, VK_WHOLE_SIZE, 0, &b.mapped) != VK_SUCCESS)
++        return false;
++      return true;
++    }
++
++    void destroyBuffer(OwnedBuffer& b) {
++      if (b.mapped)
++        m_vk.vkUnmapMemory(m_device, b.memory);
++      if (b.buffer)
++        m_vk.vkDestroyBuffer(m_device, b.buffer, nullptr);
++      if (b.memory)
++        m_vk.vkFreeMemory(m_device, b.memory, nullptr);
++      b = OwnedBuffer {};
++    }
++
++    bool createLayouts() {
++      std::array<VkDescriptorSetLayoutBinding, 15> bindings {};
++      for (uint32_t i = 0; i < bindings.size(); ++i) {
++        bindings[i].binding = i;
++        bindings[i].descriptorType = i == 14 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
++        bindings[i].descriptorCount = 1;
++        bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
++      }
++      VkDescriptorSetLayoutCreateInfo setInfo { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
++      setInfo.bindingCount = uint32_t(bindings.size());
++      setInfo.pBindings = bindings.data();
++      if (m_vk.vkCreateDescriptorSetLayout(m_device, &setInfo, nullptr, &m_setLayout) != VK_SUCCESS)
++        return false;
++      VkPushConstantRange range { VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(PushConstants) };
++      VkPipelineLayoutCreateInfo layoutInfo { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
++      layoutInfo.setLayoutCount = 1;
++      layoutInfo.pSetLayouts = &m_setLayout;
++      layoutInfo.pushConstantRangeCount = 1;
++      layoutInfo.pPushConstantRanges = &range;
++      return m_vk.vkCreatePipelineLayout(m_device, &layoutInfo, nullptr, &m_pipelineLayout) == VK_SUCCESS;
++    }
++
++    bool createPipelines() {
++      struct Code { const uint32_t* data; size_t size; const char* name; };
++      const std::array<Code, kPipelineCount> code { {
++        { nrc_linux_init, sizeof(nrc_linux_init), "init" },
++        { nrc_linux_infer, sizeof(nrc_linux_infer), "infer" },
++        { nrc_linux_build_records, sizeof(nrc_linux_build_records), "build_records" },
++        { nrc_linux_train, sizeof(nrc_linux_train), "train" },
++        { nrc_linux_adam, sizeof(nrc_linux_adam), "adam" },
++        { nrc_linux_resolve, sizeof(nrc_linux_resolve), "resolve" },
++      } };
++      for (uint32_t i = 0; i < kPipelineCount; ++i) {
++        VkShaderModuleCreateInfo moduleInfo { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
++        moduleInfo.codeSize = code[i].size;
++        moduleInfo.pCode = code[i].data;
++        VkShaderModule module;
++        if (m_vk.vkCreateShaderModule(m_device, &moduleInfo, nullptr, &module) != VK_SUCCESS)
++          return false;
++        VkComputePipelineCreateInfo info { VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
++        info.stage = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO };
++        info.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
++        info.stage.module = module;
++        info.stage.pName = "main";
++        info.layout = m_pipelineLayout;
++        const VkResult r = m_vk.vkCreateComputePipelines(m_device, VK_NULL_HANDLE, 1, &info, nullptr, &m_pipelines[i]);
++        m_vk.vkDestroyShaderModule(m_device, module, nullptr);
++        if (r != VK_SUCCESS) {
++          logMessage(LogLevel::Error, std::string("could not create the compute pipeline ") + code[i].name);
++          return false;
++        }
++      }
++      return true;
++    }
++
++    bool newGeneration() {
++      if (!m_generations.empty())
++        m_generations.back().retireFrame = m_frameIndex + 1; // retired at the end of this frame
++
++      Generation gen;
++      VkDescriptorPoolSize sizes[2] = {
++        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 14 * (1 + kResolveRing) },
++        { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1 + kResolveRing },
++      };
++      VkDescriptorPoolCreateInfo poolInfo { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
++      poolInfo.maxSets = 1 + kResolveRing;
++      poolInfo.poolSizeCount = 2;
++      poolInfo.pPoolSizes = sizes;
++      if (m_vk.vkCreateDescriptorPool(m_device, &poolInfo, nullptr, &gen.pool) != VK_SUCCESS)
++        return false;
++      std::array<VkDescriptorSetLayout, 1 + kResolveRing> layouts;
++      layouts.fill(m_setLayout);
++      std::array<VkDescriptorSet, 1 + kResolveRing> sets {};
++      VkDescriptorSetAllocateInfo alloc { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
++      alloc.descriptorPool = gen.pool;
++      alloc.descriptorSetCount = uint32_t(layouts.size());
++      alloc.pSetLayouts = layouts.data();
++      if (m_vk.vkAllocateDescriptorSets(m_device, &alloc, sets.data()) != VK_SUCCESS) {
++        m_vk.vkDestroyDescriptorPool(m_device, gen.pool, nullptr);
++        return false;
++      }
++      gen.mainSet = sets[0];
++      for (uint32_t i = 0; i < kResolveRing; ++i)
++        gen.resolveSets[i] = sets[1 + i];
++
++      std::array<VkDescriptorBufferInfo, 14> infos;
++      for (uint32_t i = 0; i < 8; ++i) {
++        const vulkan::BufferInfo& b = m_buffers.buffers[i];
++        infos[i] = { b.resource, b.allocatedOffset, b.allocatedSize };
++      }
++      const OwnedBuffer* own[6] = { &m_params, &m_paramsEma, &m_grads, &m_adamM, &m_adamV, &m_netState };
++      for (uint32_t i = 0; i < 6; ++i)
++        infos[8 + i] = { own[i]->buffer, 0, VK_WHOLE_SIZE };
++
++      std::vector<VkWriteDescriptorSet> writes;
++      writes.reserve(sets.size() * infos.size());
++      for (VkDescriptorSet set : sets) {
++        for (uint32_t i = 0; i < infos.size(); ++i) {
++          VkWriteDescriptorSet w { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
++          w.dstSet = set;
++          w.dstBinding = i;
++          w.descriptorCount = 1;
++          w.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
++          w.pBufferInfo = &infos[i];
++          writes.push_back(w);
++        }
++      }
++      m_vk.vkUpdateDescriptorSets(m_device, uint32_t(writes.size()), writes.data(), 0, nullptr);
++      m_generations.push_back(gen);
++      return true;
++    }
++
++    void destroyAll() {
++      if (!m_vk.vkDestroyPipeline)
++        return;
++      for (Generation& g : m_generations)
++        m_vk.vkDestroyDescriptorPool(m_device, g.pool, nullptr);
++      m_generations.clear();
++      for (VkPipeline& p : m_pipelines) {
++        if (p)
++          m_vk.vkDestroyPipeline(m_device, p, nullptr);
++        p = VK_NULL_HANDLE;
++      }
++      if (m_pipelineLayout)
++        m_vk.vkDestroyPipelineLayout(m_device, m_pipelineLayout, nullptr);
++      if (m_setLayout)
++        m_vk.vkDestroyDescriptorSetLayout(m_device, m_setLayout, nullptr);
++      for (OwnedBuffer* b : { &m_params, &m_paramsEma, &m_grads, &m_adamM, &m_adamV, &m_netState, &m_lossReadback })
++        destroyBuffer(*b);
++      if (m_queryPool)
++        m_vk.vkDestroyQueryPool(m_device, m_queryPool, nullptr);
++      destroyBuffer(m_statsReadback);
++    }
++  };
++
++  ContextImpl& impl(vulkan::Context& c) { return static_cast<ContextImpl&>(c); }
++  const ContextImpl& impl(const vulkan::Context& c) { return static_cast<const ContextImpl&>(c); }
++
++} // namespace
++
++nrc_uint2 ComputeIdealTrainingDimensions(const nrc_uint2& frameDimensions, uint32_t numTrainingIterations, float avgTrainingVerticesPerPath) {
++  const float iterations = float(numTrainingIterations ? numTrainingIterations : 4u);
++  const float vertices = avgTrainingVerticesPerPath > 0.f ? avgTrainingVerticesPerPath : 2.15f;
++  const float paths = iterations * float(kBatchSize) / vertices;
++  const float fw = float(std::max(frameDimensions.x, 1u));
++  const float fh = float(std::max(frameDimensions.y, 1u));
++  const float w = std::sqrt(paths * fw / fh);
++  nrc_uint2 r;
++  r.x = std::clamp(uint32_t(std::ceil(w)), 1u, std::max(frameDimensions.x, 1u));
++  r.y = std::clamp(uint32_t(std::ceil(paths / float(r.x))), 1u, std::max(frameDimensions.y, 1u));
++  return r;
++}
++
++char const* GetImGuiResolveModeComboString() {
++  return kResolveModeNames;
++}
++
++namespace vulkan {
++
++uint32_t GetVulkanDeviceExtensions(char const* const*& outStringArray) {
++  // Needs float atomics on storage buffers (VK_EXT_shader_atomic_float) and
++  // storage images without format; the caller checks those features.
++  outStringArray = nullptr;
++  return 0;
++}
++
++uint32_t GetVulkanInstanceExtensions(char const* const*& outStringArray) {
++  outStringArray = nullptr;
++  return 0;
++}
++
++uint32_t GetVulkanDeviceFeatures(char const* const*& outStringArray) {
++  outStringArray = nullptr;
++  return 0;
++}
++
++Status Initialize(const GlobalSettings& settings) {
++  GlobalState& g = global();
++  std::lock_guard<std::mutex> lock(g.mutex);
++  if (g.initialized)
++    return Status::AlreadyInitialized;
++  if (settings.majorVersion != NRC_VERSION_MAJOR || settings.minorVersion != NRC_VERSION_MINOR)
++    return Status::SDKVersionMismatch;
++  if (settings.enableGPUMemoryAllocation)
++    return Status::WrongParameter; // only caller-provided buffers are supported
++  g.settings = settings;
++  g.settings.depsDirectoryPath = nullptr; // not used, the pointer is not owned
++  g.initialized = true;
++  logMessage(LogLevel::Info, "initialised (clean-room Vulkan implementation, not NVIDIA's NRC library)");
++  return Status::OK;
++}
++
++void Shutdown() {
++  GlobalState& g = global();
++  std::lock_guard<std::mutex> lock(g.mutex);
++  g.initialized = false;
++}
++
++Status Context::Create(VkDevice device, VkPhysicalDevice gpu, VkInstance apiInstance, Context*& outContext) {
++  outContext = nullptr;
++  if (!global().initialized)
++    return Status::SDKNotInitialized;
++  if (!device || !gpu || !apiInstance)
++    return Status::WrongParameter;
++  auto* ctx = new ContextImpl(device, gpu, apiInstance);
++  const Status status = ctx->create();
++  if (status != Status::OK) {
++    delete ctx;
++    return status;
++  }
++  outContext = ctx;
++  return Status::OK;
++}
++
++Status Context::Destroy(Context& context) {
++  delete &impl(context);
++  return Status::OK;
++}
++
++Status Context::GetBuffersAllocationInfo(const ContextSettings& contextSettings, BuffersAllocationInfo& outInfo) {
++  outInfo = computeAllocationInfo(contextSettings, global().settings.enableDebugBuffers);
++  return Status::OK;
++}
++
++Status Context::Configure(const ContextSettings& contextSettings, const Buffers* buffers, const char* networkConfigFilename) {
++  return impl(*this).configure(contextSettings, buffers, networkConfigFilename);
++}
++
++Status Context::PopulateShaderConstants(NrcConstants& outConstants) const {
++  impl(*this).populateConstants(outConstants);
++  return Status::OK;
++}
++
++Status Context::BeginFrame(VkCommandBuffer cmdList, const FrameSettings& frameSettings) {
++  return impl(*this).beginFrame(cmdList, frameSettings);
++}
++
++Status Context::QueryAndTrain(VkCommandBuffer cmdList, float* trainingLossPtr) {
++  return impl(*this).queryAndTrain(cmdList, trainingLossPtr, true);
++}
++
++Status Context::Resolve(VkCommandBuffer cmdList, VkImageView outputBuffer) {
++  return impl(*this).resolve(cmdList, outputBuffer);
++}
++
++Status Context::Train(VkCommandBuffer cmdList, float* trainingLossPtr) {
++  return impl(*this).queryAndTrain(cmdList, trainingLossPtr, false);
++}
++
++Status Context::EndFrame(VkQueue) {
++  impl(*this).endFrame();
++  return Status::OK;
++}
++
++const Buffers* Context::GetBuffers() const {
++  return impl(*this).buffers();
++}
++
++VkDevice Context::GetDevice() const {
++  return impl(*this).device();
++}
++
++VkBufferUsageFlags Context::GetBufferUsageFlags(AllocationInfo const&) const {
++  return VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
++}
++
++} // namespace vulkan
++} // namespace nrc
+diff --git a/src/dxvk/rtx_render/rtx_nrc_unavailable.cpp b/src/dxvk/rtx_render/rtx_nrc_unavailable.cpp
+deleted file mode 100644
+index e6cb159..0000000
+--- a/src/dxvk/rtx_render/rtx_nrc_unavailable.cpp
++++ /dev/null
+@@ -1,80 +0,0 @@
+-/*
+-* Native NRC layer for Linux: the NVIDIA NRC library is not available.
+-*
+-* Functions return an explicit error (UnsupportedHardware) or empty lists; no
+-* operation is performed. RtxContext detects the missing support and disables NRC.
+-*/
+-#include <NrcVk.h>
+-
+-namespace nrc {
+-
+-nrc_uint2 ComputeIdealTrainingDimensions(const nrc_uint2& frameDimensions, uint32_t, float) {
+-  return frameDimensions;
+-}
+-
+-namespace vulkan {
+-
+-uint32_t GetVulkanDeviceExtensions(const char* const*& outStringArray) {
+-  outStringArray = nullptr;
+-  return 0;
+-}
+-
+-uint32_t GetVulkanInstanceExtensions(const char* const*& outStringArray) {
+-  outStringArray = nullptr;
+-  return 0;
+-}
+-
+-uint32_t GetVulkanDeviceFeatures(const char* const*& outStringArray) {
+-  outStringArray = nullptr;
+-  return 0;
+-}
+-
+-Status Initialize(const GlobalSettings&) {
+-  return Status::UnsupportedHardware;
+-}
+-
+-void Shutdown() { }
+-
+-Status Context::Create(VkDevice, VkPhysicalDevice, VkInstance, Context*& outContext) {
+-  outContext = nullptr;
+-  return Status::UnsupportedHardware;
+-}
+-
+-Status Context::Destroy(Context&) {
+-  return Status::UnsupportedHardware;
+-}
+-
+-Status Context::GetBuffersAllocationInfo(const ContextSettings&, BuffersAllocationInfo&) {
+-  return Status::UnsupportedHardware;
+-}
+-
+-Status Context::Configure(const ContextSettings&, const Buffers*, const char*) {
+-  return Status::UnsupportedHardware;
+-}
+-
+-Status Context::PopulateShaderConstants(NrcConstants&) const {
+-  return Status::UnsupportedHardware;
+-}
+-
+-Status Context::BeginFrame(VkCommandBuffer, const FrameSettings&) {
+-  return Status::UnsupportedHardware;
+-}
+-
+-Status Context::QueryAndTrain(VkCommandBuffer, float*) {
+-  return Status::UnsupportedHardware;
+-}
+-
+-Status Context::Resolve(VkCommandBuffer, VkImageView) {
+-  return Status::UnsupportedHardware;
+-}
+-
+-Status Context::EndFrame(VkQueue) {
+-  return Status::UnsupportedHardware;
+-}
+-
+-VkBufferUsageFlags Context::GetBufferUsageFlags(const AllocationInfo&) const {
+-  return 0;
+-}
+-
+-}
+-}

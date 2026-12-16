@@ -1,0 +1,457 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RTX Remix Linux port <port@localhost>
+Date: Wed, 16 Dec 2026 12:37:17 +0100
+Subject: [PATCH 19/19] Linux: feature availability reflects stage 5
+
+NRC, RTX IO and the XeSS slot are independent implementations, Reflex and
+Aftermath partial, DLSS-NR unavailable (Windows-only snippet), DLSS FG
+presented by native swapchains only, crash reports local only. PL/EN
+catalogs updated.
+---
+ .../hdremix/renderer_settings/ai_settings.py  |  47 +++++---
+ .../lightspeed.l10n/data/l10n/en.json         | 112 +++++++++++-------
+ .../lightspeed.l10n/data/l10n/pl.json         |  13 ++
+ 3 files changed, 114 insertions(+), 58 deletions(-)
+
+diff --git a/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py b/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py
+index dda6af4..d63ed07 100644
+--- a/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py
++++ b/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py
+@@ -443,44 +443,57 @@ def get_feature_statuses(gpu: GpuInfo | None = None) -> list[FeatureStatus]:
+     ))
+     statuses.append(FeatureStatus(
+         "dlss_fg", "DLSS Frame Generation",
+-        "Partial" if dlss_fg is not None and ngx_ready else "Unavailable",
+-        "NGX feature library loads, but native Linux frame-generation presentation is not integrated into the Hydra viewport path."
+-        if dlss_fg is not None and ngx_ready
+-        else "Requires an NVIDIA RTX 40/50 GPU and libnvidia-ngx-dlssg.so.*; presentation integration is Windows-only in this build.",
++        ("Partial" if is_linux else "Available") if dlss_fg is not None and ngx_ready else "Unavailable",
++        ("Generated frames are presented by native Wayland/X11 swapchains (windowed demo); "
++         "the Hydra viewport in the Toolkit has no swapchain to present them.")
++        if is_linux and dlss_fg is not None and ngx_ready
++        else ("" if dlss_fg is not None and ngx_ready
++              else "Requires an NVIDIA RTX 40/50 GPU and libnvidia-ngx-dlssg.so.* next to HdRemix.so."),
+     ))
+     statuses.append(FeatureStatus(
+         "dlss_nr", "DLSS Neural Rendering",
+-        "Unavailable",
+-        "The public NVIDIA NGX SDK for Linux ships no DLSSNR headers or feature library."
++        "Unavailable" if is_linux else "Available",
++        "DLSS-NR ships only Windows libraries (nvngx_dlssnr.dll); the Linux NGX core reports it as not found."
+         if is_linux else "Checked by the native HdRemix runtime.",
+     ))
+     statuses.append(FeatureStatus(
+         "reflex", "NVIDIA Reflex",
+-        "Unavailable" if is_linux else "Available",
+-        "NVIDIA Reflex / NvLowLatency is not available in the native Linux HdRemix runtime (Windows NVAPI path only)."
++        "Partial" if is_linux else "Available",
++        "VK_NV_low_latency2 paces native Wayland/X11 swapchains; the Hydra viewport has no swapchain to pace."
+         if is_linux else "",
+     ))
+     statuses.append(FeatureStatus(
+         "nrc", "Neural Radiance Cache (NRC)",
+-        "Unavailable",
+-        "No native NVIDIA NRC library for Linux; ReSTIR GI and SHaRC are used as indirect lighting caches.",
++        "Independent implementation" if is_linux else "Available",
++        "Own Vulkan implementation of the NRC interface (hash grid and neural network trained on the GPU), "
++        "not NVIDIA's library; results differ. Requires float atomics in shaders."
++        if is_linux else "",
+     ))
+     statuses.append(FeatureStatus(
+         "rtxio", "RTX IO",
+-        "Unavailable" if is_linux else "Available",
+-        "The NVIDIA RTX IO runtime is Windows-only; Linux uses asynchronous CPU asset loading."
++        "Independent implementation" if is_linux else "Available",
++        "Native Linux loader: GPU GDeflate decompression (VK_NV_memory_decompression) for verified data, CPU fallback."
+         if is_linux else "",
+     ))
+     statuses.append(FeatureStatus(
+         "aftermath", "Aftermath",
+-        "Unavailable" if is_linux else "Available",
+-        "NVIDIA Aftermath GPU crash dump SDK is not integrated in the Linux runtime; Vulkan validation and logs are used."
++        "Partial" if is_linux else "Available",
++        "The Linux runtime uses the Aftermath library loaded by Kit, which writes the GPU crash dumps; dump writing "
++        "has not been verified on Linux. VK_EXT_device_fault details are logged after a device loss."
+         if is_linux else "",
+     ))
+     statuses.append(FeatureStatus(
+-        "xess", "Intel XeSS",
+-        "Unavailable",
+-        "The Intel XeSS runtime ships Windows binaries only; TAA-U and NIS remain available as fallbacks.",
++        "xess", "Temporal Upscaler (Linux)" if is_linux else "Intel XeSS",
++        "Independent implementation" if is_linux else "Available",
++        "Intel XeSS ships Windows binaries only. The XeSS slot runs an own temporal upscaler with the same inputs "
++        "and presets; it is not XeSS and uses no neural network."
++        if is_linux else "",
++    ))
++    statuses.append(FeatureStatus(
++        "crash_reports", "Crash reports",
++        "Local only" if is_linux else "Available",
++        "Crash dumps stay on this computer; nothing is uploaded unless you enable it (RTX_REMIX_ALLOW_UPLOADS=1)."
++        if is_linux else "",
+     ))
+ 
+     hdremix = _find_in_dirs(("HdRemix.so",) if is_linux else ("HdRemix.dll",))
+diff --git a/source/extensions/lightspeed.l10n/data/l10n/en.json b/source/extensions/lightspeed.l10n/data/l10n/en.json
+index 667ff0a..fa94809 100644
+--- a/source/extensions/lightspeed.l10n/data/l10n/en.json
++++ b/source/extensions/lightspeed.l10n/data/l10n/en.json
+@@ -1071,7 +1071,7 @@
+       "files": [
+         "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
+       ],
+-      "count": 9
++      "count": 14
+     },
+     "Available Mods": {
+       "files": [
+@@ -2081,6 +2081,18 @@
+       ],
+       "count": 1
+     },
++    "Crash dumps stay on this computer; nothing is uploaded unless you enable it (RTX_REMIX_ALLOW_UPLOADS=1).": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
++    "Crash reports": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
+     "Create Backdrop": {
+       "files": [
+         ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.graph.window.core-3.10.5+110.0.0/omni/graph/window/core/graph_context_menu.py"
+@@ -2322,6 +2334,12 @@
+       ],
+       "count": 1
+     },
++    "DLSS-NR ships only Windows libraries (nvngx_dlssnr.dll); the Linux NGX core reports it as not found.": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
+     "Datastore caches": {
+       "files": [
+         ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.datastore-0.0.0+6312fa25.lx64.r/config/extension.toml"
+@@ -3873,6 +3891,12 @@
+       ],
+       "count": 1
+     },
++    "Generated frames are presented by native Wayland/X11 swapchains (windowed demo); the Hydra viewport in the Toolkit has no swapchain to present them.": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
+     "Generic factory class used to manage plugins in a centralized way": {
+       "files": [
+         "sources/toolkit-remix/source/extensions/omni.flux.factory.base/config/extension.toml"
+@@ -4150,6 +4174,12 @@
+       ],
+       "count": 1
+     },
++    "Independent implementation": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 3
++    },
+     "Indirect Illumination": {
+       "files": [
+         "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/preferences.py"
+@@ -4217,6 +4247,12 @@
+       ],
+       "count": 1
+     },
++    "Intel XeSS ships Windows binaries only. The XeSS slot runs an own temporal upscaler with the same inputs and presets; it is not XeSS and uses no neural network.": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
+     "Invalid Project Dependencies": {
+       "files": [
+         "sources/toolkit-remix/source/extensions/lightspeed.trex.utils.widget/lightspeed/trex/utils/widget/invalid_deps_dialog.py"
+@@ -4720,6 +4756,12 @@
+       ],
+       "count": 1
+     },
++    "Local only": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
+     "Localizes the RTX Remix Toolkit interface from English into the languages shipped in data/l10n.": {
+       "files": [
+         "sources/toolkit-remix/source/extensions/lightspeed.l10n/config/extension.toml"
+@@ -5156,12 +5198,6 @@
+       ],
+       "count": 3
+     },
+-    "NGX feature library loads, but native Linux frame-generation presentation is not integrated into the Hydra viewport path.": {
+-      "files": [
+-        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
+-      ],
+-      "count": 1
+-    },
+     "NGX feature library: {}": {
+       "files": [
+         "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
+@@ -5186,12 +5222,6 @@
+       ],
+       "count": 1
+     },
+-    "NVIDIA Aftermath GPU crash dump SDK is not integrated in the Linux runtime; Vulkan validation and logs are used.": {
+-      "files": [
+-        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
+-      ],
+-      "count": 1
+-    },
+     "NVIDIA IndeX Core": {
+       "files": [
+         ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.index-1.0.1+6312fa25.lx64.r/config/extension.toml"
+@@ -5572,12 +5602,6 @@
+       ],
+       "count": 2
+     },
+-    "NVIDIA Reflex / NvLowLatency is not available in the native Linux HdRemix runtime (Windows NVAPI path only).": {
+-      "files": [
+-        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
+-      ],
+-      "count": 1
+-    },
+     "NVIDIA render preset for DLSS Ray Reconstruction. Default lets the driver choose.": {
+       "files": [
+         "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
+@@ -5602,6 +5626,12 @@
+       ],
+       "count": 1
+     },
++    "Native Linux loader: GPU GDeflate decompression (VK_NV_memory_decompression) for verified data, CPU fallback.": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
+     "Native NRD library: {}": {
+       "files": [
+         "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
+@@ -5764,12 +5794,6 @@
+       ],
+       "count": 1
+     },
+-    "No native NVIDIA NRC library for Linux; ReSTIR GI and SHaRC are used as indirect lighting caches.": {
+-      "files": [
+-        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
+-      ],
+-      "count": 1
+-    },
+     "No outputs": {
+       "files": [
+         "sources/toolkit-remix/source/extensions/omni.flux.job_queue.widget/omni/flux/job_queue/widget/details.py"
+@@ -6217,6 +6241,12 @@
+       ],
+       "count": 1
+     },
++    "Own Vulkan implementation of the NRC interface (hash grid and neural network trained on the GPU), not NVIDIA's library; results differ. Requires float atomics in shaders.": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
+     "Package Mod for Release": {
+       "files": [
+         "sources/toolkit-remix/source/extensions/lightspeed.trex.packaging.widget/lightspeed/trex/packaging/widget/workspace.py"
+@@ -6281,7 +6311,7 @@
+       "files": [
+         "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
+       ],
+-      "count": 1
++      "count": 3
+     },
+     "Particle Properties Menu": {
+       "files": [
+@@ -7295,7 +7325,7 @@
+       ],
+       "count": 1
+     },
+-    "Requires an NVIDIA RTX 40/50 GPU and libnvidia-ngx-dlssg.so.*; presentation integration is Windows-only in this build.": {
++    "Requires an NVIDIA RTX 40/50 GPU and libnvidia-ngx-dlssg.so.* next to HdRemix.so.": {
+       "files": [
+         "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
+       ],
+@@ -8284,6 +8314,12 @@
+       ],
+       "count": 1
+     },
++    "Temporal Upscaler (Linux)": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
+     "Testing System": {
+       "files": [
+         ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.kit.test-2.0.7+6312fa25.lx64.r.cp312/config/extension.toml"
+@@ -8345,19 +8381,13 @@
+       ],
+       "count": 1
+     },
+-    "The Intel XeSS runtime ships Windows binaries only; TAA-U and NIS remain available as fallbacks.": {
+-      "files": [
+-        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
+-      ],
+-      "count": 1
+-    },
+     "The Kit Main Window setup": {
+       "files": [
+         ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.kit.mainwindow-1.0.3+6312fa25/config/extension.toml"
+       ],
+       "count": 1
+     },
+-    "The NVIDIA RTX IO runtime is Windows-only; Linux uses asynchronous CPU asset loading.": {
++    "The Linux runtime uses the Aftermath library loaded by Kit, which writes the GPU crash dumps; dump writing has not been verified on Linux. VK_EXT_device_fault details are logged after a device loss.": {
+       "files": [
+         "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
+       ],
+@@ -8513,12 +8543,6 @@
+       ],
+       "count": 1
+     },
+-    "The public NVIDIA NGX SDK for Linux ships no DLSSNR headers or feature library.": {
+-      "files": [
+-        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
+-      ],
+-      "count": 1
+-    },
+     "The selected project does not exist at the given location.": {
+       "files": [
+         "sources/toolkit-remix/source/extensions/lightspeed.trex.home.widget/lightspeed/trex/home/widget/home_widget.py"
+@@ -9301,7 +9325,7 @@
+       "files": [
+         "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
+       ],
+-      "count": 13
++      "count": 8
+     },
+     "Uncheck selected paths": {
+       "files": [
+@@ -9442,6 +9466,12 @@
+       ],
+       "count": 1
+     },
++    "VK_NV_low_latency2 paces native Wayland/X11 swapchains; the Hydra viewport has no swapchain to pace.": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
++      ],
++      "count": 1
++    },
+     "Variable Name": {
+       "files": [
+         ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.graph.ui-2.10.3+110.0.0.lx64.r.cp312/omni/graph/ui/_impl/graph_variable_custom_layout.py"
+diff --git a/source/extensions/lightspeed.l10n/data/l10n/pl.json b/source/extensions/lightspeed.l10n/data/l10n/pl.json
+index 3f71237..d9b4b03 100644
+--- a/source/extensions/lightspeed.l10n/data/l10n/pl.json
++++ b/source/extensions/lightspeed.l10n/data/l10n/pl.json
+@@ -478,6 +478,8 @@
+     "Core funtionality to get and save recent projects": "Podstawowa funkcja pobierania i zapisywania ostatnich projektów",
+     "Core of Kit micro services framework.": "Rdzeń frameworka mikroserwisów Kit.",
+     "Could not determine texture type(s) or no textures found.": "Nie udało się ustalić typu tekstur lub nie znaleziono tekstur.",
++    "Crash dumps stay on this computer; nothing is uploaded unless you enable it (RTX_REMIX_ALLOW_UPLOADS=1).": "Zrzuty awarii zostają na tym komputerze; nic nie jest wysyłane, dopóki sam tego nie włączysz (RTX_REMIX_ALLOW_UPLOADS=1).",
++    "Crash reports": "Raporty awarii",
+     "Create": "Utwórz",
+     "Create Backdrop": "Utwórz tło",
+     "Create Compound": "Utwórz grupę",
+@@ -525,6 +527,7 @@
+     "DLSS Super Resolution": "DLSS – superrozdzielczość",
+     "DLSS Super Resolution Preset": "Preset DLSS Super Resolution",
+     "DLSS render resolution profile. Auto selects a profile from the output resolution and graphics preset.": "Profil rozdzielczości renderowania DLSS. Automatyczny wybiera profil na podstawie rozdzielczości wyjściowej i presetu grafiki.",
++    "DLSS-NR ships only Windows libraries (nvngx_dlssnr.dll); the Linux NGX core reports it as not found.": "DLSS-NR jest dostarczany wyłącznie jako biblioteki dla Windows (nvngx_dlssnr.dll); linuksowy rdzeń NGX zgłasza, że go nie znalazł.",
+     "Date": "Data",
+     "Date Modified": "Data modyfikacji",
+     "Date:": "Data:",
+@@ -807,6 +810,7 @@
+     "Gamepad Camera Control": "Sterowanie kamerą gamepadem",
+     "General Viewport Actions and Hotkeys": "Ogólne działania i skróty widoku 3D",
+     "Generated Frames": "Generowane klatki",
++    "Generated frames are presented by native Wayland/X11 swapchains (windowed demo); the Hydra viewport in the Toolkit has no swapchain to present them.": "Wygenerowane klatki są wyświetlane przez natywne łańcuchy wymiany Wayland/X11 (demo okienkowe); widok Hydra w Toolkicie nie ma łańcucha wymiany, w którym mógłby je pokazać.",
+     "Generic factory class used to manage plugins in a centralized way": "Ogólna klasa fabryki do scentralizowanego zarządzania wtyczkami",
+     "Generic pipeline framework — PipelineStep ABC, PipelineContext, PipelineItem": "Ogólny framework przetwarzania — PipelineStep ABC, PipelineContext, PipelineItem",
+     "GitHub": "GitHub",
+@@ -864,6 +868,7 @@
+     "Import menu": "Menu importu",
+     "Imported Layer...": "Zaimportowana warstwa…",
+     "In-process DDS encoding through the NVTT 3 C library.": "Kodowanie DDS w procesie za pomocą biblioteki NVTT 3.",
++    "Independent implementation": "Niezależna implementacja",
+     "Indirect Illumination": "Oświetlenie pośrednie",
+     "Indirect lighting integrator used by the HdRemix renderer.\nSwitches live without re-capturing the scene.": "Integrator oświetlenia pośredniego używany przez renderer HdRemix.\nPrzełącza się bez ponownego przechwytywania sceny.",
+     "Inertia For Other Movements": "Bezwładność pozostałych ruchów",
+@@ -877,6 +882,7 @@
+     "Installed Extensions: {}": "Zainstalowane rozszerzenia: {}",
+     "Integrate Indirect Illumination Mode": "Tryb integracji oświetlenia pośredniego",
+     "Intel XeSS": "Intel XeSS",
++    "Intel XeSS ships Windows binaries only. The XeSS slot runs an own temporal upscaler with the same inputs and presets; it is not XeSS and uses no neural network.": "Intel XeSS jest dostępny tylko jako biblioteki dla Windows. W miejscu XeSS działa własny skaler czasowy z tymi samymi danymi wejściowymi i presetami; to nie jest XeSS i nie korzysta z sieci neuronowej.",
+     "Invalid Layer": "Nieprawidłowa warstwa",
+     "Invalid Project Dependencies": "Nieprawidłowe zależności projektu",
+     "Invalid Selected Project": "Nieprawidłowy wybrany projekt",
+@@ -977,6 +983,7 @@
+     "Loading...": "Wczytywanie…",
+     "Local": "Lokalny",
+     "Local asset modifier settings and job submission for RTX Remix": "Lokalne ustawienia modyfikatorów zasobów i wysyłanie zadań dla RTX Remix",
++    "Local only": "Tylko lokalnie",
+     "Localizes the RTX Remix Toolkit interface from English into the languages shipped in data/l10n.": "Tłumaczy interfejs RTX Remix Toolkit z angielskiego na języki z katalogu data/l10n.",
+     "Locate File": "Wskaż plik",
+     "Lock": "Zablokuj",
+@@ -1130,6 +1137,7 @@
+     "NVTT Texture Compression": "Kompresja tekstur NVTT",
+     "Name": "Nazwa",
+     "Name of the archive member.": "Nazwa elementu archiwum.",
++    "Native Linux loader: GPU GDeflate decompression (VK_NV_memory_decompression) for verified data, CPU fallback.": "Natywny loader dla Linuksa: dekompresja GDeflate na GPU (VK_NV_memory_decompression) dla zweryfikowanych danych, w razie potrzeby na CPU.",
+     "Native NRD library: {}": "Natywna biblioteka NRD: {}",
+     "Native Texture Tools": "Natywne narzędzia tekstur",
+     "Native Windowed Demo (WSI)": "Natywne demo okienkowe (WSI)",
+@@ -1250,6 +1258,7 @@
+     "Override Material (Multiple ({}))": " Nadpisz materiał (wiele ({})) ",
+     "Override across project (applies to all cameras)": "Nadpisanie w całym projekcie (dotyczy wszystkich kamer)",
+     "Override output path": "Nadpisz ścieżkę wynikową",
++    "Own Vulkan implementation of the NRC interface (hash grid and neural network trained on the GPU), not NVIDIA's library; results differ. Requires float atomics in shaders.": "Własna implementacja interfejsu NRC w Vulkanie (siatka haszująca i sieć neuronowa trenowane na GPU), a nie biblioteka NVIDIA; wyniki się różnią. Wymaga atomowych operacji zmiennoprzecinkowych w shaderach.",
+     "Package Mod": "Spakuj mod",
+     "Package Mod for Release": "Spakuj mod do wydania",
+     "Package output path...": "Ścieżka wynikowa pakietu…",
+@@ -1457,6 +1466,7 @@
+     "Request timed out": "Przekroczono limit czasu żądania",
+     "Requests DLSS Frame Generation. On Linux the NGX feature library may load, but frame generation presentation is not wired into the Hydra viewport and stays disabled by the runtime.": "Żąda generowania klatek DLSS. W Linuksie biblioteka funkcji NGX może się załadować, ale prezentacja generowania klatek nie jest podłączona do viewportu Hydra i pozostaje wyłączona przez runtime.",
+     "Required": "Wymagane",
++    "Requires an NVIDIA RTX 40/50 GPU and libnvidia-ngx-dlssg.so.* next to HdRemix.so.": "Wymaga karty NVIDIA RTX z serii 40/50 i pliku libnvidia-ngx-dlssg.so.* obok HdRemix.so.",
+     "Requires an NVIDIA RTX 40/50 GPU and libnvidia-ngx-dlssg.so.*; presentation integration is Windows-only in this build.": "Wymaga karty NVIDIA RTX 40/50 i libnvidia-ngx-dlssg.so.*; integracja prezentacji w tej kompilacji jest tylko dla Windows.",
+     "Requires an NVIDIA RTX GPU, libnvidia-ngx.so.1 and libnvidia-ngx-dlss.so.* next to HdRemix.so.": "Wymaga karty NVIDIA RTX, biblioteki libnvidia-ngx.so.1 oraz libnvidia-ngx-dlss.so.* obok HdRemix.so.",
+     "Requires an NVIDIA RTX GPU, libnvidia-ngx.so.1 and libnvidia-ngx-dlssd.so.* next to HdRemix.so.": "Wymaga karty NVIDIA RTX, biblioteki libnvidia-ngx.so.1 oraz libnvidia-ngx-dlssd.so.* obok HdRemix.so.",
+@@ -1655,6 +1665,7 @@
+     "Tags for {} type": "Znaczniki typu {}",
+     "Tangents unlocked — click to lock.": "Styczne odblokowane — kliknij, aby zablokować.",
+     "Teleport selected prims to the center of the viewport. Use {} to teleport under the mouse cursor.": "Przenieś wybrane primy do środka widoku 3D. Użyj {}, aby przenieść pod kursor.",
++    "Temporal Upscaler (Linux)": "Skaler czasowy (Linux)",
+     "Testing System": "System testów",
+     "Tests Sampling Factor set to {}%": "Współczynnik próbkowania testów ustawiony na {}%",
+     "Text Editor": "Edytor tekstu",
+@@ -1669,6 +1680,7 @@
+     "The Hotkeys Core extension is a framework for creating, registering, and discovering hotkeys.": "Rozszerzenie Hotkeys Core to framework tworzenia, rejestrowania i wykrywania skrótów klawiszowych.",
+     "The Intel XeSS runtime ships Windows binaries only; TAA-U and NIS remain available as fallbacks.": "Runtime Intel XeSS jest dostarczany wyłącznie jako binaria dla Windows; TAA-U i NIS pozostają dostępne jako rozwiązania zastępcze.",
+     "The Kit Main Window setup": "Konfiguracja głównego okna Kit",
++    "The Linux runtime uses the Aftermath library loaded by Kit, which writes the GPU crash dumps; dump writing has not been verified on Linux. VK_EXT_device_fault details are logged after a device loss.": "Środowisko uruchomieniowe dla Linuksa korzysta z biblioteki Aftermath wczytanej przez Kit, która zapisuje zrzuty awarii GPU; zapisu zrzutów nie zweryfikowano na Linuksie. Po utracie urządzenia szczegóły VK_EXT_device_fault trafiają do dziennika.",
+     "The NVIDIA RTX IO runtime is Windows-only; Linux uses asynchronous CPU asset loading.": "Runtime NVIDIA RTX IO jest wyłącznie dla Windows; Linux używa asynchronicznego wczytywania zasobów przez CPU.",
+     "The Omniverse 3D UI Framework": "Framework interfejsu 3D Omniverse",
+     "The Omniverse Kit Resolver allows USD to work with files in Omniverse.": "Resolver Omniverse Kit umożliwia USD pracę z plikami w Omniverse.",
+@@ -1856,6 +1868,7 @@
+     "Utility to undo USD layer operations": "Narzędzie do cofania operacji na warstwach USD",
+     "Utility widget for choosing source layers in Remix edit-state filtering": "Widżet wyboru warstw źródłowych w filtrowaniu stanu edycji Remix",
+     "Utils helper for Lightspeed widgets": "Narzędzia pomocnicze widżetów Lightspeed",
++    "VK_NV_low_latency2 paces native Wayland/X11 swapchains; the Hydra viewport has no swapchain to pace.": "VK_NV_low_latency2 reguluje tempo natywnych łańcuchów wymiany Wayland/X11; widok Hydra nie ma łańcucha wymiany, którym mógłby sterować.",
+     "Value": "Wartość",
+     "Variable Name": "Nazwa zmiennej",
+     "Variable Properties": "Właściwości zmiennej",

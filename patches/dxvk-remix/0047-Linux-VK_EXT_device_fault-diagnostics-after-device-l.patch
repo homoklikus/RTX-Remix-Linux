@@ -1,0 +1,158 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Wed, 16 Dec 2026 12:43:25 +0100
+Subject: [PATCH 47/54] Linux: VK_EXT_device_fault diagnostics after device
+ loss
+
+Enables deviceFault when supported (vendor binary dumps stay off), and on
+VK_ERROR_DEVICE_LOST logs vkGetDeviceFaultInfoEXT description, faulting
+addresses and vendor codes before the Aftermath dump wait, and adds them to
+the local crash report context. Not exercised with a real device loss:
+GPU faults are not induced on the test machine.
+---
+ src/dxvk/dxvk_adapter.cpp   | 16 ++++++++++++++++
+ src/dxvk/dxvk_device_info.h |  1 +
+ src/dxvk/dxvk_extensions.h  |  1 +
+ src/dxvk/dxvk_queue.cpp     | 34 ++++++++++++++++++++++++++++++++++
+ src/vulkan/vulkan_loader.h  |  4 ++++
+ 5 files changed, 56 insertions(+)
+
+diff --git a/src/dxvk/dxvk_adapter.cpp b/src/dxvk/dxvk_adapter.cpp
+index bcedf7a..65b3d35 100644
+--- a/src/dxvk/dxvk_adapter.cpp
++++ b/src/dxvk/dxvk_adapter.cpp
+@@ -371,6 +371,7 @@ namespace dxvk {
+       &devExtensions.extFullScreenExclusive,
+       &devExtensions.extMemoryBudget,
+       &devExtensions.extMemoryPriority,
++      &devExtensions.extDeviceFault,
+       &devExtensions.extRobustness2,
+       &devExtensions.extShaderDemoteToHelperInvocation,
+       &devExtensions.extShaderStencilExport,
+@@ -636,6 +637,14 @@ namespace dxvk {
+       enabledFeatures.extMemoryPriority.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.extMemoryPriority);
+     }
+ 
++    // VK_EXT_device_fault: fault address/vendor information after a device loss (diagnostics only).
++    if (devExtensions.extDeviceFault) {
++      enabledFeatures.extDeviceFault.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT;
++      enabledFeatures.extDeviceFault.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.extDeviceFault);
++      enabledFeatures.extDeviceFault.deviceFault = m_deviceFeatures.extDeviceFault.deviceFault;
++      enabledFeatures.extDeviceFault.deviceFaultVendorBinary = VK_FALSE;
++    }
++
+     if (devExtensions.nvMemoryDecompression) {
+       enabledFeatures.nvMemoryDecompression = {};
+       enabledFeatures.nvMemoryDecompression.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_DECOMPRESSION_FEATURES_NV;
+@@ -1252,6 +1261,11 @@ namespace dxvk {
+       m_deviceFeatures.extMemoryPriority.pNext = std::exchange(m_deviceFeatures.core.pNext, &m_deviceFeatures.extMemoryPriority);
+     }
+ 
++    if (m_deviceExtensions.supports(VK_EXT_DEVICE_FAULT_EXTENSION_NAME)) {
++      m_deviceFeatures.extDeviceFault.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT;
++      m_deviceFeatures.extDeviceFault.pNext = std::exchange(m_deviceFeatures.core.pNext, &m_deviceFeatures.extDeviceFault);
++    }
++
+     if (m_deviceExtensions.supports(VK_KHR_PRESENT_ID_EXTENSION_NAME)) {
+       m_deviceFeatures.khrPresentId.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR;
+       m_deviceFeatures.khrPresentId.pNext = std::exchange(m_deviceFeatures.core.pNext, &m_deviceFeatures.khrPresentId);
+@@ -1395,6 +1409,8 @@ namespace dxvk {
+       "\n  extendedDynamicState                   : ", features.extExtendedDynamicState.extendedDynamicState ? "1" : "0",
+       "\n", VK_EXT_MEMORY_PRIORITY_EXTENSION_NAME,
+       "\n  memoryPriority                         : ", features.extMemoryPriority.memoryPriority ? "1" : "0",
++      "\n", VK_EXT_DEVICE_FAULT_EXTENSION_NAME,
++      "\n  deviceFault                            : ", features.extDeviceFault.deviceFault ? "1" : "0",
+       "\n", VK_EXT_ROBUSTNESS_2_EXTENSION_NAME,
+       "\n  robustBufferAccess2                    : ", features.extRobustness2.robustBufferAccess2 ? "1" : "0",
+       "\n  robustImageAccess2                     : ", features.extRobustness2.robustImageAccess2 ? "1" : "0",
+diff --git a/src/dxvk/dxvk_device_info.h b/src/dxvk/dxvk_device_info.h
+index d6dd91d..3b5040b 100644
+--- a/src/dxvk/dxvk_device_info.h
++++ b/src/dxvk/dxvk_device_info.h
+@@ -47,6 +47,7 @@ namespace dxvk {
+     VkPhysicalDeviceDepthClipEnableFeaturesEXT                extDepthClipEnable;
+     VkPhysicalDeviceExtendedDynamicStateFeaturesEXT           extExtendedDynamicState;
+     VkPhysicalDeviceMemoryPriorityFeaturesEXT                 extMemoryPriority;
++    VkPhysicalDeviceFaultFeaturesEXT                          extDeviceFault;
+     VkPhysicalDevicePresentIdFeaturesKHR                      khrPresentId;
+     VkPhysicalDeviceMemoryDecompressionFeaturesNV             nvMemoryDecompression;
+     VkPhysicalDeviceRobustness2FeaturesEXT                    extRobustness2;
+diff --git a/src/dxvk/dxvk_extensions.h b/src/dxvk/dxvk_extensions.h
+index d3f03f7..e43bcef 100644
+--- a/src/dxvk/dxvk_extensions.h
++++ b/src/dxvk/dxvk_extensions.h
+@@ -310,6 +310,7 @@ namespace dxvk {
+     DxvkExt extFullScreenExclusive            = { VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME,              DxvkExtMode::Optional };
+     DxvkExt extMemoryBudget                   = { VK_EXT_MEMORY_BUDGET_EXTENSION_NAME,                      DxvkExtMode::Passive  };
+     DxvkExt extMemoryPriority                 = { VK_EXT_MEMORY_PRIORITY_EXTENSION_NAME,                    DxvkExtMode::Optional };
++    DxvkExt extDeviceFault                    = { VK_EXT_DEVICE_FAULT_EXTENSION_NAME,                       DxvkExtMode::Optional };
+     DxvkExt extRobustness2                    = { VK_EXT_ROBUSTNESS_2_EXTENSION_NAME,                       DxvkExtMode::Optional };
+     DxvkExt extShaderDemoteToHelperInvocation = { VK_EXT_SHADER_DEMOTE_TO_HELPER_INVOCATION_EXTENSION_NAME, DxvkExtMode::Optional };
+     DxvkExt extShaderStencilExport            = { VK_EXT_SHADER_STENCIL_EXPORT_EXTENSION_NAME,              DxvkExtMode::Optional };
+diff --git a/src/dxvk/dxvk_queue.cpp b/src/dxvk/dxvk_queue.cpp
+index ad03ebe..15a7d69 100644
+--- a/src/dxvk/dxvk_queue.cpp
++++ b/src/dxvk/dxvk_queue.cpp
+@@ -402,6 +402,39 @@ namespace dxvk {
+     }
+   }
+ 
++  // VK_EXT_device_fault: what the driver reports about the fault (addresses,
++  // vendor fault codes). Logged and added to the crash report context.
++  static void reportDeviceFault(DxvkDevice* device) {
++    if (!device->extensions().extDeviceFault || !device->features().extDeviceFault.deviceFault) {
++      Logger::info("VK_EXT_device_fault: not enabled on this device");
++      return;
++    }
++    const Rc<vk::DeviceFn>& vkd = device->vkd();
++    VkDeviceFaultCountsEXT counts = { VK_STRUCTURE_TYPE_DEVICE_FAULT_COUNTS_EXT };
++    if (vkd->vkGetDeviceFaultInfoEXT(vkd->device(), &counts, nullptr) != VK_SUCCESS) {
++      Logger::warn("VK_EXT_device_fault: vkGetDeviceFaultInfoEXT (counts) failed");
++      return;
++    }
++    std::vector<VkDeviceFaultAddressInfoEXT> addresses(counts.addressInfoCount);
++    std::vector<VkDeviceFaultVendorInfoEXT> vendor(counts.vendorInfoCount);
++    VkDeviceFaultInfoEXT info = { VK_STRUCTURE_TYPE_DEVICE_FAULT_INFO_EXT };
++    info.pAddressInfos = addresses.empty() ? nullptr : addresses.data();
++    info.pVendorInfos = vendor.empty() ? nullptr : vendor.data();
++    counts.vendorBinarySize = 0;
++    const VkResult r = vkd->vkGetDeviceFaultInfoEXT(vkd->device(), &counts, &info);
++    std::string text = str::format("description: ", info.description, "\n");
++    for (const auto& a : addresses) {
++      text += str::format("address type ", uint32_t(a.addressType), " at 0x", std::hex, a.reportedAddress,
++                          " precision 0x", a.addressPrecision, std::dec, "\n");
++    }
++    for (const auto& v : vendor) {
++      text += str::format("vendor fault: ", v.description, " code 0x", std::hex, v.vendorFaultCode,
++                          " data 0x", v.vendorFaultData, std::dec, "\n");
++    }
++    Logger::err(str::format("VK_EXT_device_fault (", r == VK_SUCCESS ? "complete" : "incomplete", "):\n", text));
++    sentry::setContext("vulkan_device_fault", text);
++  }
++
+   void DxvkSubmissionQueue::handleDeviceLost() {
+     // Both the submit and finish threads can observe a fatal queue error. Only the first one performs
+     // crash handling. Any other thread blocks here until the process is terminated below.
+@@ -427,6 +460,7 @@ namespace dxvk {
+     DxvkMemoryDiagnostics::get().publishToCrashReporting(memoryReport);
+     sentry::setTag("memory_vram_exhausted_recent", memoryExhausted ? "true" : "false");
+ 
++    reportDeviceFault(m_device);
+     waitForAftermathDump();
+     // Capture/upload the GPU crash (no-op if Sentry is inactive) before tearing down.
+     sentry::processPendingGpuCrashReports(memoryExhausted);
+diff --git a/src/vulkan/vulkan_loader.h b/src/vulkan/vulkan_loader.h
+index aecc628..7a7c2de 100644
+--- a/src/vulkan/vulkan_loader.h
++++ b/src/vulkan/vulkan_loader.h
+@@ -339,6 +339,10 @@ namespace dxvk::vk {
+     VULKAN_FN(vkCmdPipelineBarrier2KHR);
+     #endif
+ 
++    #ifdef VK_EXT_device_fault
++    VULKAN_FN(vkGetDeviceFaultInfoEXT);
++    #endif
++
+     #ifdef VK_EXT_opacity_micromap
+     VULKAN_FN(vkCreateMicromapEXT);
+     VULKAN_FN(vkDestroyMicromapEXT);

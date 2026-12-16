@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RTX Remix Linux port <port@localhost>
+Date: Wed, 16 Dec 2026 12:19:43 +0100
+Subject: [PATCH 18/19] Linux: flux Sentry telemetry off by default
+
+On linux-x86_64 omni.flux.telemetry.core starts disabled; users opt in with
+--/exts/omni.flux.telemetry.core/enabled=true. Kernel privacy settings are
+set by the Linux launcher.
+---
+ source/apps/lightspeed.app.trex.kit | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/source/apps/lightspeed.app.trex.kit b/source/apps/lightspeed.app.trex.kit
+index 7a1655d..eae2cd9 100644
+--- a/source/apps/lightspeed.app.trex.kit
++++ b/source/apps/lightspeed.app.trex.kit
+@@ -34,6 +34,14 @@ This experience regroup all extensions shared between all NVIDIA RTX Remix exper
+ ################################
+ app.name = "RTX Remix"
+ 
++# Linux port: privacy by default. The Sentry telemetry of
++# omni.flux.telemetry.core does not start unless the user opts in
++# (--/exts/omni.flux.telemetry.core/enabled=true). Kernel settings (crash
++# dump upload URL, Omniverse privacy consent) are overridden on the command
++# line by tools/run-toolkit.sh because Kit applies them after the app file.
++[settings."filter:platform"."linux-x86_64"]
++exts."omni.flux.telemetry.core".enabled = false
++
+ [settings.app.window]
+ title = "NVIDIA RTX Remix"
+ iconPath = "${lightspeed.trex.app.resources}/data/icons/nvidia-rtx-remix-icon-dbp-256.ico"

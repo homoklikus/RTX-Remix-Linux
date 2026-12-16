@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Wed, 16 Dec 2026 21:52:39 +0100
+Subject: [PATCH 51/54] Linux: correct VK_STRUCTURE_TYPE_SET_PRESENT_CONFIG_NV
+ fallback (present metering)
+
+The structure type of VK_NV_present_metering is a beta enum value
+(1000613000, only with VK_ENABLE_BETA_EXTENSIONS). The fallback added for the
+native build used 1000301000 (VK_ATTACHMENT_STORE_OP_NONE), so the DLFG
+presenter chained a structure the driver could not recognise and hardware
+present metering was never actually requested on Linux. The native build now
+defines VK_ENABLE_BETA_EXTENSIONS like upstream meson.build; the fallback keeps
+the correct value for translation units built without it. Found by the
+validation layer (VUID-VkPresentInfoKHR-pNext-pNext).
+---
+ src/vulkan/vulkan_loader.h | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/src/vulkan/vulkan_loader.h b/src/vulkan/vulkan_loader.h
+index 7a7c2de..20d5729 100644
+--- a/src/vulkan/vulkan_loader.h
++++ b/src/vulkan/vulkan_loader.h
+@@ -36,8 +36,13 @@
+ #endif
+ #include <vulkan/vulkan.h>
+ 
+-#ifndef VK_STRUCTURE_TYPE_SET_PRESENT_CONFIG_NV
+-#define VK_STRUCTURE_TYPE_SET_PRESENT_CONFIG_NV static_cast<VkStructureType>(1000301000)
++// VK_NV_present_metering: the structure is declared unconditionally, but its
++// VkStructureType value only with VK_ENABLE_BETA_EXTENSIONS. Without beta
++// extensions it is defined here with the header's value, 1000613000 (the
++// earlier fallback used 1000301000, an unrelated value, so the driver never saw
++// the present metering request).
++#ifndef VK_ENABLE_BETA_EXTENSIONS
++#define VK_STRUCTURE_TYPE_SET_PRESENT_CONFIG_NV static_cast<VkStructureType>(1000613000)
+ #endif
+ 
+ #define VULKAN_FN(name) \
