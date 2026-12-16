@@ -1,0 +1,15 @@
+{
+  "Crash dumps stay on this computer; nothing is uploaded unless you enable it (RTX_REMIX_ALLOW_UPLOADS=1).": "Zrzuty awarii zostają na tym komputerze; nic nie jest wysyłane, dopóki sam tego nie włączysz (RTX_REMIX_ALLOW_UPLOADS=1).",
+  "Crash reports": "Raporty awarii",
+  "DLSS-NR ships only Windows libraries (nvngx_dlssnr.dll); the Linux NGX core reports it as not found.": "DLSS-NR jest dostarczany wyłącznie jako biblioteki dla Windows (nvngx_dlssnr.dll); linuksowy rdzeń NGX zgłasza, że go nie znalazł.",
+  "Generated frames are presented by native Wayland/X11 swapchains (windowed demo); the Hydra viewport in the Toolkit has no swapchain to present them.": "Wygenerowane klatki są wyświetlane przez natywne łańcuchy wymiany Wayland/X11 (demo okienkowe); widok Hydra w Toolkicie nie ma łańcucha wymiany, w którym mógłby je pokazać.",
+  "Independent implementation": "Niezależna implementacja",
+  "Intel XeSS ships Windows binaries only. The XeSS slot runs an own temporal upscaler with the same inputs and presets; it is not XeSS and uses no neural network.": "Intel XeSS jest dostępny tylko jako biblioteki dla Windows. W miejscu XeSS działa własny skaler czasowy z tymi samymi danymi wejściowymi i presetami; to nie jest XeSS i nie korzysta z sieci neuronowej.",
+  "Local only": "Tylko lokalnie",
+  "Native Linux loader: GPU GDeflate decompression (VK_NV_memory_decompression) for verified data, CPU fallback.": "Natywny loader dla Linuksa: dekompresja GDeflate na GPU (VK_NV_memory_decompression) dla zweryfikowanych danych, w razie potrzeby na CPU.",
+  "Own Vulkan implementation of the NRC interface (hash grid and neural network trained on the GPU), not NVIDIA's library; results differ. Requires float atomics in shaders.": "Własna implementacja interfejsu NRC w Vulkanie (siatka haszująca i sieć neuronowa trenowane na GPU), a nie biblioteka NVIDIA; wyniki się różnią. Wymaga atomowych operacji zmiennoprzecinkowych w shaderach.",
+  "Requires an NVIDIA RTX 40/50 GPU and libnvidia-ngx-dlssg.so.* next to HdRemix.so.": "Wymaga karty NVIDIA RTX z serii 40/50 i pliku libnvidia-ngx-dlssg.so.* obok HdRemix.so.",
+  "Temporal Upscaler (Linux)": "Skaler czasowy (Linux)",
+  "The Linux runtime uses the Aftermath library loaded by Kit, which writes the GPU crash dumps; dump writing has not been verified on Linux. VK_EXT_device_fault details are logged after a device loss.": "Środowisko uruchomieniowe dla Linuksa korzysta z biblioteki Aftermath wczytanej przez Kit, która zapisuje zrzuty awarii GPU; zapisu zrzutów nie zweryfikowano na Linuksie. Po utracie urządzenia szczegóły VK_EXT_device_fault trafiają do dziennika.",
+  "VK_NV_low_latency2 paces native Wayland/X11 swapchains; the Hydra viewport has no swapchain to pace.": "VK_NV_low_latency2 reguluje tempo natywnych łańcuchów wymiany Wayland/X11; widok Hydra nie ma łańcucha wymiany, którym mógłby sterować."
+}

@@ -125,19 +125,30 @@ def _check_gpu_and_features(problems: list[str]) -> None:
     statuses = {status.identifier: status for status in get_feature_statuses(gpu)}
     expected_ids = {
         "nrd", "dlss_sr", "dlss_rr", "dlss_fg", "dlss_nr", "reflex",
-        "nrc", "rtxio", "aftermath", "xess", "gpu_sharing", "textures", "wsi",
+        "nrc", "rtxio", "aftermath", "xess", "crash_reports", "gpu_sharing", "textures", "wsi",
     }
     missing = expected_ids - set(statuses)
     if missing:
         problems.append(f"missing feature statuses: {sorted(missing)}")
+    states = {"Available", "Partial", "Unavailable", "Independent implementation", "Local only"}
     for status in statuses.values():
-        if status.state not in {"Available", "Partial", "Unavailable"}:
+        if status.state not in states:
             problems.append(f"invalid feature state {status.state!r} for {status.identifier}")
         if not status.detail:
             problems.append(f"feature {status.identifier} has no reason/detail")
-    for unavailable in ("dlss_nr", "nrc", "reflex", "rtxio", "aftermath", "xess"):
-        if statuses[unavailable].state != "Unavailable":
-            problems.append(f"{unavailable} should be Unavailable in the native Linux runtime")
+    # Stage 5: what the native Linux runtime really provides (see the compatibility report).
+    expected_states = {
+        "dlss_nr": "Unavailable",
+        "nrc": "Independent implementation",
+        "xess": "Independent implementation",
+        "rtxio": "Independent implementation",
+        "reflex": "Partial",
+        "aftermath": "Partial",
+        "crash_reports": "Local only",
+    }
+    for identifier, state in expected_states.items():
+        if statuses[identifier].state != state:
+            problems.append(f"{identifier} should be {state!r} in the native Linux runtime, is {statuses[identifier].state!r}")
 
 
 def _check_l10n(problems: list[str]) -> None:
@@ -153,6 +164,10 @@ def _check_l10n(problems: list[str]) -> None:
         "DLSS Ray Reconstruction",
         "NRD (Real-time)",
         "Unavailable",
+        "Independent implementation",
+        "Local only",
+        "Temporal Upscaler (Linux)",
+        "Crash reports",
     ]
     for text in required:
         if text not in en:

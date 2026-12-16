@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Buduje i weryfikuje katalogi tłumaczeń RTX Remix z plików批次.
+"""Buduje i weryfikuje katalogi tłumaczeń RTX Remix z plików partii (batches).
 
 Pliki źródłowe tłumaczeń leżą w `tools/l10n/batches/*.json` (para
 „tekst angielski → tekst polski”). Skrypt scala je, sprawdza placeholdery
@@ -30,7 +30,7 @@ _PLACEHOLDER = re.compile(r"\{[A-Za-z0-9_]*\}|%[sdifr]|\$\{[^}]+\}")
 
 
 def load_batches() -> dict[str, str]:
-    """Scala wszystkie pliki批次 w jeden słownik tłumaczeń."""
+    """Scala wszystkie pliki partii w jeden słownik tłumaczeń."""
     merged: dict[str, str] = {}
     for path in sorted(BATCHES_DIR.glob("*.json")):
         data = json.loads(path.read_text(encoding="utf-8"))
