@@ -443,9 +443,20 @@ std::vector<float> fillScenario(Harness& h, Scenario sc, std::mt19937& rng, std:
     case Scenario::Direct:
     case Scenario::Reset:
     case Scenario::LearnIrradiance:
-      // Two vertices: radiance gathered at vertex 0 is f, the path then leaves the scene.
-      verts[base + 0] = makeVertex(s0, f, zero);
-      verts[base + 1] = makeVertex(randomSample(rng), zero, zero);
+      // Two vertices: radiance gathered at vertex 0 is f, the path then leaves
+      // the scene after vertex 1. As the path tracer writes it, the radiance of
+      // the last vertex of an exited path includes what its escaping ray
+      // brought back, i.e. it is that vertex's reflected radiance estimate, and
+      // the cache trains on it when direct lighting is included: vertex 1
+      // therefore carries the field's own value at its position (a zero there
+      // would contradict the field).
+      {
+        Sample s1 = randomSample(rng);
+        float f1[3];
+        field(s1, f1);
+        verts[base + 0] = makeVertex(s0, f, zero);
+        verts[base + 1] = makeVertex(s1, f1, zero);
+      }
       pi.packedData = 2 | flagExited;
       break;
     case Scenario::Indirect: {

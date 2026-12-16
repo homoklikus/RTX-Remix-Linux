@@ -1,0 +1,8 @@
+# LeakSanitizer suppressions for allocations made by system libraries and the
+# NVIDIA driver (not attributable to RTX Remix code). Used by the sanitizer runs
+# of the native tests; leaks in project code are never suppressed here.
+leak:libdbus-1.so
+leak:libdrm.so
+leak:libnvidia-
+leak:libvulkan.so
+leak:libGLX_nvidia
