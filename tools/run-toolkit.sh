@@ -63,6 +63,24 @@ if [[ -z "${RTX_REMIX_RTXIO_TOOLS_DIR:-}" && -x "$RTX_REMIX_DATA_DIR/native/rtxi
     export RTX_REMIX_RTXIO_TOOLS_DIR="$RTX_REMIX_DATA_DIR/native/rtxio-tools/bin"
 fi
 
+# Prywatność domyślnie: zrzuty awarii Kit zostają lokalnie (pusty URL wysyłki),
+# zgody Omniverse na dane wydajnościowe/użycia są wyłączone. Użytkownik może
+# świadomie włączyć wysyłkę: RTX_REMIX_ALLOW_UPLOADS=1 (wtedy obowiązują
+# ustawienia Kit / privacy.toml).
+_PRIVACY_ARGS=()
+if [[ "${RTX_REMIX_ALLOW_UPLOADS:-0}" != "1" ]]; then
+    _PRIVACY_ARGS=(
+        "--/crashreporter/url="
+        --/crashreporter/skipOldDumpUpload=true
+        --/crashreporter/preserveDump=true
+        --/crashreporter/gatherUserStory=false
+        --/privacy/performance=false
+        --/privacy/usage=false
+        --/privacy/personalization=false
+        --/telemetry/enableAnonymousData=false
+    )
+fi
+
 # Tryb headless zamyka aplikację jedną klatką po starcie, chyba że uruchamiamy skrypt
 # (--exec), który ma dokończyć pracę i sam wywołać zamknięcie.
 _has_exec=0
@@ -73,7 +91,7 @@ for _arg in "$@"; do
 done
 
 if ((_headless)) && ((_has_exec == 0)); then
-    exec "./$_APP_NAME" --no-window --/app/quitAfter=1 "${_FONT_ARG[@]}" "$@"
+    exec "./$_APP_NAME" --no-window --/app/quitAfter=1 "${_FONT_ARG[@]}" "${_PRIVACY_ARGS[@]}" "$@"
 fi
 
-exec "./$_APP_NAME" "${_FONT_ARG[@]}" "$@"
+exec "./$_APP_NAME" "${_FONT_ARG[@]}" "${_PRIVACY_ARGS[@]}" "$@"

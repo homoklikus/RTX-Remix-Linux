@@ -54,6 +54,14 @@ DEFS+=(-DWITH_GDEFLATE_CPU)
 # RTX IO loader (rtx.io.enabled): Linux backend rtx_io_linux.cpp, GPU
 # decompression through VK_NV_memory_decompression, CPU decoding otherwise.
 DEFS+=(-DWITH_RTXIO)
+# Crash reports (util_sentry_linux.cpp): sentry-native 0.15.3, breakpad backend,
+# no network transport; built by build_sentry_native.sh.
+SENTRY_OUT="$ROOT/.data/native/sentry-native"
+if [[ ! -f "$SENTRY_OUT/lib/libsentry.a" ]]; then
+  "$_SCRIPT_DIR/build_sentry_native.sh"
+fi
+INC+=(-I"$SENTRY_OUT/include")
+DEFS+=(-DSENTRY_API=)
 # Aftermath na Linuksie: oficjalne naglowki rtx-remix-aftermath (packman,
 # .data/deps/aftermath-headers). Biblioteka nie jest dolaczana; runtime uzywa
 # kopii juz zaladowanej w procesie (Kit) albo wskazanej w RTX_AFTERMATH_LIB.

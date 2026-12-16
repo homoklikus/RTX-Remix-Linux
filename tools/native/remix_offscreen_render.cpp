@@ -871,6 +871,15 @@ int main(int argc, char** argv) {
       // jest wazna tylko dla biezacego numeru klatki.
       device->incrementPresentCount();
 
+      // OFFSCREEN_TEST_CPU_CRASH=N: deliberate CPU crash (SIGSEGV) at frame N, to
+      // test local crash reports. CPU only; nothing touches the GPU state.
+      if (const char* crashAt = std::getenv("OFFSCREEN_TEST_CPU_CRASH")) {
+        if (frame == uint32_t(std::atoi(crashAt))) {
+          std::printf("OFFSCREEN_TEST_CPU_CRASH: raising SIGSEGV at frame %u\n", frame);
+          std::fflush(stdout);
+          *static_cast<volatile int*>(nullptr) = 0;
+        }
+      }
       if (const char* orbit = std::getenv("OFFSCREEN_CAMERA_ORBIT"))
         g_cameraOrbit = float(frame) * float(std::atof(orbit)) * 3.14159265f / 180.f;
       if (!setupCamera(scene, float(width), float(height), alternateCamera)) {
