@@ -109,8 +109,10 @@ resident memory at start 3.3–3.7 GB), so no leak in the application builds up 
 
 The RTX Remix runtime alone (the offscreen test renderer: one process, one
 `VkDevice`, no Kit, no second device, synchronous pipeline compilation) crashed
-once in 32 start-ups of a render regression run, a few hundred milliseconds
-after device creation, while the first pipelines were compiled:
+twice on 16 Dec 2026 (once in 32 start-ups of a render regression run, once
+during a bisect build's first render), each time a few hundred milliseconds
+after device creation while the first pipelines were compiled, with the same
+stack:
 
 ```
 #0  libnvidia-eglcore.so.620.70.10 + 0xd5441d
