@@ -51,6 +51,17 @@ DEFS=(-DNOMINMAX -D_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR -DNDEBUG)
 # Jak w build_dxvk_native.sh: RTX IO GDeflate na CPU.
 INC+=(-I"$ROOT/.data/src/DirectStorage/GDeflate/3rdparty/libdeflate")
 DEFS+=(-DWITH_GDEFLATE_CPU)
+# RTX IO loader (rtx.io.enabled): Linux backend rtx_io_linux.cpp, GPU
+# decompression through VK_NV_memory_decompression, CPU decoding otherwise.
+DEFS+=(-DWITH_RTXIO)
+# Aftermath na Linuksie: oficjalne naglowki rtx-remix-aftermath (packman,
+# .data/deps/aftermath-headers). Biblioteka nie jest dolaczana; runtime uzywa
+# kopii juz zaladowanej w procesie (Kit) albo wskazanej w RTX_AFTERMATH_LIB.
+AFTERMATH_INC="$ROOT/.data/deps/aftermath-headers/include"
+if [[ -f "$AFTERMATH_INC/GFSDK_Aftermath_GpuCrashDump.h" ]]; then
+  INC+=(-I"$AFTERMATH_INC")
+  DEFS+=(-DDXVK_AFTERMATH_LINUX)
+fi
 SIMD=("${NATIVE_ARCH_FLAGS[@]}")
 SAN_FLAGS=()
 if [[ "${NATIVE_SANITIZE:-0}" != "0" && "${NATIVE_SANITIZE:-0}" != "false" && -n "${NATIVE_SANITIZE:-}" ]]; then

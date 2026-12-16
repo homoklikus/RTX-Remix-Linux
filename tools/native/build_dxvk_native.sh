@@ -70,6 +70,17 @@ if [[ ! -f "$GDEFLATE_OUT/libgdeflate.a" ]]; then
 fi
 INC+=(-I"$ROOT/.data/src/DirectStorage/GDeflate/3rdparty/libdeflate")
 DEFS+=(-DWITH_GDEFLATE_CPU)
+# RTX IO loader (rtx.io.enabled): Linux backend rtx_io_linux.cpp, GPU
+# decompression through VK_NV_memory_decompression, CPU decoding otherwise.
+DEFS+=(-DWITH_RTXIO)
+# Aftermath na Linuksie: oficjalne naglowki rtx-remix-aftermath (packman,
+# .data/deps/aftermath-headers). Biblioteka nie jest dolaczana; runtime uzywa
+# kopii juz zaladowanej w procesie (Kit) albo wskazanej w RTX_AFTERMATH_LIB.
+AFTERMATH_INC="$ROOT/.data/deps/aftermath-headers/include"
+if [[ -f "$AFTERMATH_INC/GFSDK_Aftermath_GpuCrashDump.h" ]]; then
+  INC+=(-I"$AFTERMATH_INC")
+  DEFS+=(-DDXVK_AFTERMATH_LINUX)
+fi
 CXXFLAGS=(-std=c++17 -fPIC -O2 -g -w -Wno-changes-meaning "${SAN_FLAGS[@]}" -include "$SRC/src/util/platform/win32_compat.h" "${INC[@]}" "${DEFS[@]}" "${SIMD[@]}")
 # Kod portu (pliki *_linux*, posix, inotify, hdremix-linux) jest kompilowany z
 # ostrzezeniami (audyt W6); kod upstream pisany pod MSVC zostaje z -w.
@@ -92,6 +103,7 @@ EXCLUDED=(
   "src/dxvk/rtx_render/rtx_visible_set_exporter.cpp" # Win32 window classes
   "src/dxvk/rtx_render/rtx_system_info.cpp"          # RtlGetVersion/Windows
   "src/dxvk/rtx_render/rtx_reflex.cpp"               # NVIDIA Reflex (NvLL)
+  "src/dxvk/rtx_render/rtx_io.cpp"                   # rtxio.dll (zastapione przez rtx_io_linux.cpp)
   "src/dxvk/rtx_render/rtx_file_watch.cpp"           # ReadDirectoryChangesW (zastapione przez inotify)
   "src/dxvk/rtx_render/rtx_gpu_profile.cpp"          # NVAPI
   "src/dxvk/platform/dxvk_win32_exts.cpp"           # Win32 WSI (zastapione przez Linux offscreen)
@@ -106,7 +118,6 @@ EXCLUDED=(
   "src/dxvk/imgui/implot_demo.cpp"                   # demo UI
   "src/util/com/com_guid.cpp"                        # DXGI/D3D11 COM
   "src/util/com/com_private_data.cpp"                # DXGI/D3D11 COM
-  "src/util/util_aftermath.cpp"                      # Aftermath (Windows, zastapione)
   "src/util/util_gdi.cpp"                            # GDI (Windows)
   "src/util/util_luid.cpp"                           # LUID (Windows)
   "src/util/util_messagechannel.cpp"                 # okna Win32
@@ -116,6 +127,11 @@ EXCLUDED=(
   "src/util/util_window.cpp"                         # okna Win32
   "src/vulkan/vulkan_presenter.cpp"                  # WSI Win32 (zastapione przez wersje Linux)
 )
+
+# Bez naglowkow Aftermath budowana jest zaslepka util_aftermath_linux.cpp.
+if [[ ! " ${DEFS[*]} " == *" -DDXVK_AFTERMATH_LINUX "* ]]; then
+  EXCLUDED+=("src/util/util_aftermath.cpp" "src/util/util_aftermath_loader_linux.cpp")
+fi
 
 is_excluded() {
   local f="$1"
