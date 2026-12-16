@@ -27,7 +27,7 @@ if [[ "${NATIVE_SANITIZE:-0}" != "0" && "${NATIVE_SANITIZE:-0}" != "false" && -n
   unset _san
 fi
 OBJ="$OUT/obj"
-SHADERS="$ROOT/.data/native/dxvk-shaders"
+SHADERS="${NATIVE_SHADERS_DIR:-$ROOT/.data/native/dxvk-shaders}"  # NATIVE_SHADERS_DIR: alternative shader headers (native Slang build)
 
 mkdir -p "$OBJ"
 
@@ -81,6 +81,16 @@ if [[ ! -f "$SENTRY_OUT/lib/libsentry.a" ]]; then
 fi
 INC+=(-I"$SENTRY_OUT/include")
 DEFS+=(-DSENTRY_API=)
+# OpenXR (dxvk_openxr_linux.cpp): headers of the Khronos OpenXR SDK 1.1.65
+# (Apache-2.0); the loader is opened at run time (libopenxr_loader.so.1).
+OPENXR_INC="$ROOT/.data/tools/openxr-sdk-1.1.65/include"
+if [[ -f "$OPENXR_INC/openxr/openxr_platform.h" ]]; then
+  INC+=(-I"$OPENXR_INC")
+  DEFS+=(-DDXVK_OPENXR_LINUX)
+else
+  echo "UWAGA: brak naglowkow OpenXR ($OPENXR_INC) - dostawca rozszerzen OpenXR pominiety" >&2
+  OPENXR_MISSING=1
+fi
 # Aftermath na Linuksie: oficjalne naglowki rtx-remix-aftermath (packman,
 # .data/deps/aftermath-headers). Biblioteka nie jest dolaczana; runtime uzywa
 # kopii juz zaladowanej w procesie (Kit) albo wskazanej w RTX_AFTERMATH_LIB.
@@ -142,6 +152,10 @@ EXCLUDED=(
 # Bez naglowkow Aftermath budowana jest zaslepka util_aftermath_linux.cpp.
 if [[ ! " ${DEFS[*]} " == *" -DDXVK_AFTERMATH_LINUX "* ]]; then
   EXCLUDED+=("src/util/util_aftermath.cpp" "src/util/util_aftermath_loader_linux.cpp")
+fi
+
+if [[ -n "${OPENXR_MISSING:-}" ]]; then
+  EXCLUDED+=("src/dxvk/dxvk_openxr_linux.cpp")
 fi
 
 is_excluded() {

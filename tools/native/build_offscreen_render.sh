@@ -29,7 +29,7 @@ INC=(
   -I"$SRC/submodules/nvapi" -I"$SRC/src/tracy"
   -I"$_ROOT/.data/src/OpenUSD-25.11" -I"$_ROOT/.data/src/oneTBB-2021.13.0/include"
   -I"$_ROOT/sources/nrd/Include" -I"$USD_CONFIG_INC"
-  -I"$OUT" -I"$_ROOT/.data/native/dxvk-shaders" -I"$_ROOT/.data/native/dxvk-fonts"
+  -I"$OUT" -I"${NATIVE_SHADERS_DIR:-$_ROOT/.data/native/dxvk-shaders}" -I"$_ROOT/.data/native/dxvk-fonts"
   -I"$_ROOT/.data/native/dxvk-mdl"
 )
 SAN_FLAGS=()

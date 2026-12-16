@@ -1,0 +1,20 @@
+diff --git a/source/slang/semantic-checking/slang-check-decl.cpp b/source/slang/semantic-checking/slang-check-decl.cpp
+index 1ad2bc0..86dd56a 100644
+--- a/source/slang/semantic-checking/slang-check-decl.cpp
++++ b/source/slang/semantic-checking/slang-check-decl.cpp
+@@ -13396,8 +13396,14 @@ void SemanticsDeclBasesVisitor::visitStructDecl(StructDecl* decl)
+     //
+     SLANG_OUTER_SCOPE_CONTEXT_DECL_RAII(this, decl);
+ 
+-    Index inheritanceClauseCounter = 0;
++    // Checking a base can add members to `decl` (its member list may grow and
++    // reallocate), so iterate over a snapshot of the inheritance clauses.
++    List<InheritanceDecl*> inheritanceDecls;
+     for (auto inheritanceDecl : decl->getMembersOfType<InheritanceDecl>())
++        inheritanceDecls.add(inheritanceDecl);
++
++    Index inheritanceClauseCounter = 0;
++    for (auto inheritanceDecl : inheritanceDecls)
+     {
+         Index inheritanceClauseIndex = inheritanceClauseCounter++;
+ 

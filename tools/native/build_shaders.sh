@@ -10,6 +10,13 @@
 # i czasteczek (z -zero-initialize) albo bledem E56003 (bez niej). Ten sam
 # kompilator co na Windows daje identyczny SPIR-V. Inny kompilator: SLANGC=...
 #
+# Etap 5: natywny kompilator - publiczny Slang 2026.24.1 z poprawka bledu
+# (tools/native/patches/slang-2026.24.1-struct-bases-snapshot.patch, przyczyna
+# SIGSEGV powyzej) budowany przez tools/native/build_slang_native.sh:
+#   SLANGC="$(tools/native/build_slang_native.sh --print-path)" \
+#   NATIVE_SHADERS_DIR=.data/native/dxvk-shaders-slang-native tools/native/build_shaders.sh
+# Wine pozostaje domyslne do czasu pelnej weryfikacji natywnego SPIR-V.
+#
 # Wymagania:
 #   - pakiet rtx-remix-slang pobrany do .data/tools/slang-pkg
 #     (packman install rtx-remix-slang slang-2025.10.4-39-g496fab196-win64-remix)
@@ -19,9 +26,10 @@ set -euo pipefail
 
 _ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 SRC="$_ROOT/sources/dxvk-remix"
-OUT="$_ROOT/.data/native/dxvk-shaders"
+OUT="${NATIVE_SHADERS_DIR:-$_ROOT/.data/native/dxvk-shaders}"
 
-if [[ ! -x "$_ROOT/.data/tools/slang-pkg/slangc.exe" ]]; then
+# SLANGC=<native slangc> (np. z tools/native/build_slang_native.sh) pomija Wine.
+if [[ -z "${SLANGC:-}" && ! -x "$_ROOT/.data/tools/slang-pkg/slangc.exe" ]]; then
   echo "Brak kompilatora Slang: .data/tools/slang-pkg/slangc.exe" >&2
   echo "Pobierz: bash $SRC/scripts-common/packman/packman install -l ... rtx-remix-slang slang-2025.10.4-39-g496fab196-win64-remix" >&2
   exit 1
