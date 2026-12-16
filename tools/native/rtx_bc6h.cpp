@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <thread>
 #include <vector>
@@ -113,15 +114,69 @@ std::vector<uint8_t> encodeLevel(const Level& level) {
   return out;
 }
 
+// Decodes mip 0 of a BC6H_UF16/SF16 DX10 DDS to an RGBAF32 file (used by the
+// Toolkit to read BC6H sources, which FreeImage cannot).
+int decodeDds(const std::string& input, const std::string& output) {
+  std::ifstream f(input, std::ios::binary);
+  std::vector<uint8_t> d((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+  auto u32 = [&](size_t o) { uint32_t v; std::memcpy(&v, &d[o], 4); return v; };
+  if (d.size() < 148 || std::memcmp(d.data(), "DDS ", 4) != 0 || std::memcmp(&d[84], "DX10", 4) != 0) {
+    std::fprintf(stderr, "rtx_bc6h: %s is not a DX10 DDS\n", input.c_str());
+    return 1;
+  }
+  const uint32_t height = u32(12), width = u32(16), dxgi = u32(128);
+  if ((dxgi != 95 && dxgi != 96) || width == 0 || height == 0 || width > 32768 || height > 32768) {
+    std::fprintf(stderr, "rtx_bc6h: %s is not BC6H (DXGI %u)\n", input.c_str(), dxgi);
+    return 1;
+  }
+  const uint32_t bw = (width + 3) / 4, bh = (height + 3) / 4;
+  if (d.size() < 148 + size_t(bw) * bh * 16) {
+    std::fprintf(stderr, "rtx_bc6h: %s is truncated\n", input.c_str());
+    return 1;
+  }
+  std::vector<float> rgba(size_t(width) * height * 4);
+  for (uint32_t by = 0; by < bh; ++by) {
+    for (uint32_t bx = 0; bx < bw; ++bx) {
+      DirectX::XMVECTOR px[NUM_PIXELS_PER_BLOCK];
+      const uint8_t* block = &d[148 + (size_t(by) * bw + bx) * 16];
+      if (dxgi == 95) DirectX::D3DXDecodeBC6HU(px, block);
+      else DirectX::D3DXDecodeBC6HS(px, block);
+      for (uint32_t i = 0; i < 16; ++i) {
+        const uint32_t x = bx * 4 + (i % 4), y = by * 4 + (i / 4);
+        if (x >= width || y >= height) continue;
+        DirectX::XMFLOAT4 v;
+        DirectX::XMStoreFloat4(&v, px[i]);
+        float* o = &rgba[(size_t(y) * width + x) * 4];
+        o[0] = v.x; o[1] = v.y; o[2] = v.z; o[3] = 1.0f;
+      }
+    }
+  }
+  std::ofstream out(output, std::ios::binary | std::ios::trunc);
+  const uint32_t wh[2] = {width, height};
+  out.write(kMagic, 8);
+  out.write(reinterpret_cast<const char*>(wh), 8);
+  out.write(reinterpret_cast<const char*>(rgba.data()), std::streamsize(rgba.size() * sizeof(float)));
+  if (!out) {
+    std::fprintf(stderr, "rtx_bc6h: cannot write %s\n", output.c_str());
+    return 1;
+  }
+  std::printf("rtx_bc6h: decoded %s (%ux%u)\n", input.c_str(), width, height);
+  return 0;
+}
+
 void usage() {
   std::fprintf(stderr,
-    "usage: rtx_bc6h <input.rgbaf> -o <output.dds> [--mip-filter box|triangle|kaiser|mitchell|min|max] [--no-mips] [--verify]\n"
+    "usage: rtx_bc6h --decode <input.dds> <output.rgbaf>\n"
+    "       rtx_bc6h <input.rgbaf> -o <output.dds> [--mip-filter box|triangle|kaiser|mitchell|min|max] [--no-mips] [--verify]\n"
     "Encodes linear float RGBA (RGBAF32 raw file) to a mipmapped BC6H_UF16 DDS.\n");
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
+  if (argc == 4 && std::string(argv[1]) == "--decode") {
+    return decodeDds(argv[2], argv[3]);
+  }
   std::string input, output;
   Filter filter = Filter::Box;
   bool mips = true;

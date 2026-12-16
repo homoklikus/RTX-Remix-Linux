@@ -1,0 +1,156 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RTX Remix Linux port <port@localhost>
+Date: Wed, 16 Dec 2026 01:43:27 +0100
+Subject: [PATCH 15/17] nvtt.core (Linux): decode BC6H sources natively and
+ keep HDR values
+
+BC6H DDS sources are decoded with rtx_bc6h --decode; RGBF bitmaps are
+widened to RGBAF without FreeImage's [0, 1] clamp. The e2e tests use the
+native decoder on Linux.
+---
+ .../omni/flux/nvtt/core/library.py            | 53 ++++++++++++++++++-
+ .../flux/nvtt/core/tests/e2e/test_library.py  | 17 ++++--
+ 2 files changed, 64 insertions(+), 6 deletions(-)
+
+diff --git a/source/extensions/omni.flux.nvtt.core/omni/flux/nvtt/core/library.py b/source/extensions/omni.flux.nvtt.core/omni/flux/nvtt/core/library.py
+index 39212e0..688c1c5 100644
+--- a/source/extensions/omni.flux.nvtt.core/omni/flux/nvtt/core/library.py
++++ b/source/extensions/omni.flux.nvtt.core/omni/flux/nvtt/core/library.py
+@@ -68,6 +68,8 @@ _RGBA_CHANNELS = 4
+ # floats without compression. The files are temporary work files: for a 4K image, the default PIZ compression halves
+ # the file size but makes the write 5 times and the DDS read 2 times slower.
+ _FIT_RGBAF = 12
++# FREE_IMAGE_TYPE of 32 bit float RGB pixels, which the Radiance HDR loader returns.
++_FIT_RGBF = 11
+ _RGBAF_BITS = 128
+ _EXR_SAVE_FLAGS = 1 | 2
+ # Sources that hold linear float values. Other sources hold sRGB values.
+@@ -858,8 +860,32 @@ def _linear_to_srgb(values: np.ndarray) -> np.ndarray:
+     return np.where(values <= 0.0031308, values * 12.92, 1.055 * np.power(values, 1.0 / 2.4) - 0.055)
+ 
+ 
++def _decode_bc6h_native(source: pathlib.Path) -> np.ndarray:
++    """Decode mip 0 of a BC6H DDS through rtx_bc6h --decode, as float RGBA, top row first."""
++    native = _find_native_texconv()
++    encoder = native.with_name("rtx_bc6h") if native is not None else None
++    if encoder is None or not encoder.is_file():
++        raise RuntimeError(f"Reading the BC6H DDS {source} needs the native rtx_bc6h tool")
++    with tempfile.TemporaryDirectory(prefix="rtx_bc6h_") as work:
++        raw = pathlib.Path(work) / "decoded.rgbaf"
++        result = subprocess.run(
++            [str(encoder), "--decode", str(source), str(raw)],
++            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False,
++        )
++        if result.returncode != 0:
++            raise RuntimeError(f"rtx_bc6h cannot decode {source}: {result.stdout.strip()}")
++        data = raw.read_bytes()
++    width, height = struct.unpack_from("<II", data, 8)
++    return np.frombuffer(data, dtype=np.float32, offset=16).reshape(height, width, _RGBA_CHANNELS).copy()
++
++
+ def _read_source_float(source: pathlib.Path) -> np.ndarray:
+-    """Read any image FreeImage knows as float RGBA, top row first (8/16 bit become value / max)."""
++    """Read any image FreeImage knows as float RGBA, top row first (8/16 bit become value / max).
++
++    A BC6H DDS, which FreeImage cannot read, is decoded by rtx_bc6h.
++    """
++    if read_dds_format(source) in _LINEAR_DXGI_FORMATS:
++        return _decode_bc6h_native(source)
+     _load_freeimage()
+     source_format = _fi_file_type(source)
+     if source_format < 0:
+@@ -940,6 +966,20 @@ def _load_surface(library: ctypes.CDLL, surface: ctypes.c_void_p, source: pathli
+             planes[channel] = pixels[::-1, :, channel]
+ 
+ 
++def _rgbf_to_rgbaf(bitmap: ctypes.c_void_p) -> ctypes.c_void_p:
++    """Copy an RGBF bitmap into a new RGBAF bitmap without clamping, alpha 1."""
++    width, height = _freeimage.FreeImage_GetWidth(bitmap), _freeimage.FreeImage_GetHeight(bitmap)
++    target = _freeimage.FreeImage_AllocateT(_FIT_RGBAF, width, height, _RGBAF_BITS, 0, 0, 0)
++    if not target:
++        return target
++    src_row = _freeimage.FreeImage_GetPitch(bitmap) // ctypes.sizeof(ctypes.c_float)
++    src = np.ctypeslib.as_array(_freeimage.FreeImage_GetBits(bitmap), shape=(height, src_row))
++    dst = np.ctypeslib.as_array(_freeimage.FreeImage_GetBits(target), shape=(height, width, _RGBA_CHANNELS))
++    dst[..., :3] = src[:, : width * 3].reshape(height, width, 3)
++    dst[..., 3] = 1.0
++    return target
++
++
+ @contextlib.contextmanager
+ def _float_rgba_bitmap(
+     source: pathlib.Path, source_format: int
+@@ -959,7 +999,16 @@ def _float_rgba_bitmap(
+     bitmap = _fi_load(source_format, source)
+     if not bitmap:
+         raise RuntimeError(f"FreeImage cannot read {source}")
+-    if _freeimage.FreeImage_GetImageType(bitmap) != _FIT_RGBAF:
++    image_type = _freeimage.FreeImage_GetImageType(bitmap)
++    if image_type == _FIT_RGBF and os.name != "nt":
++        # The distribution's FreeImage 3.18 clamps RGBF to [0, 1] in ConvertToRGBAF, which would
++        # flatten Radiance HDR radiance; copy the float RGB values into an RGBA float bitmap instead.
++        rgbaf = _rgbf_to_rgbaf(bitmap)
++        _freeimage.FreeImage_Unload(bitmap)
++        if not rgbaf:
++            raise RuntimeError(f"FreeImage cannot convert {source} to RGBA float")
++        bitmap = rgbaf
++    elif image_type != _FIT_RGBAF:
+         # Free the source before the float copy is used, so only the float copy stays in memory.
+         rgbaf = _freeimage.FreeImage_ConvertToRGBAF(bitmap)
+         _freeimage.FreeImage_Unload(bitmap)
+diff --git a/source/extensions/omni.flux.nvtt.core/omni/flux/nvtt/core/tests/e2e/test_library.py b/source/extensions/omni.flux.nvtt.core/omni/flux/nvtt/core/tests/e2e/test_library.py
+index 16e7d1d..45a9fe6 100644
+--- a/source/extensions/omni.flux.nvtt.core/omni/flux/nvtt/core/tests/e2e/test_library.py
++++ b/source/extensions/omni.flux.nvtt.core/omni/flux/nvtt/core/tests/e2e/test_library.py
+@@ -18,6 +18,7 @@
+ __all__ = ["TestNvttLibraryE2E"]
+ 
+ import ctypes
++import os
+ import pathlib
+ import struct
+ import tempfile
+@@ -55,8 +56,13 @@ def _double_color(pixels: np.ndarray) -> None:
+     pixels[:, :, 0:3] *= 2.0
+ 
+ 
+-def _decode_dds(native: ctypes.CDLL, source: pathlib.Path) -> np.ndarray:
+-    """Decode the top mip of a DDS file with NVTT.
++def _load_decoder() -> ctypes.CDLL | None:
++    """NVTT on Windows; on Linux the BC6H files are decoded by the native rtx_bc6h tool."""
++    return library._load() if os.name == "nt" else None  # noqa: SLF001
++
++
++def _decode_dds(native: ctypes.CDLL | None, source: pathlib.Path) -> np.ndarray:
++    """Decode the top mip of a DDS file with NVTT (Windows) or rtx_bc6h (Linux).
+ 
+     Args:
+         native: The loaded NVTT library.
+@@ -68,6 +74,9 @@ def _decode_dds(native: ctypes.CDLL, source: pathlib.Path) -> np.ndarray:
+     Raises:
+         AssertionError: If NVTT cannot load the file.
+     """
++    if native is None:
++        pixels = library._decode_bc6h_native(source)  # noqa: SLF001
++        return np.ascontiguousarray(pixels.transpose(2, 0, 1))
+     native.nvttSurfaceWidth.argtypes = [ctypes.c_void_p]
+     native.nvttSurfaceWidth.restype = ctypes.c_int
+     native.nvttSurfaceHeight.argtypes = [ctypes.c_void_p]
+@@ -94,7 +103,7 @@ class TestNvttLibraryE2E(AsyncTestCase):
+ 
+     async def test_encode_bc6_hdr_exr_and_png_preserves_linear_pixels(self):
+         """BC6H_UF16 retains HDR and OpenEXR radiance and converts sRGB pixels to linear values, whatever the suffix."""
+-        native = library._load()
++        native = _load_decoder()
+         with tempfile.TemporaryDirectory() as directory:
+             root = pathlib.Path(directory)
+             hdr = root / "sky.hdr"
+@@ -139,7 +148,7 @@ class TestNvttLibraryE2E(AsyncTestCase):
+     async def test_encode_bc6_from_bc6_dds_keeps_linear_pixels(self):
+         """A BC6H DDS source holds linear values, so a second BC6H_UF16 encode keeps the radiance below and above 1."""
+         # Arrange
+-        native = library._load()
++        native = _load_decoder()
+         expected = (0.5, 4.0, 2.0)
+         with tempfile.TemporaryDirectory() as directory:
+             root = pathlib.Path(directory)

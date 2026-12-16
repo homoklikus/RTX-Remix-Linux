@@ -29,6 +29,7 @@
 #include "dxvk_image.h"
 #include "dxvk_buffer.h"
 #include "rtx_context.h"
+#include "rtx_reflex.h"
 #include "dxvk_objects.h"
 #include "dxvk_native_runtime.h"
 #include "rtx_initializer.h"
@@ -912,6 +913,11 @@ int main(int argc, char** argv) {
     presenterDevice.queue = device->queues().graphics.queueHandle;
     presenterDevice.adapter = adapter->handle();
     presenterDevice.features.fullScreenExclusive = false;
+    // Reflex (VK_NV_low_latency2): the swapchain must be created with latency
+    // mode enabled and presents must carry the Reflex frame id.
+    dxvk::RtxReflex& reflex = device->getCommon()->metaReflex();
+    presenterDevice.features.lowLatency = reflex.reflexInitialized();
+    dxvk::Logger::info(dxvk::str::format("[Reflex] initialized=", reflex.reflexInitialized() ? 1 : 0));
 
     // Na Waylandzie domyslnie wybieramy MAILBOX: sterownik NVIDIA 620.70
     // w trybie FIFO potrafi zablokowac vkQueuePresentKHR w wl_display_dispatch_queue
@@ -1032,6 +1038,10 @@ int main(int argc, char** argv) {
         continue;
       }
 
+      const uint64_t reflexFrameId = renderedFrames + 1;
+      reflex.updateMode();
+      reflex.sleep();
+      reflex.beginSimulation(reflexFrameId);
       if (!setupCamera(scene, float(width), float(height), args.alternateCamera)) {
         std::fprintf(stderr, "SetupCamera nie powiodlo sie\n");
         return 8;
@@ -1056,8 +1066,11 @@ int main(int argc, char** argv) {
       draw(box, boxTransform, false);
       draw(small, smallTransform, false);
 
+      reflex.endSimulation(reflexFrameId);
+      reflex.beginRendering(reflexFrameId);
       context->endFrame(device->getCurrentFrameId(), target, true);
       context->flushCommandList();
+      reflex.endRendering(reflexFrameId);
       device->waitForIdle();
 
       dxvk::vk::PresenterSync sync = {};
@@ -1088,7 +1101,7 @@ int main(int argc, char** argv) {
       device->submitCommandList(recorded, sync.acquire, sync.present);
 
       dxvk::DxvkSubmitStatus presentStatus;
-      device->presentImage(0, false, imageIndex, presenter, &presentStatus);
+      device->presentImage(reflexFrameId, reflex.reflexInitialized(), imageIndex, presenter, &presentStatus);
       VkResult presentResult = device->waitForSubmission(&presentStatus);
       if (presentResult != VK_SUCCESS && presentResult != VK_SUBOPTIMAL_KHR) {
         dxvk::Logger::warn(dxvk::str::format("[WSI] present: ", presentResult));
@@ -1099,6 +1112,16 @@ int main(int argc, char** argv) {
 
       renderedFrames++;
       loopIteration++;
+      if (std::getenv("RTX_REFLEX_STATS") && reflex.reflexInitialized() && renderedFrames % 60 == 0) {
+        const dxvk::LatencyStats stats = reflex.getLatencyStats();
+        std::printf("[Reflex] frames=%llu ids=[%llu..%llu] gpuRender=%.3f..%.3f ms renderSubmit=%.3f..%.3f ms present=%.3f..%.3f ms gameToRender=%.3f..%.3f ms\n",
+          (unsigned long long) renderedFrames, (unsigned long long) stats.frameIDMin, (unsigned long long) stats.frameIDMax,
+          stats.gpuRenderDurationMin, stats.gpuRenderDurationMax,
+          stats.renderSubmitDurationMin, stats.renderSubmitDurationMax,
+          stats.presentDurationMin, stats.presentDurationMax,
+          stats.gameToRenderDurationMin, stats.gameToRenderDurationMax);
+        std::fflush(stdout);
+      }
       if (args.frames == 0) {
         if (mailbox) {
           // MAILBOX nie blokuje w vkQueuePresentKHR, wiec sami ograniczamy

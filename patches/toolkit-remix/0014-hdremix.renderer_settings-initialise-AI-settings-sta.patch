@@ -1,0 +1,88 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RTX Remix Linux port <port@localhost>
+Date: Wed, 16 Dec 2026 01:43:27 +0100
+Subject: [PATCH 14/17] hdremix.renderer_settings: initialise AI settings state
+ lazily
+
+Objects built without __init__ (as the unit tests do) no longer raise
+AttributeError for _ai_settings_panel/_pending_ai_settings/_ai_subscriptions.
+---
+ .../hdremix/renderer_settings/preferences.py  |  3 +++
+ .../renderer_settings/settings_bridge.py      | 21 ++++++++++++-------
+ 2 files changed, 17 insertions(+), 7 deletions(-)
+
+diff --git a/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/preferences.py b/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/preferences.py
+index 5807921..555bda5 100644
+--- a/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/preferences.py
++++ b/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/preferences.py
+@@ -38,6 +38,9 @@ from .settings_bridge import (
+ class HdRemixRendererPreferencePage(PreferenceBuilder):
+     """Preferences page adding HdRemix renderer toggles under Edit > Preferences > HdRemix Renderer."""
+ 
++    # Class default: pages built without __init__ (unit tests) still see "no panel".
++    _ai_settings_panel = None
++
+     def __init__(self):
+         """Initialize persistent settings and preference widgets."""
+         super().__init__("HdRemix Renderer")
+diff --git a/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/settings_bridge.py b/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/settings_bridge.py
+index f131366..a5e520a 100644
+--- a/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/settings_bridge.py
++++ b/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/settings_bridge.py
+@@ -250,15 +250,22 @@ class HdRemixSettingsBridge:
+             self._ai_subscriptions.append(subscription)
+             # Persisted non-default AI settings are applied once the runtime is ready.
+             if coerce_ai_value(setting, self._settings.get(setting.setting_path)) != setting.default:
+-                self._pending_ai_settings.add(setting)
++                self._pending_ai().add(setting)
+         self._sync_dlss_settings_from_capture()
+         self._schedule_settings_push()
+ 
++    def _pending_ai(self) -> set:
++        """Queued AI settings; created on first use so partially built bridges (tests) work too."""
++        pending = self.__dict__.get("_pending_ai_settings")
++        if pending is None:
++            pending = self._pending_ai_settings = set()
++        return pending
++
+     def stop(self):
+         """Cancel deferred work and unsubscribe from Toolkit settings."""
+         self._is_running = False
+         self._pending_dlss_settings.clear()
+-        self._pending_ai_settings.clear()
++        self._pending_ai().clear()
+         self._initial_integrator_push_pending = False
+         self._syncing_dlss_settings = False
+         if self._dlss_neural_rendering_support_task is not None and not self._dlss_neural_rendering_support_task.done():
+@@ -279,9 +286,9 @@ class HdRemixSettingsBridge:
+         for subscription in self._dlss_subscriptions:
+             self._settings.unsubscribe_to_change_events(subscription)
+         self._dlss_subscriptions.clear()
+-        for subscription in self._ai_subscriptions:
++        for subscription in self.__dict__.get("_ai_subscriptions", []):
+             self._settings.unsubscribe_to_change_events(subscription)
+-        self._ai_subscriptions.clear()
++        self.__dict__.get("_ai_subscriptions", []).clear()
+ 
+     async def _poll_dlss_neural_rendering_support(self) -> None:
+         """Publish DLSS Neural Rendering availability after native capability discovery completes."""
+@@ -363,8 +370,8 @@ class HdRemixSettingsBridge:
+             self._pending_dlss_settings.clear()
+             for setting in pending_settings:
+                 self._push_dlss_setting(setting)
+-            pending_ai = tuple(setting for setting in AI_SETTINGS if setting in self._pending_ai_settings)
+-            self._pending_ai_settings.clear()
++            pending_ai = tuple(setting for setting in AI_SETTINGS if setting in self._pending_ai())
++            self._pending_ai().clear()
+             for setting in pending_ai:
+                 self._push_ai_setting(setting)
+             if push_initial_integrator:
+@@ -421,7 +428,7 @@ class HdRemixSettingsBridge:
+             return True
+         if is_remix_extern_ready():
+             return False
+-        self._pending_ai_settings.add(setting)
++        self._pending_ai().add(setting)
+         self._schedule_settings_push()
+         return True
+ 

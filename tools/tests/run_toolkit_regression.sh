@@ -82,12 +82,13 @@ run_comfyui() {
   kill "$cpid" 2>/dev/null; wait "$cpid" 2>/dev/null
 }
 
-ALL=(remix_features scene_features integration rtx_storm rtx_rtx rtx_remix ai_settings l10n texture_tools rtxio usdg services comfyui)
+ALL=(remix_features scene_features depth integration rtx_storm rtx_rtx rtx_remix ai_settings l10n texture_tools rtxio usdg services comfyui)
 SEL=("$@"); [[ ${#SEL[@]} -gt 0 ]] || SEL=("${ALL[@]}")
 for t in "${SEL[@]}"; do
   case "$t" in
     remix_features) kit_exec "$t" remix "$T/hdremix_remix_features_test.py" ;;
     scene_features) kit_exec "$t" remix "$T/hdremix_scene_features_test.py" ;;
+    depth)          HDREMIX_DEBUG_AOV=1 kit_exec "$t" remix "$T/hdremix_depth_test.py" ;;
     integration)    kit_exec "$t" remix "$T/hdremix_integration_test.py" ;;
     rtx_storm)      kit_exec "$t" storm "$T/rtx_scene_test.py" ;;
     rtx_rtx)        kit_exec "$t" rtx   "$T/rtx_scene_test.py" ;;

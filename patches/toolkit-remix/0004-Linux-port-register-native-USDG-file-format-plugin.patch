@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: RTX Remix Linux port <port@localhost>
 Date: Sun, 13 Dec 2026 17:31:59 +0100
-Subject: [PATCH 04/12] Linux port: register native USDG file format plugin
+Subject: [PATCH 04/17] Linux port: register native USDG file format plugin
 
 - Register the usdg plugin directory in lightspeed.trex.schemas when the package provides it.
 - Keep the plugin optional so Windows builds and older packages keep working.

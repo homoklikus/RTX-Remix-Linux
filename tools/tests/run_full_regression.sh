@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Full regression of the Linux port (native runtime, RTX IO, HdRemix, Toolkit, unit tests).
+# Usage: tools/tests/run_full_regression.sh [output-dir]
+# Default output: .data/tmp/full-regression-<date>; earlier result directories are kept.
+set -uo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+source "$ROOT/tools/env.sh"
+OUT="${1:-$RTX_REMIX_DATA_DIR/tmp/full-regression-$(date +%Y%m%d-%H%M)}"
+mkdir -p "$OUT/unit-tests"
+declare -A R
+step() { # name command...
+  local name="$1"; shift
+  local s=$SECONDS
+  "$@" > "$OUT/$name.log" 2>&1
+  local rc=$?
+  R[$name]="rc=$rc ($((SECONDS - s)) s)"
+  echo "$name: ${R[$name]}"
+}
+N="$ROOT/tools/native"
+step posix              "$N/run_posix_tests.sh"
+step lifecycle          "$N/run_runtime_lifecycle_tests.sh"
+step offscreen          "$N/run_offscreen_regression.sh"
+step hdremix_plugin     "$N/run_hdremix_plugin_tests.sh"
+step asset_packages     "$N/run_asset_package_tests.sh"
+step rtxio_roundtrip    "$ROOT/tools/tests/rtxio_roundtrip_test.sh"
+step rtxio_gpu_probe    "$RTX_REMIX_DATA_DIR/native/rtxio-tools/bin/rtxio_gpu_decompress_probe"
+step toolkit            "$ROOT/tools/tests/run_toolkit_regression.sh"
+
+# Kit unit tests of every extension touched by the port.
+EXTS=(lightspeed.aftermath.preload lightspeed.hdremix.renderer_settings lightspeed.hydra.remix.core
+      lightspeed.l10n lightspeed.trex.app.style lightspeed.trex.packaging.core lightspeed.trex.project_wizard.core
+      lightspeed.trex.rtxio.core lightspeed.trex.schemas lightspeed.trex.viewports.shared.widget
+      omni.flux.asset_importer.core omni.flux.nvtt.core omni.flux.service.documentation
+      omni.flux.utils.common omni.flux.validator.manager.core omni.flux.validator.manager.window
+      omni.flux.validator.mass.core omni.flux.validator.mass.window)
+BUILD="$RTX_REMIX_BUILD_DIR/linux-x86_64/release"
+unit_ok=0; unit_fail=()
+for e in "${EXTS[@]}"; do
+  ( cd "$BUILD" && timeout 1500 "./tests-$e.sh" ) > "$OUT/unit-tests/$e.log" 2>&1
+  rc=$?
+  ran=$(grep -aoE 'Ran [0-9]+ tests' "$OUT/unit-tests/$e.log" | tail -1)
+  echo "unit $e: rc=$rc $ran"
+  if [[ $rc -eq 0 ]]; then unit_ok=$((unit_ok + 1)); else unit_fail+=("$e"); fi
+done
+echo
+echo "== Summary ($OUT)"
+for k in posix lifecycle offscreen hdremix_plugin asset_packages rtxio_roundtrip rtxio_gpu_probe toolkit; do
+  echo "$k: ${R[$k]}"
+done
+grep -E "^(remix_features|scene_features|depth|integration|rtx_|ai_settings|l10n|texture_tools|rtxio|usdg|services|comfyui) " "$OUT/toolkit.log" | sed 's/^/  /'
+echo "unit tests: $unit_ok/${#EXTS[@]} extensions passed ${unit_fail[*]:+(failed: ${unit_fail[*]})}"

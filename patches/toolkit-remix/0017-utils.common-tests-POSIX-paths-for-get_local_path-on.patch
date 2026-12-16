@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RTX Remix Linux port <port@localhost>
+Date: Wed, 16 Dec 2026 01:50:17 +0100
+Subject: [PATCH 17/17] utils.common tests: POSIX paths for get_local_path on
+ Linux
+
+---
+ .../omni/flux/utils/common/tests/unit/test_path_utils.py   | 7 ++++---
+ 1 file changed, 4 insertions(+), 3 deletions(-)
+
+diff --git a/source/extensions/omni.flux.utils.common/omni/flux/utils/common/tests/unit/test_path_utils.py b/source/extensions/omni.flux.utils.common/omni/flux/utils/common/tests/unit/test_path_utils.py
+index 89b9680..aca494b 100644
+--- a/source/extensions/omni.flux.utils.common/omni/flux/utils/common/tests/unit/test_path_utils.py
++++ b/source/extensions/omni.flux.utils.common/omni/flux/utils/common/tests/unit/test_path_utils.py
+@@ -110,7 +110,8 @@ class TestPathUtils(omni.kit.test.AsyncTestCase):
+ 
+     async def test_get_local_path_keeps_plain_local_path(self):
+         # Arrange
+-        local_path = r"C:\path\file.dds"
++        # A drive-letter path is not a local path on POSIX systems.
++        local_path = r"C:\path\file.dds" if os.name == "nt" else "/path/file.dds"
+ 
+         # Act
+         result = _path_utils.get_local_path(local_path)
+@@ -120,13 +121,13 @@ class TestPathUtils(omni.kit.test.AsyncTestCase):
+ 
+     async def test_get_local_path_converts_file_url(self):
+         # Arrange
+-        file_url = "file:///C:/path/file.dds"
++        file_url = "file:///C:/path/file.dds" if os.name == "nt" else "file:///path/file.dds"
+ 
+         # Act
+         result = _path_utils.get_local_path(file_url)
+ 
+         # Assert
+-        self.assertEqual(result, Path("C:/path/file.dds"))
++        self.assertEqual(result, Path("C:/path/file.dds" if os.name == "nt" else "/path/file.dds"))
+ 
+     async def test_get_local_path_rejects_remote_url(self):
+         # Arrange

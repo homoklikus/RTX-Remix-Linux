@@ -1,0 +1,655 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Wed, 16 Dec 2026 01:43:19 +0100
+Subject: [PATCH 32/34] Linux: NVIDIA Reflex through VK_NV_low_latency2
+
+Replace the Reflex stub with VK_NV_low_latency2: sleep mode, timeline-semaphore
+sleep, latency markers, out-of-band queue and latency timings. Devices enable
+VK_NV_low_latency2 + VK_KHR_present_id (presentId feature) on Linux; the WSI
+presenter creates its swapchain with latency mode, presents with the Reflex
+frame id as present id and publishes the swapchain for RtxReflex. Without a
+swapchain (HdRemix, offscreen) Reflex stays idle. Windows code paths unchanged.
+---
+ src/d3d9/d3d9_swapchain.cpp              |   5 +
+ src/dxvk/dxvk_adapter.cpp                |  25 ++
+ src/dxvk/dxvk_device_info.h              |   1 +
+ src/dxvk/dxvk_extensions.h               |   3 +
+ src/dxvk/rtx_render/rtx_reflex.h         |   8 +
+ src/dxvk/rtx_render/rtx_reflex_linux.cpp | 283 +++++++++++++++++++++--
+ src/vulkan/vulkan_latency_linux.h        |  68 ++++++
+ src/vulkan/vulkan_loader.h               |   8 +
+ src/vulkan/vulkan_presenter.h            |   3 +
+ src/vulkan/vulkan_presenter_linux.cpp    |  38 ++-
+ 10 files changed, 420 insertions(+), 22 deletions(-)
+ create mode 100644 src/vulkan/vulkan_latency_linux.h
+
+diff --git a/src/d3d9/d3d9_swapchain.cpp b/src/d3d9/d3d9_swapchain.cpp
+index 3f4227f..90ecf3f 100644
+--- a/src/d3d9/d3d9_swapchain.cpp
++++ b/src/d3d9/d3d9_swapchain.cpp
+@@ -1466,6 +1466,11 @@ namespace dxvk {
+     // NV-DXVK end
+     presenterDevice.adapter       = m_device->adapter()->handle();
+     presenterDevice.features.fullScreenExclusive = m_device->extensions().extFullScreenExclusive;
++#ifndef _WIN32
++    presenterDevice.features.lowLatency = m_device->getCommon()->metaReflex().reflexInitialized();
++#else
++    presenterDevice.features.lowLatency = false;
++#endif
+ 
+     vk::PresenterDesc presenterDesc;
+     presenterDesc.imageExtent     = GetPresentExtent();
+diff --git a/src/dxvk/dxvk_adapter.cpp b/src/dxvk/dxvk_adapter.cpp
+index 5fc605b..df9900e 100644
+--- a/src/dxvk/dxvk_adapter.cpp
++++ b/src/dxvk/dxvk_adapter.cpp
+@@ -393,6 +393,10 @@ namespace dxvk {
+       &devExtensions.khrSynchronization2,
+       &devExtensions.extOpacityMicromap,
+       &devExtensions.nvLowLatency,
++#ifndef _WIN32
++      &devExtensions.nvLowLatency2,
++      &devExtensions.khrPresentId,
++#endif
+       &devExtensions.nvxBinaryImport,
+       &devExtensions.nvxImageViewHandle,
+       &devExtensions.khrExternalMemory,
+@@ -427,6 +431,15 @@ namespace dxvk {
+     if (NsightGraphicsCapture::isAvailable() && NsightGraphicsCapture::disableIncompatibleFeatures()) {
+       devExtensions.nvLowLatency.setMode(DxvkExtMode::Disabled);
+     }
++
++#ifndef _WIN32
++    // VK_NV_low_latency2 addresses frames by present id: without the
++    // presentId feature neither extension is useful.
++    if (!m_deviceFeatures.khrPresentId.presentId) {
++      devExtensions.nvLowLatency2.setMode(DxvkExtMode::Disabled);
++      devExtensions.khrPresentId.setMode(DxvkExtMode::Disabled);
++    }
++#endif
+     // NV-DXVK end
+ 
+     DxvkNameSet extensionsEnabled;
+@@ -610,6 +623,13 @@ namespace dxvk {
+       enabledFeatures.extMemoryPriority.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.extMemoryPriority);
+     }
+ 
++    if (devExtensions.khrPresentId) {
++      enabledFeatures.khrPresentId = {};
++      enabledFeatures.khrPresentId.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR;
++      enabledFeatures.khrPresentId.presentId = VK_TRUE;
++      enabledFeatures.khrPresentId.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.khrPresentId);
++    }
++
+     if (devExtensions.extShaderDemoteToHelperInvocation) {
+       enabledFeatures.extShaderDemoteToHelperInvocation.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DEMOTE_TO_HELPER_INVOCATION_FEATURES_EXT;
+       enabledFeatures.extShaderDemoteToHelperInvocation.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.extShaderDemoteToHelperInvocation);
+@@ -1212,6 +1232,11 @@ namespace dxvk {
+       m_deviceFeatures.extMemoryPriority.pNext = std::exchange(m_deviceFeatures.core.pNext, &m_deviceFeatures.extMemoryPriority);
+     }
+ 
++    if (m_deviceExtensions.supports(VK_KHR_PRESENT_ID_EXTENSION_NAME)) {
++      m_deviceFeatures.khrPresentId.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR;
++      m_deviceFeatures.khrPresentId.pNext = std::exchange(m_deviceFeatures.core.pNext, &m_deviceFeatures.khrPresentId);
++    }
++
+     if (m_deviceExtensions.supports(VK_EXT_ROBUSTNESS_2_EXTENSION_NAME)) {
+       m_deviceFeatures.extRobustness2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT;
+       m_deviceFeatures.extRobustness2.pNext = std::exchange(m_deviceFeatures.core.pNext, &m_deviceFeatures.extRobustness2);
+diff --git a/src/dxvk/dxvk_device_info.h b/src/dxvk/dxvk_device_info.h
+index 85dac8b..f64a3c4 100644
+--- a/src/dxvk/dxvk_device_info.h
++++ b/src/dxvk/dxvk_device_info.h
+@@ -47,6 +47,7 @@ namespace dxvk {
+     VkPhysicalDeviceDepthClipEnableFeaturesEXT                extDepthClipEnable;
+     VkPhysicalDeviceExtendedDynamicStateFeaturesEXT           extExtendedDynamicState;
+     VkPhysicalDeviceMemoryPriorityFeaturesEXT                 extMemoryPriority;
++    VkPhysicalDevicePresentIdFeaturesKHR                      khrPresentId;
+     VkPhysicalDeviceRobustness2FeaturesEXT                    extRobustness2;
+     VkPhysicalDeviceShaderDemoteToHelperInvocationFeaturesEXT extShaderDemoteToHelperInvocation;
+     VkPhysicalDeviceTransformFeedbackFeaturesEXT              extTransformFeedback;
+diff --git a/src/dxvk/dxvk_extensions.h b/src/dxvk/dxvk_extensions.h
+index d7dd675..c533219 100644
+--- a/src/dxvk/dxvk_extensions.h
++++ b/src/dxvk/dxvk_extensions.h
+@@ -347,6 +347,9 @@ namespace dxvk {
+ 
+     // NV-DXVK start: Integrate Reflex
+     DxvkExt nvLowLatency                      = { "VK_NV_low_latency",                                      DxvkExtMode::Optional };
++    // Linux: Reflex through VK_NV_low_latency2 (needs VK_KHR_present_id).
++    DxvkExt nvLowLatency2                     = { VK_NV_LOW_LATENCY_2_EXTENSION_NAME,                       DxvkExtMode::Optional };
++    DxvkExt khrPresentId                      = { VK_KHR_PRESENT_ID_EXTENSION_NAME,                         DxvkExtMode::Optional };
+     // NV-DXVK end
+ 
+     // NV-DXVK start: RTXIO
+diff --git a/src/dxvk/rtx_render/rtx_reflex.h b/src/dxvk/rtx_render/rtx_reflex.h
+index e2243fc..559e363 100644
+--- a/src/dxvk/rtx_render/rtx_reflex.h
++++ b/src/dxvk/rtx_render/rtx_reflex.h
+@@ -184,6 +184,14 @@ namespace dxvk {
+     ReflexMode m_currentReflexMode = ReflexMode::None;
+ 
+     void setMarker(std::uint64_t frameId, std::uint32_t marker) const;
++
++#ifndef _WIN32
++    // VK_NV_low_latency2: the sleep mode belongs to the swapchain and is
++    // re-applied whenever the presenter publishes a new one.
++    mutable std::uint64_t m_appliedGeneration = 0;
++    mutable ReflexMode m_appliedMode = ReflexMode::None;
++    void applySleepMode(VkSwapchainKHR swapchain, std::uint64_t generation) const;
++#endif
+   };
+ 
+ }
+diff --git a/src/dxvk/rtx_render/rtx_reflex_linux.cpp b/src/dxvk/rtx_render/rtx_reflex_linux.cpp
+index 131c6ad..7fd8892 100644
+--- a/src/dxvk/rtx_render/rtx_reflex_linux.cpp
++++ b/src/dxvk/rtx_render/rtx_reflex_linux.cpp
+@@ -1,41 +1,282 @@
+ /*
+ * Native RtxReflex implementation for Linux.
+ *
+-* NVIDIA Reflex requires the NvLowLatencyVk library (Windows only). On Linux
+-* the feature is unavailable: markers and sleep are skipped and the state
+-* reports that Reflex is not initialized.
++* Windows Remix drives Reflex through NvLowLatencyVk (a Windows-only driver
++* library). On Linux the NVIDIA driver exposes the same functionality as the
++* Vulkan extension VK_NV_low_latency2, which is used here:
++*   - sleep mode (Off / Low Latency / Low Latency + Boost)  -> vkSetLatencySleepModeNV
++*   - Reflex sleep                                         -> vkLatencySleepNV + timeline semaphore
++*   - simulation / render submit / present markers         -> vkSetLatencyMarkerNV
++*   - out-of-band (frame generation) queue                 -> vkQueueNotifyOutOfBandNV
++*   - latency statistics                                   -> vkGetLatencyTimingsNV
++* The extension works per swapchain: the WSI presenter creates its swapchain
++* with VkSwapchainLatencyCreateInfoNV, presents with VkPresentIdKHR equal to the
++* Reflex frame id and publishes the handle (vulkan_latency_linux.h). Rendering
++* without a swapchain (HdRemix in the Toolkit, offscreen tools) has nothing
++* for Reflex to pace, so markers and sleep are skipped there.
++*
++* PC Latency Stats (PCL) pings rely on Win32 window messages and have no Linux
++* counterpart; latencyPing() is a no-op.
+ */
+ #include "rtx_reflex.h"
++#include "dxvk_device.h"
++#include "../../vulkan/vulkan_latency_linux.h"
++
++#include <algorithm>
++#include <limits>
++#include <vector>
+ 
+ namespace dxvk {
+ 
++namespace {
++  vk::LowLatencySwapchainRegistry& registry() {
++    return vk::LowLatencySwapchainRegistry::get();
++  }
++}
++
+ RtxReflex::RtxReflex(DxvkDevice* device)
+   : CommonDeviceObject(device), m_lowLatencySemaphore(VK_NULL_HANDLE), m_instanceId(0) {
+-  m_enabled = false;
+-  m_initialized = false;
++  m_enabled = RtxOptions::isReflexEnabled() && m_device->extensions().nvLowLatency2 &&
++              m_device->extensions().khrPresentId;
++  if (!m_enabled) {
++    if (RtxOptions::isReflexEnabled()) {
++      Logger::info("Reflex: VK_NV_low_latency2 / VK_KHR_present_id not available, Reflex disabled.");
++    }
++    return;
++  }
++
++  Rc<vk::DeviceFn> vkd = m_device->vkd();
++  if (!vkd->vkSetLatencySleepModeNV || !vkd->vkLatencySleepNV || !vkd->vkSetLatencyMarkerNV ||
++      !vkd->vkGetLatencyTimingsNV || !vkd->vkQueueNotifyOutOfBandNV) {
++    Logger::err("Reflex: VK_NV_low_latency2 entry points missing.");
++    return;
++  }
++
++  VkSemaphoreTypeCreateInfo typeInfo = {};
++  typeInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO;
++  typeInfo.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
++  typeInfo.initialValue = 0;
++  VkSemaphoreCreateInfo semInfo = {};
++  semInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
++  semInfo.pNext = &typeInfo;
++  if (vkd->vkCreateSemaphore(vkd->device(), &semInfo, nullptr, &m_lowLatencySemaphore) != VK_SUCCESS) {
++    Logger::err("Reflex: failed to create the low latency timeline semaphore.");
++    m_lowLatencySemaphore = VK_NULL_HANDLE;
++    return;
++  }
++
++  m_initialized = true;
++  updateMode();
++  Logger::info("Reflex initialized (VK_NV_low_latency2).");
++}
++
++RtxReflex::~RtxReflex() {
++  if (m_lowLatencySemaphore != VK_NULL_HANDLE) {
++    Rc<vk::DeviceFn> vkd = m_device->vkd();
++    vkd->vkDestroySemaphore(vkd->device(), m_lowLatencySemaphore, nullptr);
++  }
++}
++
++// Sleep mode belongs to the swapchain: re-apply it whenever the presenter
++// publishes a new one (window resize, mode change).
++void RtxReflex::applySleepMode(VkSwapchainKHR swapchain, uint64_t generation) const {
++  if (generation == m_appliedGeneration && m_appliedMode == m_currentReflexMode) {
++    return;
++  }
++  VkLatencySleepModeInfoNV info = {};
++  info.sType = VK_STRUCTURE_TYPE_LATENCY_SLEEP_MODE_INFO_NV;
++  info.lowLatencyMode = m_currentReflexMode != ReflexMode::None ? VK_TRUE : VK_FALSE;
++  info.lowLatencyBoost = m_currentReflexMode == ReflexMode::LowLatencyBoost ? VK_TRUE : VK_FALSE;
++  info.minimumIntervalUs = 0;  // no frame rate limit
++  Rc<vk::DeviceFn> vkd = m_device->vkd();
++  const VkResult result = vkd->vkSetLatencySleepModeNV(vkd->device(), swapchain, &info);
++  if (result != VK_SUCCESS) {
++    Logger::warn(str::format("Reflex: vkSetLatencySleepModeNV failed: ", result));
++  }
++  m_appliedGeneration = generation;
++  m_appliedMode = m_currentReflexMode;
+ }
+ 
+-RtxReflex::~RtxReflex() = default;
++void RtxReflex::sleep() const {
++  if (!reflexInitialized()) {
++    return;
++  }
++  Rc<vk::DeviceFn> vkd = m_device->vkd();
++  uint64_t signalValue = 0;
++  bool slept = false;
++  registry().with(vkd->device(), [&](VkSwapchainKHR swapchain, uint64_t generation) {
++    applySleepMode(swapchain, generation);
++    vkd->vkGetSemaphoreCounterValue(vkd->device(), m_lowLatencySemaphore, &signalValue);
++    signalValue += 1;
++    VkLatencySleepInfoNV info = {};
++    info.sType = VK_STRUCTURE_TYPE_LATENCY_SLEEP_INFO_NV;
++    info.signalSemaphore = m_lowLatencySemaphore;
++    info.value = signalValue;
++    ScopedCpuProfileZoneN("Reflex_Sleep");
++    slept = vkd->vkLatencySleepNV(vkd->device(), swapchain, &info) == VK_SUCCESS;
++  });
++  if (slept) {
++    ScopedCpuProfileZoneN("Reflex_WaitSemaphore");
++    VkSemaphoreWaitInfo waitInfo = {};
++    waitInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
++    waitInfo.semaphoreCount = 1;
++    waitInfo.pSemaphores = &m_lowLatencySemaphore;
++    waitInfo.pValues = &signalValue;
++    vkd->vkWaitSemaphores(vkd->device(), &waitInfo, 500000000);  // 500 ms safety timeout
++  }
++}
+ 
+-void RtxReflex::sleep() const { }
+ void RtxReflex::setLatencyPingThread() const { }
+ void RtxReflex::latencyPing(std::uint64_t) const { }
+-void RtxReflex::beginSimulation(std::uint64_t) const { }
+-void RtxReflex::endSimulation(std::uint64_t) const { }
+-void RtxReflex::beginRendering(std::uint64_t) const { }
+-void RtxReflex::endRendering(std::uint64_t) const { }
+-void RtxReflex::beginPresentation(std::uint64_t) const { }
+-void RtxReflex::endPresentation(std::uint64_t) const { }
+-void RtxReflex::beginOutOfBandRendering(std::uint64_t) const { }
+-void RtxReflex::endOutOfBandRendering(std::uint64_t) const { }
+-void RtxReflex::beginOutOfBandPresent(std::uint64_t) const { }
+-void RtxReflex::endOutOfBandPresent(std::uint64_t) const { }
+-void RtxReflex::updateMode() { }
+-void RtxReflex::setMarker(std::uint64_t, std::uint32_t) const { }
+-void RtxReflex::markOutOfBandPresentQueue(VkQueue) { }
++
++void RtxReflex::beginSimulation(std::uint64_t frameId) const { setMarker(frameId, VK_LATENCY_MARKER_SIMULATION_START_NV); }
++void RtxReflex::endSimulation(std::uint64_t frameId) const { setMarker(frameId, VK_LATENCY_MARKER_SIMULATION_END_NV); }
++void RtxReflex::beginRendering(std::uint64_t frameId) const { setMarker(frameId, VK_LATENCY_MARKER_RENDERSUBMIT_START_NV); }
++void RtxReflex::endRendering(std::uint64_t frameId) const { setMarker(frameId, VK_LATENCY_MARKER_RENDERSUBMIT_END_NV); }
++void RtxReflex::beginPresentation(std::uint64_t frameId) const { setMarker(frameId, VK_LATENCY_MARKER_PRESENT_START_NV); }
++void RtxReflex::endPresentation(std::uint64_t frameId) const { setMarker(frameId, VK_LATENCY_MARKER_PRESENT_END_NV); }
++void RtxReflex::beginOutOfBandRendering(std::uint64_t frameId) const { setMarker(frameId, VK_LATENCY_MARKER_OUT_OF_BAND_RENDERSUBMIT_START_NV); }
++void RtxReflex::endOutOfBandRendering(std::uint64_t frameId) const { setMarker(frameId, VK_LATENCY_MARKER_OUT_OF_BAND_RENDERSUBMIT_END_NV); }
++void RtxReflex::beginOutOfBandPresent(std::uint64_t frameId) const { setMarker(frameId, VK_LATENCY_MARKER_OUT_OF_BAND_PRESENT_START_NV); }
++void RtxReflex::endOutOfBandPresent(std::uint64_t frameId) const { setMarker(frameId, VK_LATENCY_MARKER_OUT_OF_BAND_PRESENT_END_NV); }
++
++void RtxReflex::updateMode() {
++  if (!reflexInitialized()) {
++    return;
++  }
++  m_currentReflexMode = RtxOptions::reflexMode();
++  Rc<vk::DeviceFn> vkd = m_device->vkd();
++  registry().with(vkd->device(), [&](VkSwapchainKHR swapchain, uint64_t generation) {
++    applySleepMode(swapchain, generation);
++  });
++}
++
++void RtxReflex::setMarker(std::uint64_t frameId, std::uint32_t marker) const {
++  // Frame id 0 is never presented (present ids must be non-zero and increasing).
++  if (!reflexInitialized() || frameId == 0) {
++    return;
++  }
++  Rc<vk::DeviceFn> vkd = m_device->vkd();
++  registry().with(vkd->device(), [&](VkSwapchainKHR swapchain, uint64_t) {
++    VkSetLatencyMarkerInfoNV info = {};
++    info.sType = VK_STRUCTURE_TYPE_SET_LATENCY_MARKER_INFO_NV;
++    info.presentID = frameId;
++    info.marker = static_cast<VkLatencyMarkerNV>(marker);
++    vkd->vkSetLatencyMarkerNV(vkd->device(), swapchain, &info);
++  });
++}
++
++void RtxReflex::markOutOfBandPresentQueue(VkQueue queueHandle) {
++  if (!reflexInitialized() || queueHandle == VK_NULL_HANDLE) {
++    return;
++  }
++  VkOutOfBandQueueTypeInfoNV info = {};
++  info.sType = VK_STRUCTURE_TYPE_OUT_OF_BAND_QUEUE_TYPE_INFO_NV;
++  info.queueType = VK_OUT_OF_BAND_QUEUE_TYPE_PRESENT_NV;
++  m_device->vkd()->vkQueueNotifyOutOfBandNV(queueHandle, &info);
++}
+ 
+ LatencyStats RtxReflex::getLatencyStats() const {
+-  return LatencyStats{};
++  LatencyStats stats{};
++  if (!reflexInitialized()) {
++    return stats;
++  }
++  std::vector<VkLatencyTimingsFrameReportNV> reports(LatencyStats::statFrames);
++  for (auto& report : reports) {
++    report = {};
++    report.sType = VK_STRUCTURE_TYPE_LATENCY_TIMINGS_FRAME_REPORT_NV;
++  }
++  uint32_t count = 0;
++  Rc<vk::DeviceFn> vkd = m_device->vkd();
++  registry().with(vkd->device(), [&](VkSwapchainKHR swapchain, uint64_t) {
++    VkGetLatencyMarkerInfoNV info = {};
++    info.sType = VK_STRUCTURE_TYPE_GET_LATENCY_MARKER_INFO_NV;
++    info.timingCount = static_cast<uint32_t>(reports.size());
++    info.pTimings = reports.data();
++    vkd->vkGetLatencyTimingsNV(vkd->device(), swapchain, &info);
++    count = std::min<uint32_t>(info.timingCount, static_cast<uint32_t>(reports.size()));
++  });
++  if (count == 0) {
++    return stats;
++  }
++
++  // Same layout as the Windows path: the last entry is the most recent frame.
++  // Reports are right-aligned so that index statFrames-1 is the newest.
++  constexpr float usPerMs = 1000.0f;
++  auto span = [&](uint64_t start, uint64_t end) {
++    return end >= start ? static_cast<float>(end - start) / usPerMs : 0.0f;
++  };
++  const uint32_t offset = LatencyStats::statFrames - count;
++  std::uint64_t frameIDMin = std::numeric_limits<std::uint64_t>::max(), frameIDMax = 0;
++  std::uint64_t inputMin = std::numeric_limits<std::uint64_t>::max(), inputMax = 0;
++  float mins[7], maxs[7];
++  std::fill(std::begin(mins), std::end(mins), std::numeric_limits<float>::max());
++  std::fill(std::begin(maxs), std::end(maxs), 0.0f);
++  for (uint32_t i = 0; i < count; ++i) {
++    const auto& r = reports[i];
++    const uint32_t s = offset + i;
++    const float d[7] = {
++      span(r.simStartTimeUs, r.simEndTimeUs),
++      span(r.renderSubmitStartTimeUs, r.renderSubmitEndTimeUs),
++      span(r.presentStartTimeUs, r.presentEndTimeUs),
++      span(r.driverStartTimeUs, r.driverEndTimeUs),
++      span(r.osRenderQueueStartTimeUs, r.osRenderQueueEndTimeUs),
++      span(r.gpuRenderStartTimeUs, r.gpuRenderEndTimeUs),
++      span(r.simStartTimeUs, r.gpuRenderEndTimeUs),
++    };
++    stats.frameID[s] = r.presentID;
++    stats.simDuration[s] = d[0];
++    stats.renderSubmitDuration[s] = d[1];
++    stats.presentDuration[s] = d[2];
++    stats.driverDuration[s] = d[3];
++    stats.osRenderQueueDuration[s] = d[4];
++    stats.gpuRenderDuration[s] = d[5];
++    stats.gameToRenderDuration[s] = d[6];
++    for (int k = 0; k < 7; ++k) {
++      mins[k] = std::min(mins[k], d[k]);
++      maxs[k] = std::max(maxs[k], d[k]);
++    }
++    frameIDMin = std::min(frameIDMin, r.presentID);
++    frameIDMax = std::max(frameIDMax, r.presentID);
++    inputMin = std::min(inputMin, r.inputSampleTimeUs);
++    inputMax = std::max(inputMax, r.inputSampleTimeUs);
++  }
++  const auto& cur = reports[count - 1];
++  stats.frameIDMin = frameIDMin;
++  stats.frameIDMax = frameIDMax;
++  stats.inputSampleCurrentTime = cur.inputSampleTimeUs;
++  stats.inputSampleTimeMin = inputMin;
++  stats.inputSampleTimeMax = inputMax;
++  stats.simCurrentStartTime = cur.simStartTimeUs;
++  stats.simCurrentEndTime = cur.simEndTimeUs;
++  stats.simDurationMin = mins[0]; stats.simDurationMax = maxs[0];
++  stats.renderSubmitCurrentStartTime = cur.renderSubmitStartTimeUs;
++  stats.renderSubmitCurrentEndTime = cur.renderSubmitEndTimeUs;
++  stats.renderSubmitDurationMin = mins[1]; stats.renderSubmitDurationMax = maxs[1];
++  stats.presentCurrentStartTime = cur.presentStartTimeUs;
++  stats.presentCurrentEndTime = cur.presentEndTimeUs;
++  stats.presentDurationMin = mins[2]; stats.presentDurationMax = maxs[2];
++  stats.driverCurrentStartTime = cur.driverStartTimeUs;
++  stats.driverCurrentEndTime = cur.driverEndTimeUs;
++  stats.driverDurationMin = mins[3]; stats.driverDurationMax = maxs[3];
++  stats.osRenderQueueCurrentStartTime = cur.osRenderQueueStartTimeUs;
++  stats.osRenderQueueCurrentEndTime = cur.osRenderQueueEndTimeUs;
++  stats.osRenderQueueDurationMin = mins[4]; stats.osRenderQueueDurationMax = maxs[4];
++  stats.gpuRenderCurrentStartTime = cur.gpuRenderStartTimeUs;
++  stats.gpuRenderCurrentEndTime = cur.gpuRenderEndTimeUs;
++  stats.gpuRenderDurationMin = mins[5]; stats.gpuRenderDurationMax = maxs[5];
++  stats.gameToRenderDurationMin = mins[6]; stats.gameToRenderDurationMax = maxs[6];
++  stats.combinedCurrentTimeMin = std::min({
++    cur.simStartTimeUs, cur.simEndTimeUs, cur.renderSubmitStartTimeUs, cur.renderSubmitEndTimeUs,
++    cur.presentStartTimeUs, cur.presentEndTimeUs, cur.driverStartTimeUs, cur.driverEndTimeUs,
++    cur.osRenderQueueStartTimeUs, cur.osRenderQueueEndTimeUs, cur.gpuRenderStartTimeUs, cur.gpuRenderEndTimeUs });
++  stats.combinedCurrentTimeMax = std::max({
++    cur.simStartTimeUs, cur.simEndTimeUs, cur.renderSubmitStartTimeUs, cur.renderSubmitEndTimeUs,
++    cur.presentStartTimeUs, cur.presentEndTimeUs, cur.driverStartTimeUs, cur.driverEndTimeUs,
++    cur.osRenderQueueStartTimeUs, cur.osRenderQueueEndTimeUs, cur.gpuRenderStartTimeUs, cur.gpuRenderEndTimeUs });
++  stats.combinedDurationMin = *std::min_element(mins, mins + 6);
++  stats.combinedDurationMax = *std::max_element(maxs, maxs + 6);
++  return stats;
+ }
+ 
+ }
+diff --git a/src/vulkan/vulkan_latency_linux.h b/src/vulkan/vulkan_latency_linux.h
+new file mode 100644
+index 0000000..ff2d8b6
+--- /dev/null
++++ b/src/vulkan/vulkan_latency_linux.h
+@@ -0,0 +1,68 @@
++/*
++* Linux: hand-off of the low-latency swapchain between the WSI presenter and
++* RtxReflex (VK_NV_low_latency2).
++*
++* VK_NV_low_latency2 addresses latency markers, sleep and timings to a
++* swapchain created with VkSwapchainLatencyCreateInfoNV. The presenter owns
++* the swapchain and knows nothing about Reflex, so it publishes the handle
++* here per VkDevice; RtxReflex uses it under the same lock, which keeps the
++* handle alive while a marker or sleep call is in flight.
++*/
++#pragma once
++
++#ifndef _WIN32
++
++#include <mutex>
++#include <unordered_map>
++
++#include <vulkan/vulkan.h>
++
++namespace dxvk::vk {
++
++  class LowLatencySwapchainRegistry {
++  public:
++    static LowLatencySwapchainRegistry& get() {
++      static LowLatencySwapchainRegistry s_registry;
++      return s_registry;
++    }
++
++    void publish(VkDevice device, VkSwapchainKHR swapchain) {
++      std::lock_guard<std::mutex> lock(m_mutex);
++      Entry& entry = m_entries[device];
++      entry.swapchain = swapchain;
++      entry.generation += 1;
++    }
++
++    void retract(VkDevice device, VkSwapchainKHR swapchain) {
++      std::lock_guard<std::mutex> lock(m_mutex);
++      auto it = m_entries.find(device);
++      if (it != m_entries.end() && it->second.swapchain == swapchain) {
++        it->second.swapchain = VK_NULL_HANDLE;
++        it->second.generation += 1;
++      }
++    }
++
++    // Runs fn(swapchain, generation) under the registry lock when a latency
++    // swapchain is published for the device. Returns false otherwise.
++    template<typename Fn>
++    bool with(VkDevice device, Fn&& fn) {
++      std::lock_guard<std::mutex> lock(m_mutex);
++      auto it = m_entries.find(device);
++      if (it == m_entries.end() || it->second.swapchain == VK_NULL_HANDLE)
++        return false;
++      fn(it->second.swapchain, it->second.generation);
++      return true;
++    }
++
++  private:
++    struct Entry {
++      VkSwapchainKHR swapchain = VK_NULL_HANDLE;
++      uint64_t generation = 0;
++    };
++    std::mutex m_mutex;
++    std::unordered_map<VkDevice, Entry> m_entries;
++  };
++
++}
++
++#endif
+diff --git a/src/vulkan/vulkan_loader.h b/src/vulkan/vulkan_loader.h
+index b196d62..54303f8 100644
+--- a/src/vulkan/vulkan_loader.h
++++ b/src/vulkan/vulkan_loader.h
+@@ -386,6 +386,14 @@ namespace dxvk::vk {
+     VULKAN_FN(vkCmdDrawIndexedIndirectCountKHR);
+     #endif
+     
++    #ifdef VK_NV_low_latency2
++    VULKAN_FN(vkSetLatencySleepModeNV);
++    VULKAN_FN(vkLatencySleepNV);
++    VULKAN_FN(vkSetLatencyMarkerNV);
++    VULKAN_FN(vkGetLatencyTimingsNV);
++    VULKAN_FN(vkQueueNotifyOutOfBandNV);
++    #endif
++
+     #ifdef VK_KHR_swapchain
+     VULKAN_FN(vkCreateSwapchainKHR);
+     VULKAN_FN(vkDestroySwapchainKHR);
+diff --git a/src/vulkan/vulkan_presenter.h b/src/vulkan/vulkan_presenter.h
+index c9fff6f..c86e96d 100644
+--- a/src/vulkan/vulkan_presenter.h
++++ b/src/vulkan/vulkan_presenter.h
+@@ -80,6 +80,8 @@ namespace dxvk::vk {
+    */
+   struct PresenterFeatures {
+     bool                fullScreenExclusive : 1;
++    // Linux: swapchain with VK_NV_low_latency2 (Reflex) and present ids.
++    bool                lowLatency : 1;
+   };
+   
+   /**
+@@ -300,6 +302,7 @@ namespace dxvk::vk {
+     HWND              m_window      = nullptr;
+     VkSurfaceKHR      m_surface     = VK_NULL_HANDLE;
+     VkSwapchainKHR    m_swapchain   = VK_NULL_HANDLE;
++    uint64_t          m_lastPresentId = 0;
+ 
+     std::vector<PresenterImage> m_images;
+     std::vector<PresenterSync>  m_semaphores;
+diff --git a/src/vulkan/vulkan_presenter_linux.cpp b/src/vulkan/vulkan_presenter_linux.cpp
+index eab255f..17ba228 100644
+--- a/src/vulkan/vulkan_presenter_linux.cpp
++++ b/src/vulkan/vulkan_presenter_linux.cpp
+@@ -7,6 +7,8 @@
+ * need the presenter, so they are unaffected.
+ */
+ #include "vulkan_presenter.h"
++// DxvkPresentInfo (Reflex frame id); before the X11 headers, whose macros clash with DXVK names.
++#include "../dxvk/dxvk_queue.h"
+ #include "vulkan_window_linux.h"
+ 
+ #ifndef _WIN32
+@@ -18,6 +20,8 @@
+ #include <algorithm>
+ #include <limits>
+ 
++#include "vulkan_latency_linux.h"
++
+ #include "../dxvk/dxvk_format.h"
+ #include "../dxvk/dxvk_scoped_annotation.h"
+ 
+@@ -83,7 +87,7 @@ namespace dxvk::vk {
+   }
+ 
+   VkResult Presenter::presentImage(std::atomic<VkResult>* presentStatus,
+-                                   const DxvkPresentInfo&,
++                                   const DxvkPresentInfo& presentInfo,
+                                    const DxvkFrameInterpolationInfo&,
+                                    std::uint32_t imageIndex,
+                                    bool isDlfgPresenting,
+@@ -101,6 +105,21 @@ namespace dxvk::vk {
+     VkPresentInfoKHR info = {};
+     info.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+     info.pNext = presentMetering;
++
++    // Reflex (VK_NV_low_latency2) matches latency markers to presents by
++    // present id, which is the Reflex frame id. Ids must increase strictly, so
++    // repeated presents of one frame (frame generation) carry no id.
++    VkPresentIdKHR presentId = {};
++    uint64_t presentIdValue = 0;
++    if (m_device.features.lowLatency && presentInfo.cachedReflexFrameId > m_lastPresentId) {
++      presentIdValue = presentInfo.cachedReflexFrameId;
++      presentId.sType = VK_STRUCTURE_TYPE_PRESENT_ID_KHR;
++      presentId.pNext = info.pNext;
++      presentId.swapchainCount = 1;
++      presentId.pPresentIds = &presentIdValue;
++      info.pNext = &presentId;
++      m_lastPresentId = presentIdValue;
++    }
+     info.waitSemaphoreCount = 1;
+     info.pWaitSemaphores = &sync.present;
+     info.swapchainCount = 1;
+@@ -224,12 +243,27 @@ namespace dxvk::vk {
+     swapInfo.clipped = VK_TRUE;
+     swapInfo.oldSwapchain = m_swapchain;
+ 
++    VkSwapchainLatencyCreateInfoNV latencyInfo = {};
++    if (m_device.features.lowLatency) {
++      latencyInfo.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_LATENCY_CREATE_INFO_NV;
++      latencyInfo.latencyModeEnable = VK_TRUE;
++      swapInfo.pNext = &latencyInfo;
++    }
++    const VkSwapchainKHR retiredSwapchain = m_swapchain;
++    if (m_device.features.lowLatency && retiredSwapchain != VK_NULL_HANDLE)
++      LowLatencySwapchainRegistry::get().retract(m_vkd->device(), retiredSwapchain);
++
+     status = m_vkd->vkCreateSwapchainKHR(m_vkd->device(), &swapInfo, nullptr, &m_swapchain);
+     if (status != VK_SUCCESS) {
+       Logger::err(str::format("Linux Presenter: vkCreateSwapchainKHR failed, error code: ", status));
+       m_swapchain = VK_NULL_HANDLE;
+       return status;
+     }
++    if (m_device.features.lowLatency) {
++      // A new swapchain starts a new present id sequence.
++      m_lastPresentId = 0;
++      LowLatencySwapchainRegistry::get().publish(m_vkd->device(), m_swapchain);
++    }
+ 
+     std::vector<VkImage> images;
+     if ((status = getSwapImages(images)) != VK_SUCCESS)
+@@ -436,6 +470,8 @@ namespace dxvk::vk {
+   void Presenter::destroySwapchain() {
+     if (m_swapchain == VK_NULL_HANDLE)
+       return;
++    if (m_device.features.lowLatency)
++      LowLatencySwapchainRegistry::get().retract(m_vkd->device(), m_swapchain);
+ 
+     for (const auto& img : m_images) {
+       if (img.view != VK_NULL_HANDLE)

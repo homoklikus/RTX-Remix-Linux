@@ -1,0 +1,655 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Wed, 16 Dec 2026 01:43:19 +0100
+Subject: [PATCH 31/34] hdremix-linux: depth AOV
+
+Publish Remix's primary depth (window depth of the primary or virtual PSR
+surface, 1 on a miss) as the Hydra depth AOV (HdFormatFloat32). GPU interop
+shares an R32F image with GL next to the colour target (same semaphores);
+the CPU fallback reads it back with the colour image. Kit resolves it into
+its viewport depth buffer. HDREMIX_DEPTH_AOV=0 hides the AOV,
+HDREMIX_DEBUG_AOV logs the AOV bindings.
+---
+ src/hdremix-linux/hdremixRenderDelegate.cpp | 105 ++++++--
+ src/hdremix-linux/hdremixRenderDelegate.h   |   2 +
+ src/hdremix-linux/hdremixRuntime.cpp        | 272 +++++++++++++++++++-
+ src/hdremix-linux/hdremixRuntime.h          |  34 +++
+ 4 files changed, 394 insertions(+), 19 deletions(-)
+
+diff --git a/src/hdremix-linux/hdremixRenderDelegate.cpp b/src/hdremix-linux/hdremixRenderDelegate.cpp
+index a0860c3..cbb47ab 100644
+--- a/src/hdremix-linux/hdremixRenderDelegate.cpp
++++ b/src/hdremix-linux/hdremixRenderDelegate.cpp
+@@ -1294,8 +1294,9 @@ std::atomic<uint64_t> g_hgiTextureSerial{1};
+ // from Vulkan external memory and owned by hdremix::Runtime.
+ class HdRemixHgiTexture final : public HgiTexture, public TfWeakBase {
+ public:
+-    HdRemixHgiTexture(uint32_t glTexture, uint32_t width, uint32_t height)
+-        : HgiTexture(makeDesc(width, height))
++    HdRemixHgiTexture(uint32_t glTexture, uint32_t width, uint32_t height,
++                      HgiFormat format = HgiFormatUNorm8Vec4)
++        : HgiTexture(makeDesc(width, height, format))
+         , _textureId(glTexture)
+         , _bindlessHandle(0) {}
+ 
+@@ -1316,12 +1317,12 @@ public:
+     }
+ 
+ private:
+-    static HgiTextureDesc makeDesc(uint32_t width, uint32_t height) {
++    static HgiTextureDesc makeDesc(uint32_t width, uint32_t height, HgiFormat format) {
+         HgiTextureDesc desc;
+-        desc.debugName = "HdRemix GPU Viewport";
++        desc.debugName = format == HgiFormatFloat32 ? "HdRemix GPU Depth" : "HdRemix GPU Viewport";
+         desc.usage = static_cast<HgiTextureUsage>(
+             HgiTextureUsageBitsShaderRead | HgiTextureUsageBitsColorTarget);
+-        desc.format = HgiFormatUNorm8Vec4;
++        desc.format = format;
+         desc.type = HgiTextureType2D;
+         desc.dimensions = GfVec3i(width, height, 1);
+         desc.layerCount = 1;
+@@ -1349,7 +1350,8 @@ bool HdRemixRenderBuffer::Allocate(const GfVec3i& dimensions, HdFormat format,
+     if (dimensions[0] < 0 || dimensions[1] < 0 || dimensions[2] != 1) {
+         return false;
+     }
+-    if (format != HdFormatUNorm8Vec4) {
++    // Color (RGBA8) and depth (float, [0, 1] window depth, 1 = far).
++    if (format != HdFormatUNorm8Vec4 && format != HdFormatFloat32) {
+         return false;
+     }
+     m_width = static_cast<uint32_t>(dimensions[0]);
+@@ -1369,9 +1371,13 @@ void HdRemixRenderBuffer::_Deallocate() {
+ }
+ 
+ void HdRemixRenderBuffer::ensureCpuBuffer() {
+-    const size_t expected = size_t(m_width) * m_height * 4;
++    const size_t expected = size_t(m_width) * m_height * 4;  // RGBA8 or one float
+     if (m_buffer.size() != expected) {
+         m_buffer.assign(expected, 0);
++        if (m_format == HdFormatFloat32) {
++            float* depth = reinterpret_cast<float*>(m_buffer.data());
++            std::fill(depth, depth + size_t(m_width) * m_height, 1.0f);
++        }
+     }
+ }
+ 
+@@ -1403,7 +1409,9 @@ void HdRemixRenderBuffer::setGpuTexture(uint32_t glTexture, uint32_t width,
+         return;
+     }
+     clearGpuTexture();
+-    m_gpuTexture = std::make_unique<HdRemixHgiTexture>(glTexture, width, height);
++    m_gpuTexture = std::make_unique<HdRemixHgiTexture>(
++        glTexture, width, height,
++        m_format == HdFormatFloat32 ? HgiFormatFloat32 : HgiFormatUNorm8Vec4);
+     m_gpuTextureGlId = glTexture;
+     m_gpuTextureSerial = g_hgiTextureSerial.fetch_add(1);
+ }
+@@ -1430,12 +1438,28 @@ void HdRemixRenderBuffer::writePixels(const uint8_t* rgba, uint32_t width,
+     std::memcpy(m_buffer.data(), rgba, m_buffer.size());
+ }
+ 
++void HdRemixRenderBuffer::writeDepth(const float* depth, uint32_t width,
++                                     uint32_t height) {
++    if (depth == nullptr || width != m_width || height != m_height ||
++        m_format != HdFormatFloat32) {
++        return;
++    }
++    ensureCpuBuffer();
++    std::memcpy(m_buffer.data(), depth, m_buffer.size());
++}
++
+ void HdRemixRenderBuffer::clearPixels() {
+     clearGpuTexture();
+     if (m_width == 0 || m_height == 0) {
+         return;
+     }
+     ensureCpuBuffer();
++    if (m_format == HdFormatFloat32) {
++        // Depth AOV: far plane everywhere, so nothing is occluded.
++        float* depth = reinterpret_cast<float*>(m_buffer.data());
++        std::fill(depth, depth + size_t(m_width) * m_height, 1.0f);
++        return;
++    }
+     std::fill(m_buffer.begin(), m_buffer.end(), 0);
+     for (size_t i = 3; i < m_buffer.size(); i += 4) {
+         m_buffer[i] = 255;
+@@ -2054,8 +2078,11 @@ void HdRemixRenderPass::_Execute(
+     }
+ 
+     HdRemixRenderBuffer* colorBuffer = nullptr;
++    HdRemixRenderBuffer* depthBuffer = nullptr;
++    bool haveNamedColor = false;
+     const HdRenderPassAovBindingVector& bindings =
+         renderPassState->GetAovBindings();
++    static const bool debugAov = std::getenv("HDREMIX_DEBUG_AOV") != nullptr;
+     for (const HdRenderPassAovBinding& binding : bindings) {
+         HdRenderBuffer* buffer = binding.renderBuffer;
+         if (buffer == nullptr && !binding.renderBufferId.IsEmpty()) {
+@@ -2065,17 +2092,42 @@ void HdRemixRenderPass::_Execute(
+                                     binding.renderBufferId));
+             }
+         }
+-        if (buffer && (binding.aovName == HdAovTokens->color ||
+-                       colorBuffer == nullptr)) {
+-            colorBuffer = dynamic_cast<HdRemixRenderBuffer*>(buffer);
+-            if (binding.aovName == HdAovTokens->color) {
+-                break;
++        if (debugAov && !m_loggedAovBindings) {
++            std::fprintf(stderr, "[HdRemix] AOV binding '%s' buffer=%s format=%d\n",
++                         binding.aovName.GetText(), binding.renderBufferId.GetText(),
++                         buffer ? static_cast<int>(buffer->GetFormat()) : -1);
++        }
++        if (buffer == nullptr) {
++            continue;
++        }
++        if (binding.aovName == HdAovTokens->depth) {
++            auto* remixBuffer = dynamic_cast<HdRemixRenderBuffer*>(buffer);
++            if (remixBuffer && remixBuffer->GetFormat() == HdFormatFloat32) {
++                depthBuffer = remixBuffer;
+             }
++            continue;
++        }
++        if (!haveNamedColor && (binding.aovName == HdAovTokens->color ||
++                                colorBuffer == nullptr)) {
++            colorBuffer = dynamic_cast<HdRemixRenderBuffer*>(buffer);
++            haveNamedColor = binding.aovName == HdAovTokens->color;
+         }
+     }
++    m_loggedAovBindings = true;
+     if (colorBuffer == nullptr) {
+         return;
+     }
++    if (depthBuffer != nullptr && (depthBuffer->GetWidth() != colorBuffer->GetWidth() ||
++                                   depthBuffer->GetHeight() != colorBuffer->GetHeight())) {
++        depthBuffer->clearPixels();
++        depthBuffer = nullptr;
++    }
++    auto clearOutputs = [&]() {
++        colorBuffer->clearPixels();
++        if (depthBuffer) {
++            depthBuffer->clearPixels();
++        }
++    };
+     const uint32_t width = colorBuffer->GetWidth();
+     const uint32_t height = colorBuffer->GetHeight();
+     if (width == 0 || height == 0) {
+@@ -2091,13 +2143,13 @@ void HdRemixRenderPass::_Execute(
+         }
+     }
+     if (!m_runtime->isInitialized()) {
+-        colorBuffer->clearPixels();
++        clearOutputs();
+         return;
+     }
+ 
+     const HdCamera* camera = renderPassState->GetCamera();
+     if (camera == nullptr) {
+-        colorBuffer->clearPixels();
++        clearOutputs();
+         return;
+     }
+ 
+@@ -2122,15 +2174,26 @@ void HdRemixRenderPass::_Execute(
+ 
+     const SceneSnapshot scene = m_renderParam->snapshot();
+     std::string error;
++    m_runtime->setDepthRequested(depthBuffer != nullptr);
+     const bool ok = m_runtime->renderFrame(scene, cameraState, m_pixels, &error);
+     if (!ok) {
+         if (!m_loggedInitError && !error.empty()) {
+             m_loggedInitError = true;
+             std::fprintf(stderr, "[HdRemix] render frame failed: %s\n", error.c_str());
+         }
+-        colorBuffer->clearPixels();
++        clearOutputs();
+         return;
+     }
++    if (depthBuffer != nullptr) {
++        if (!m_runtime->depthFrameValid()) {
++            depthBuffer->clearPixels();
++        } else if (m_runtime->depthOnGpu()) {
++            depthBuffer->setGpuTexture(m_runtime->gpuDepthTextureId(), width, height);
++        } else {
++            depthBuffer->clearGpuTexture();
++            depthBuffer->writeDepth(m_runtime->depthPixelsBottomUp().data(), width, height);
++        }
++    }
+     if (m_runtime->gpuTextureActive()) {
+         colorBuffer->setGpuTexture(m_runtime->gpuTextureId(), width, height);
+         return;
+@@ -2409,6 +2472,16 @@ HdAovDescriptor HdRemixRenderDelegate::GetDefaultAovDescriptor(
+         return HdAovDescriptor(
+             HdFormatUNorm8Vec4, false, VtValue(GfVec4f(0.0f, 0.0f, 0.0f, 1.0f)));
+     }
++    // HDREMIX_DEPTH_AOV=0 hides the depth AOV (diagnostics / A-B comparison).
++    static const bool depthAovEnabled = [] {
++        const char* value = std::getenv("HDREMIX_DEPTH_AOV");
++        return value == nullptr || std::strcmp(value, "0") != 0;
++    }();
++    if (name == HdAovTokens->depth && depthAovEnabled) {
++        // Window depth of the primary surface, used by Kit to occlude the grid,
++        // selection outlines and manipulators drawn over the path-traced image.
++        return HdAovDescriptor(HdFormatFloat32, false, VtValue(1.0f));
++    }
+     return HdAovDescriptor();
+ }
+ 
+diff --git a/src/hdremix-linux/hdremixRenderDelegate.h b/src/hdremix-linux/hdremixRenderDelegate.h
+index b5685ad..4dc211e 100644
+--- a/src/hdremix-linux/hdremixRenderDelegate.h
++++ b/src/hdremix-linux/hdremixRenderDelegate.h
+@@ -38,6 +38,7 @@ public:
+     pxr::VtValue GetResource(bool multiSampled) const override;
+ 
+     void writePixels(const uint8_t* rgba, uint32_t width, uint32_t height);
++    void writeDepth(const float* depth, uint32_t width, uint32_t height);
+     void clearPixels();
+     void setGpuTexture(uint32_t glTexture, uint32_t width, uint32_t height);
+     void clearGpuTexture();
+@@ -140,6 +141,7 @@ private:
+     RenderParam* m_renderParam = nullptr;
+     std::vector<uint8_t> m_pixels;
+     bool m_loggedInitError = false;
++    bool m_loggedAovBindings = false;
+     bool m_initializationAttempted = false;
+ };
+ 
+diff --git a/src/hdremix-linux/hdremixRuntime.cpp b/src/hdremix-linux/hdremixRuntime.cpp
+index 3366119..229ff89 100644
+--- a/src/hdremix-linux/hdremixRuntime.cpp
++++ b/src/hdremix-linux/hdremixRuntime.cpp
+@@ -1101,6 +1101,230 @@ bool Runtime::blitImportedToDisplay(std::string* error) {
+ #endif
+ }
+ 
++bool Runtime::importImageToGL(const dxvk::Rc<dxvk::DxvkImage>& image,
++                              uint32_t internalFormat, GlImportedImage& out,
++                              std::string* error) {
++#ifndef _WIN32
++    out = {};
++    if (image == nullptr) {
++        if (error) *error = "no image to share";
++        return false;
++    }
++    const int fd = image->sharedHandleFd();
++    if (fd < 0) {
++        if (error) *error = "failed to export Vulkan image memory fd";
++        return false;
++    }
++    if (image->sharedMemoryOffset() != 0) {
++        close(fd);
++        if (error) *error = "exported image memory has non-zero offset";
++        return false;
++    }
++    const GLsizei width = static_cast<GLsizei>(image->info().extent.width);
++    const GLsizei height = static_cast<GLsizei>(image->info().extent.height);
++    while (glGetError() != GL_NO_ERROR) {}
++    GLuint memoryObject = 0;
++    glCreateMemoryObjectsEXT(1, &memoryObject);
++    if (memoryObject == 0) {
++        close(fd);
++        if (error) *error = "glCreateMemoryObjectsEXT failed";
++        return false;
++    }
++    out.memory = memoryObject;
++    GLint dedicated = 1;
++    glMemoryObjectParameterivEXT(memoryObject, GL_DEDICATED_MEMORY_OBJECT_EXT, &dedicated);
++    // On success GL owns the fd.
++    glImportMemoryFdEXT(memoryObject, image->sharedMemorySize(), GL_HANDLE_TYPE_OPAQUE_FD_EXT, fd);
++    if (glGetError() != GL_NO_ERROR) {
++        close(fd);
++        destroyGlImage(out);
++        if (error) *error = "glImportMemoryFdEXT failed";
++        return false;
++    }
++    GLuint imported = 0;
++    glGenTextures(1, &imported);
++    out.imported = imported;
++    glBindTexture(GL_TEXTURE_2D, imported);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_TILING_EXT, GL_OPTIMAL_TILING_EXT);
++    glTexStorageMem2DEXT(GL_TEXTURE_2D, 1, static_cast<GLenum>(internalFormat),
++                         width, height, memoryObject, 0);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++
++    GLuint display = 0;
++    glGenTextures(1, &display);
++    out.display = display;
++    glBindTexture(GL_TEXTURE_2D, display);
++    glTexStorage2D(GL_TEXTURE_2D, 1, static_cast<GLenum>(internalFormat), width, height);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++    glBindTexture(GL_TEXTURE_2D, 0);
++
++    GLuint fbos[2] = {0, 0};
++    glGenFramebuffers(2, fbos);
++    out.readFbo = fbos[0];
++    out.drawFbo = fbos[1];
++    GLint restoreReadFbo = 0;
++    GLint restoreDrawFbo = 0;
++    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &restoreReadFbo);
++    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &restoreDrawFbo);
++    glBindFramebuffer(GL_READ_FRAMEBUFFER, fbos[0]);
++    glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, imported, 0);
++    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbos[1]);
++    glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, display, 0);
++    const bool complete =
++        glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE &&
++        glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
++    glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(restoreReadFbo));
++    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, static_cast<GLuint>(restoreDrawFbo));
++    if (glGetError() != GL_NO_ERROR || !complete || imported == 0 || display == 0 ||
++        fbos[0] == 0 || fbos[1] == 0) {
++        destroyGlImage(out);
++        if (error) *error = "failed to set up GL view of shared image";
++        return false;
++    }
++    return true;
++#else
++    (void)image; (void)internalFormat; (void)out;
++    if (error) *error = "not supported";
++    return false;
++#endif
++}
++
++void Runtime::destroyGlImage(GlImportedImage& image) {
++#ifndef _WIN32
++    if (glContextCurrent()) {
++        if (image.readFbo) { GLuint f = image.readFbo; glDeleteFramebuffers(1, &f); }
++        if (image.drawFbo) { GLuint f = image.drawFbo; glDeleteFramebuffers(1, &f); }
++        if (image.display) { GLuint t = image.display; glDeleteTextures(1, &t); }
++        if (image.imported) { GLuint t = image.imported; glDeleteTextures(1, &t); }
++        if (image.memory) { GLuint m = image.memory; glDeleteMemoryObjectsEXT(1, &m); }
++    }
++#endif
++    image = {};
++}
++
++bool Runtime::blitFlipped(const GlImportedImage& image) {
++#ifndef _WIN32
++    if (!image.readFbo || !image.drawFbo || m_width == 0 || m_height == 0) {
++        return false;
++    }
++    GLint restoreReadFbo = 0;
++    GLint restoreDrawFbo = 0;
++    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &restoreReadFbo);
++    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &restoreDrawFbo);
++    glBindFramebuffer(GL_READ_FRAMEBUFFER, image.readFbo);
++    glReadBuffer(GL_COLOR_ATTACHMENT0);
++    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, image.drawFbo);
++    glDrawBuffer(GL_COLOR_ATTACHMENT0);
++    glBlitFramebuffer(0, 0, static_cast<GLint>(m_width), static_cast<GLint>(m_height),
++                      0, static_cast<GLint>(m_height), static_cast<GLint>(m_width), 0,
++                      GL_COLOR_BUFFER_BIT, GL_NEAREST);
++    glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(restoreReadFbo));
++    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, static_cast<GLuint>(restoreDrawFbo));
++    return glGetError() == GL_NO_ERROR;
++#else
++    (void)image;
++    return false;
++#endif
++}
++
++void Runtime::destroyDepthResources() {
++    destroyGlImage(m_depthGl);
++    m_depthTarget = dxvk::Rc<dxvk::DxvkImage>();
++    m_depthReadback = dxvk::Rc<dxvk::DxvkBuffer>();
++    m_depthTargetShared = false;
++    m_depthFrameValid = false;
++    m_depthPixels.clear();
++}
++
++bool Runtime::ensureDepthTarget(std::string* error) {
++    const bool wantShared = m_useGpu && m_gpuTextureActive;
++    if (m_depthTarget != nullptr && m_depthTargetShared == wantShared &&
++        m_depthTarget->info().extent.width == m_width &&
++        m_depthTarget->info().extent.height == m_height &&
++        (wantShared ? m_depthGl.display != 0 : m_depthReadback != nullptr)) {
++        return true;
++    }
++    if (m_depthTarget != nullptr) {
++        m_device->waitForIdle();
++    }
++    destroyDepthResources();
++
++    dxvk::DxvkImageCreateInfo info{};
++    info.type = VK_IMAGE_TYPE_2D;
++    info.format = VK_FORMAT_R32_SFLOAT;
++    info.sampleCount = VK_SAMPLE_COUNT_1_BIT;
++    info.extent = {m_width, m_height, 1};
++    info.numLayers = 1;
++    info.mipLevels = 1;
++    info.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
++                 VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
++    info.stages = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
++    info.access = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT |
++                  VK_ACCESS_SHADER_READ_BIT;
++    info.tiling = VK_IMAGE_TILING_OPTIMAL;
++    info.layout = VK_IMAGE_LAYOUT_UNDEFINED;
++#ifndef _WIN32
++    if (wantShared) {
++        info.sharing.mode = dxvk::DxvkSharedHandleMode::Export;
++        info.sharing.type = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
++    }
++#endif
++    m_depthTarget = m_device->createImage(
++        info, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
++        dxvk::DxvkMemoryStats::Category::RTXBuffer,
++        wantShared ? "HdRemix Depth AOV (External)" : "HdRemix Depth AOV");
++    if (m_depthTarget == nullptr) {
++        if (error) *error = "failed to create depth AOV image";
++        return false;
++    }
++    m_depthTargetShared = wantShared;
++    if (wantShared) {
++        if (!importImageToGL(m_depthTarget, GL_R32F, m_depthGl, error)) {
++            m_depthTarget = dxvk::Rc<dxvk::DxvkImage>();
++            m_depthTargetShared = false;
++            return false;
++        }
++    } else {
++        dxvk::DxvkBufferCreateInfo bufferInfo{};
++        bufferInfo.size = VkDeviceSize(m_width) * m_height * sizeof(float);
++        bufferInfo.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
++        bufferInfo.stages = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_HOST_BIT;
++        bufferInfo.access = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_HOST_READ_BIT;
++        m_depthReadback = m_device->createBuffer(
++            bufferInfo,
++            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
++            VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
++            dxvk::DxvkMemoryStats::Category::RTXBuffer, "HdRemix Depth Readback");
++        if (m_depthReadback == nullptr) {
++            m_depthTarget = dxvk::Rc<dxvk::DxvkImage>();
++            if (error) *error = "failed to create depth readback buffer";
++            return false;
++        }
++    }
++    m_context->changeImageLayout(m_depthTarget, wantShared ? VK_IMAGE_LAYOUT_GENERAL
++                                                           : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
++    return true;
++}
++
++// Records the copy of Remix's primary depth (render resolution, D3D [0, 1]
++// depth of the primary or virtual PSR surface, 1 on a miss) into the depth
++// AOV image (viewport resolution, nearest filter).
++bool Runtime::recordDepthCopy() {
++    const dxvk::Resources::RaytracingOutput& rtOutput =
++        m_context->getResourceManager().getRaytracingOutput();
++    const dxvk::Rc<dxvk::DxvkImage>& source = rtOutput.m_primaryDepth.image;
++    if (source == nullptr || m_depthTarget == nullptr) {
++        return false;
++    }
++    dxvk::RtxContext::blitImageHelper(dxvk::Rc<dxvk::DxvkContext>(m_context.ptr()),
++                                      source, m_depthTarget, VK_FILTER_NEAREST);
++    return true;
++}
++
+ bool Runtime::initialize(std::string* error) {
+     if (m_initialized) {
+         return true;
+@@ -1215,6 +1439,7 @@ void Runtime::shutdown() {
+     if (m_initialized || m_device != nullptr || m_context != nullptr) {
+         // Drop OpenGL views of shared resources while the Vulkan device and
+         // the GL context still exist.
++        destroyDepthResources();
+         destroyTargetGLResources();
+         destroyExternalSemaphores();
+         // Release API objects while the device and context are still alive.
+@@ -1303,6 +1528,7 @@ bool Runtime::ensureTarget(uint32_t width, uint32_t height, std::string* error)
+     }
+ 
+     m_device->waitForIdle();
++    destroyDepthResources();
+     destroyTargetGLResources();
+     m_readback = dxvk::Rc<dxvk::DxvkBuffer>();
+     m_target = dxvk::Rc<dxvk::DxvkImage>();
+@@ -2308,6 +2534,14 @@ bool Runtime::readbackTarget(std::vector<uint8_t>& rgbaBottomUp,
+     m_context->copyImageToBuffer(
+         m_readback, 0, rowPitch, slicePitch, m_target, subresource,
+         VkOffset3D{0, 0, 0}, VkExtent3D{m_width, m_height, 1});
++    const bool depthReadback = m_depthRequested && m_depthTarget != nullptr &&
++                               m_depthReadback != nullptr && !m_depthTargetShared;
++    if (depthReadback) {
++        const VkDeviceSize depthPitch = VkDeviceSize(m_width) * sizeof(float);
++        m_context->copyImageToBuffer(
++            m_depthReadback, 0, depthPitch, depthPitch * m_height, m_depthTarget, subresource,
++            VkOffset3D{0, 0, 0}, VkExtent3D{m_width, m_height, 1});
++    }
+     m_context->emitMemoryBarrier(
+         0, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+         VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+@@ -2339,6 +2573,18 @@ bool Runtime::readbackTarget(std::vector<uint8_t>& rgbaBottomUp,
+             dst[3] = 255;    // A
+         }
+     }
++    if (depthReadback) {
++        const float* depth = static_cast<const float*>(m_depthReadback->mapPtr(0));
++        if (depth != nullptr) {
++            m_depthPixels.resize(size_t(m_width) * m_height);
++            for (uint32_t yOut = 0; yOut < m_height; ++yOut) {
++                std::memcpy(m_depthPixels.data() + size_t(yOut) * m_width,
++                            depth + size_t(m_height - 1 - yOut) * m_width,
++                            size_t(m_width) * sizeof(float));
++            }
++            m_depthFrameValid = true;
++        }
++    }
+     if (transferMs) {
+         *transferMs += elapsedMs(waitEnd, std::chrono::steady_clock::now());
+     }
+@@ -2414,11 +2660,27 @@ bool Runtime::renderFrame(const SceneSnapshot& scene,
+ 
+     m_context->endFrame(frameId, m_target, true);
+ 
++    m_depthFrameValid = false;
++    bool depthRecorded = false;
++    if (m_depthRequested) {
++        std::string depthError;
++        if (ensureDepthTarget(&depthError)) {
++            depthRecorded = recordDepthCopy();
++        } else if (!m_depthFailureLogged) {
++            m_depthFailureLogged = true;
++            std::fprintf(stderr, "[HdRemix] depth AOV unavailable: %s\n", depthError.c_str());
++        }
++    }
++
+ #ifndef _WIN32
+     if (m_useGpu && m_gpuTextureActive) {
+         // Expose the rendered image in GL_LAYOUT_GENERAL_EXT and submit the
+         // Vulkan command list with external-memory semaphore synchronization.
+         m_context->changeImageLayout(m_target, VK_IMAGE_LAYOUT_GENERAL);
++        const bool depthShared = depthRecorded && m_depthTargetShared && m_depthGl.imported != 0;
++        if (depthShared) {
++            m_context->changeImageLayout(m_depthTarget, VK_IMAGE_LAYOUT_GENERAL);
++        }
+         dxvk::Rc<dxvk::DxvkCommandList> cmd = m_context->getCommandList();
+         if (cmd != nullptr) {
+             cmd->addWaitSemaphore(m_vkGlComplete);
+@@ -2428,11 +2690,12 @@ bool Runtime::renderFrame(const SceneSnapshot& scene,
+         const auto afterSubmit = std::chrono::steady_clock::now();
+         m_timings.renderMs = elapsedMs(afterTarget, afterSubmit);
+ 
+-        GLuint glTex = static_cast<GLuint>(m_glTexture);
+-        GLenum glLayout = GL_LAYOUT_GENERAL_EXT;
++        GLuint glTextures[2] = {static_cast<GLuint>(m_glTexture),
++                                static_cast<GLuint>(m_depthGl.imported)};
++        GLenum glLayouts[2] = {GL_LAYOUT_GENERAL_EXT, GL_LAYOUT_GENERAL_EXT};
+         const auto waitStart = std::chrono::steady_clock::now();
+         glWaitSemaphoreEXT(static_cast<GLuint>(m_glRenderComplete),
+-                           0, nullptr, 1, &glTex, &glLayout);
++                           0, nullptr, depthShared ? 2u : 1u, glTextures, glLayouts);
+         const auto waitEnd = std::chrono::steady_clock::now();
+         m_timings.syncWaitMs = elapsedMs(waitStart, waitEnd);
+ 
+@@ -2442,6 +2705,9 @@ bool Runtime::renderFrame(const SceneSnapshot& scene,
+             if (error) *error = blitError;
+             return false;
+         }
++        if (depthShared) {
++            m_depthFrameValid = blitFlipped(m_depthGl);
++        }
+         m_timings.transferMs = elapsedMs(blitStart, std::chrono::steady_clock::now());
+         ++m_frame;
+         return true;
+diff --git a/src/hdremix-linux/hdremixRuntime.h b/src/hdremix-linux/hdremixRuntime.h
+index a79e4c5..f0a0c33 100644
+--- a/src/hdremix-linux/hdremixRuntime.h
++++ b/src/hdremix-linux/hdremixRuntime.h
+@@ -64,6 +64,15 @@ public:
+     uint32_t gpuTextureHeight() const { return m_height; }
+     bool usingGpuInterop() const { return m_useGpu; }
+ 
++    // Depth AOV: window depth of the primary (virtual) surface in [0, 1]
++    // (1 = no hit), at viewport resolution. Requested per frame by the render
++    // pass; valid after renderFrame() returned true.
++    void setDepthRequested(bool requested) { m_depthRequested = requested; }
++    bool depthFrameValid() const { return m_depthFrameValid; }
++    bool depthOnGpu() const { return m_depthFrameValid && m_depthGl.display != 0; }
++    uint32_t gpuDepthTextureId() const { return m_depthGl.display; }
++    const std::vector<float>& depthPixelsBottomUp() const { return m_depthPixels; }
++
+ private:
+     struct TextureSlot {
+         std::string path;
+@@ -90,7 +99,24 @@ private:
+         remixapi_TextureHandle texture = nullptr;
+     };
+ 
++    // OpenGL view of an exported Vulkan image plus an upright GL copy.
++    struct GlImportedImage {
++        uint32_t memory = 0;
++        uint32_t imported = 0;
++        uint32_t display = 0;
++        uint32_t readFbo = 0;
++        uint32_t drawFbo = 0;
++    };
++
+     bool ensureTarget(uint32_t width, uint32_t height, std::string* error);
++    bool ensureDepthTarget(std::string* error);
++    bool recordDepthCopy();
++    void destroyDepthResources();
++    bool importImageToGL(const dxvk::Rc<dxvk::DxvkImage>& image,
++                         uint32_t internalFormat, GlImportedImage& out,
++                         std::string* error);
++    void destroyGlImage(GlImportedImage& image);
++    bool blitFlipped(const GlImportedImage& image);
+     bool tryEnableGpuInterop(std::string* error);
+     bool createExternalSemaphores(std::string* error);
+     void destroyExternalSemaphores();
+@@ -134,6 +160,14 @@ private:
+     dxvk::Rc<dxvk::DxvkImage> m_target;
+     dxvk::Rc<dxvk::DxvkBuffer> m_readback;
+     dxvk::Rc<dxvk::DxvkBuffer> m_aovReadback;
++    dxvk::Rc<dxvk::DxvkImage> m_depthTarget;
++    dxvk::Rc<dxvk::DxvkBuffer> m_depthReadback;
++    GlImportedImage m_depthGl;
++    bool m_depthTargetShared = false;
++    bool m_depthRequested = false;
++    bool m_depthFrameValid = false;
++    bool m_depthFailureLogged = false;
++    std::vector<float> m_depthPixels;
+     mutable std::mutex m_apiMutex;
+ 
+     remixapi_Interface m_api{};

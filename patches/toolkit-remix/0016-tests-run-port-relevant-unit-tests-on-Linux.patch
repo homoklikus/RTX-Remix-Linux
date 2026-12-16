@@ -1,0 +1,283 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RTX Remix Linux port <port@localhost>
+Date: Wed, 16 Dec 2026 01:43:27 +0100
+Subject: [PATCH 16/17] tests: run port-relevant unit tests on Linux
+
+- l10n: register TestWorkspaceTitles (W9 was never executed)
+- rtxio.core: remove symlinked junction test dirs with unlink
+- packaging.core: map drive-letter fixtures to POSIX paths
+- project_wizard.core: create links with os.symlink and expect the 'ln -s'
+  command that omni.flux.utils.common.symlink runs on Linux
+---
+ .../lightspeed/l10n/tests/__init__.py         |  4 +-
+ .../lightspeed/l10n/tests/unit/__init__.py    |  4 +-
+ .../core/tests/unit/test_packaging.py         | 50 ++++++++++++-------
+ .../core/tests/unit/test_items.py             | 15 ++++--
+ .../core/tests/unit/test_wizard.py            |  8 +--
+ .../trex/rtxio/core/tests/e2e/test_core.py    | 12 ++++-
+ 6 files changed, 62 insertions(+), 31 deletions(-)
+
+diff --git a/source/extensions/lightspeed.l10n/lightspeed/l10n/tests/__init__.py b/source/extensions/lightspeed.l10n/lightspeed/l10n/tests/__init__.py
+index 89e33e7..694a9ea 100644
+--- a/source/extensions/lightspeed.l10n/lightspeed/l10n/tests/__init__.py
++++ b/source/extensions/lightspeed.l10n/lightspeed/l10n/tests/__init__.py
+@@ -3,7 +3,7 @@
+ * SPDX-License-Identifier: Apache-2.0
+ """
+ 
+-from .unit.test_ui_hook import TestUiHook
++from .unit.test_ui_hook import TestUiHook, TestWorkspaceTitles
+ from .unit.test_catalog import TestCatalog, TestFontMapping, TestPluralIndex, TestSystemLanguageDetection
+ 
+-__all__ = ["TestCatalog", "TestFontMapping", "TestPluralIndex", "TestSystemLanguageDetection", "TestUiHook"]
++__all__ = ["TestCatalog", "TestFontMapping", "TestPluralIndex", "TestSystemLanguageDetection", "TestUiHook", "TestWorkspaceTitles"]
+diff --git a/source/extensions/lightspeed.l10n/lightspeed/l10n/tests/unit/__init__.py b/source/extensions/lightspeed.l10n/lightspeed/l10n/tests/unit/__init__.py
+index 8be0021..ed07942 100644
+--- a/source/extensions/lightspeed.l10n/lightspeed/l10n/tests/unit/__init__.py
++++ b/source/extensions/lightspeed.l10n/lightspeed/l10n/tests/unit/__init__.py
+@@ -3,7 +3,7 @@
+ * SPDX-License-Identifier: Apache-2.0
+ """
+ 
+-from .test_ui_hook import TestUiHook
++from .test_ui_hook import TestUiHook, TestWorkspaceTitles
+ from .test_catalog import TestCatalog, TestFontMapping, TestPluralIndex, TestSystemLanguageDetection
+ 
+-__all__ = ["TestCatalog", "TestFontMapping", "TestPluralIndex", "TestSystemLanguageDetection", "TestUiHook"]
++__all__ = ["TestCatalog", "TestFontMapping", "TestPluralIndex", "TestSystemLanguageDetection", "TestUiHook", "TestWorkspaceTitles"]
+diff --git a/source/extensions/lightspeed.trex.packaging.core/lightspeed/trex/packaging/core/tests/unit/test_packaging.py b/source/extensions/lightspeed.trex.packaging.core/lightspeed/trex/packaging/core/tests/unit/test_packaging.py
+index ccf0f50..fc2807a 100644
+--- a/source/extensions/lightspeed.trex.packaging.core/lightspeed/trex/packaging/core/tests/unit/test_packaging.py
++++ b/source/extensions/lightspeed.trex.packaging.core/lightspeed/trex/packaging/core/tests/unit/test_packaging.py
+@@ -15,6 +15,7 @@
+ * limitations under the License.
+ """
+ 
++import os
+ import asyncio
+ import sys
+ import threading
+@@ -38,6 +39,17 @@ from omni.kit.usd.collect.omni_client_wrapper import OmniClientWrapper
+ from pxr import Sdf, Usd, UsdUtils
+ 
+ 
++
++def _p(path: str) -> str:
++    """Drive-letter test paths stay as they are on Windows and become absolute POSIX paths elsewhere.
++
++    The path handling under test treats ``C:/x`` as absolute only on Windows.
++    """
++    if os.name == "nt":
++        return path
++    drive, rest = path.split(":/", 1)
++    return f"/{drive.lower()}_drive/{rest}"
++
+ class TestPackagingCoreUnit(omni.kit.test.AsyncTestCase):
+     # Before running each test
+     async def setUp(self):
+@@ -1691,10 +1703,10 @@ class TestPackagingCoreUnit(omni.kit.test.AsyncTestCase):
+         packaging_core._collected_dependencies = {}
+ 
+         dependency_path_mock = Mock()
+-        layer_path_mock = "S:/projects/Project/mod.usda"
++        layer_path_mock = _p("S:/projects/Project/mod.usda")
+         relative_path = "./assets/cube.usda"
+         if is_absolute:
+-            relative_path = "C:/assets/sphere.usda"
++            relative_path = _p("C:/assets/sphere.usda")
+         elif is_outside:
+             relative_path = "../../../outside/pyramid.usda"
+ 
+@@ -1703,7 +1715,7 @@ class TestPackagingCoreUnit(omni.kit.test.AsyncTestCase):
+ 
+         # Act
+         val = packaging_core._redirect_inside_package_directory(
+-            dependency_path_mock, "S:/output_directory", layer_mock, relative_path
++            dependency_path_mock, _p("S:/output_directory"), layer_mock, relative_path
+         )
+ 
+         # Assert
+@@ -1726,10 +1738,10 @@ class TestPackagingCoreUnit(omni.kit.test.AsyncTestCase):
+         packaging_core._total_count = 9999
+ 
+         layer_mock = Mock()
+-        layer_mock.identifier = "C:/Test/layer.usda"
+-        absolute_path = "C:/Test/assets/test.usd"
++        layer_mock.identifier = _p("C:/Test/layer.usda")
++        absolute_path = _p("C:/Test/assets/test.usd")
+         relative_path = absolute_path if is_absolute else "./assets/test.usd"
+-        modified_path = "C:/modified_path"
++        modified_path = _p("C:/modified_path")
+ 
+         with patch.object(OmniUrl, "exists", new_callable=PropertyMock) as exists_mock:
+             exists_mock.return_value = dependency_exists
+@@ -1737,7 +1749,7 @@ class TestPackagingCoreUnit(omni.kit.test.AsyncTestCase):
+             # Act
+             val = packaging_core._modify_asset_paths(
+                 layer_mock,
+-                {absolute_path if dependency_update else "C:/absolute_path": lambda *_: modified_path},
++                {absolute_path if dependency_update else _p("C:/absolute_path"): lambda *_: modified_path},
+                 relative_path,
+             )
+ 
+@@ -1778,18 +1790,18 @@ class TestPackagingCoreUnit(omni.kit.test.AsyncTestCase):
+             packaging_core._cancel_token = True
+ 
+         layer_0 = Mock()
+-        layer_0.identifier = "C:/projects/Project/mod.usda"
++        layer_0.identifier = _p("C:/projects/Project/mod.usda")
+         layer_1 = Mock()
+-        layer_1.identifier = "C:/projects/Project/sublayer.usda"
++        layer_1.identifier = _p("C:/projects/Project/sublayer.usda")
+ 
+         layer_0_temp = Mock()
+-        layer_0_temp.identifier = "C:/projects/Project/mod_temp.usda"
++        layer_0_temp.identifier = _p("C:/projects/Project/mod_temp.usda")
+         layer_1_temp = Mock()
+-        layer_1_temp.identifier = "C:/projects/Project/sublayer_temp.usda"
++        layer_1_temp.identifier = _p("C:/projects/Project/sublayer_temp.usda")
+ 
+-        collected_asset = "C:/projects/Project/assets/cube.fbx"
+-        redirected_asset = "C:/projects/Project/deps/mods/OtherProject/assets/sphere.dds"
+-        skipped_shader = "C:/projects/Project/assets/mdl/AperturePBR_Opacity.mdl"
++        collected_asset = _p("C:/projects/Project/assets/cube.fbx")
++        redirected_asset = _p("C:/projects/Project/deps/mods/OtherProject/assets/sphere.dds")
++        skipped_shader = _p("C:/projects/Project/assets/mdl/AperturePBR_Opacity.mdl")
+         collected_asset_output = "./assets/cube.usda"
+ 
+         root_layer_mock = Mock()
+@@ -1828,7 +1840,7 @@ class TestPackagingCoreUnit(omni.kit.test.AsyncTestCase):
+                 [layer_0_temp.identifier],
+                 [layer_0, layer_1],
+                 [collected_asset, redirected_asset],
+-                "S:/mods/ProjectMod",
++                _p("S:/mods/ProjectMod"),
+                 {redirected_asset},
+                 None,
+             )
+@@ -1853,18 +1865,18 @@ class TestPackagingCoreUnit(omni.kit.test.AsyncTestCase):
+             for layer_mock in [layer_0_temp, layer_1_temp]:
+                 self.assertEqual(1, layer_mock.Export.call_count)
+ 
+-            self.assertEqual(call("S:/mods/ProjectMod"), delete_folder_mock.call_args)
++            self.assertEqual(call(_p("S:/mods/ProjectMod")), delete_folder_mock.call_args)
+             self.assertEqual(
+-                [call("S:/mods/ProjectMod"), call("S:/mods/ProjectMod/assets")], create_folder_mock.call_args_list
++                [call(_p("S:/mods/ProjectMod")), call(_p("S:/mods/ProjectMod/assets"))], create_folder_mock.call_args_list
+             )
+             self.assertEqual(
+-                call(collected_asset, str(OmniUrl("S:/mods/ProjectMod") / collected_asset_output)), copy_mock.call_args
++                call(collected_asset, str(OmniUrl(_p("S:/mods/ProjectMod")) / collected_asset_output)), copy_mock.call_args
+             )
+             for index, layer_mock in enumerate([layer_0_temp, layer_1_temp]):
+                 # Only compare the first arg since the partial function is built on the fly
+                 self.assertEqual(layer_mock, modify_assets_mock.call_args_list[index][0][0])
+                 self.assertEqual(
+-                    call(str(OmniUrl("S:/mods/ProjectMod") / OmniUrl([layer_0, layer_1][index].identifier).name)),
++                    call(str(OmniUrl(_p("S:/mods/ProjectMod")) / OmniUrl([layer_0, layer_1][index].identifier).name)),
+                     layer_mock.Export.call_args,
+                 )
+ 
+diff --git a/source/extensions/lightspeed.trex.project_wizard.core/lightspeed/trex/project_wizard/core/tests/unit/test_items.py b/source/extensions/lightspeed.trex.project_wizard.core/lightspeed/trex/project_wizard/core/tests/unit/test_items.py
+index 5fed7d9..6c04918 100644
+--- a/source/extensions/lightspeed.trex.project_wizard.core/lightspeed/trex/project_wizard/core/tests/unit/test_items.py
++++ b/source/extensions/lightspeed.trex.project_wizard.core/lightspeed/trex/project_wizard/core/tests/unit/test_items.py
+@@ -18,6 +18,7 @@
+ import os
+ import shutil
+ import subprocess
++import sys
+ from datetime import datetime
+ from pathlib import Path
+ from tempfile import TemporaryDirectory
+@@ -32,6 +33,14 @@ from lightspeed.trex.replacement.core.shared import Setup as ReplacementCore
+ from omni.flux.utils.widget.resources import get_test_data as _get_test_data
+ 
+ 
++
++def _make_dir_link(link, target) -> None:
++    """A directory junction on Windows, a symlink elsewhere (what the wizard itself creates)."""
++    if sys.platform == "win32":
++        subprocess.check_call(f'mklink /J "{link}" "{target}"', shell=True)
++    else:
++        os.symlink(target, link, target_is_directory=True)
++
+ class MockListEntry:
+     def __init__(self, path: str, size: int = 0, access: int = 0, flags=omni.client.ItemFlags.READABLE_FILE):
+         self.relative_path = path
+@@ -110,7 +119,7 @@ class TestItems(omni.kit.test.AsyncTestCase):
+         os.makedirs(project_dir, exist_ok=True)
+         os.makedirs(remix_dir, exist_ok=True)
+ 
+-        subprocess.check_call(f'mklink /J "{deps_dir}" "{remix_dir}"', shell=True)
++        _make_dir_link(deps_dir, remix_dir)
+ 
+         # Act
+         value = ProjectWizardSchema.are_project_symlinks_valid(project_file)
+@@ -148,8 +157,8 @@ class TestItems(omni.kit.test.AsyncTestCase):
+             os.makedirs(mods_dir, exist_ok=True)
+             os.makedirs(project_dir, exist_ok=True)
+ 
+-            subprocess.check_call(f'mklink /J "{deps_dir}" "{remix_dir}"', shell=True)
+-            subprocess.check_call(f'mklink /J "{project_link_dir}" "{project_dir}"', shell=True)
++            _make_dir_link(deps_dir, remix_dir)
++            _make_dir_link(project_link_dir, project_dir)
+ 
+             # Act
+             value = ProjectWizardSchema.are_project_symlinks_valid(project_file)
+diff --git a/source/extensions/lightspeed.trex.project_wizard.core/lightspeed/trex/project_wizard/core/tests/unit/test_wizard.py b/source/extensions/lightspeed.trex.project_wizard.core/lightspeed/trex/project_wizard/core/tests/unit/test_wizard.py
+index 15f2750..d12ca1e 100644
+--- a/source/extensions/lightspeed.trex.project_wizard.core/lightspeed/trex/project_wizard/core/tests/unit/test_wizard.py
++++ b/source/extensions/lightspeed.trex.project_wizard.core/lightspeed/trex/project_wizard/core/tests/unit/test_wizard.py
+@@ -1108,10 +1108,12 @@ class TestWizard(omni.kit.test.AsyncTestCase):
+         mod_link_dir = remix_dir / constants.REMIX_MODS_FOLDER / project_dir.stem
+ 
+         args, kwargs = mock.check_call_mock.call_args
+-        if deps_or_remix:
+-            self.assertEqual(f'mklink /J "{mod_link_dir}" "{project_dir}"', args[0])
++        link, target = (mod_link_dir, project_dir) if deps_or_remix else (deps_dir, remix_dir)
++        if sys.platform == "win32":
++            self.assertEqual(f'mklink /J "{link}" "{target}"', args[0])
+         else:
+-            self.assertEqual(f'mklink /J "{deps_dir}" "{remix_dir}"', args[0])
++            # omni.flux.utils.common.symlink: ln -s takes the target first.
++            self.assertEqual(f'ln -s "{target}" "{link}"', args[0])
+         self.assertEqual({"shell": True}, kwargs)
+ 
+     async def __run_test_insert_existing_mods_should_quick_return(
+diff --git a/source/extensions/lightspeed.trex.rtxio.core/lightspeed/trex/rtxio/core/tests/e2e/test_core.py b/source/extensions/lightspeed.trex.rtxio.core/lightspeed/trex/rtxio/core/tests/e2e/test_core.py
+index 1ad454a..39f6645 100644
+--- a/source/extensions/lightspeed.trex.rtxio.core/lightspeed/trex/rtxio/core/tests/e2e/test_core.py
++++ b/source/extensions/lightspeed.trex.rtxio.core/lightspeed/trex/rtxio/core/tests/e2e/test_core.py
+@@ -29,6 +29,14 @@ from pxr import Sdf, Usd
+ _RTXIO_PACKAGE_MAGIC = b"\x0d\xd0\xad\xba"
+ 
+ 
++
++def _remove_link(path: Path) -> None:
++    """Remove a directory link made by _create_folder_symlinks: a junction on Windows, a symlink elsewhere."""
++    if path.is_symlink():
++        path.unlink()
++    else:
++        path.rmdir()
++
+ class TestRtxIoCoreE2E(omni.kit.test.AsyncTestCase):
+     @staticmethod
+     def _write_fake_rtxio_package(path: Path):
+@@ -348,7 +356,7 @@ class TestRtxIoCoreE2E(omni.kit.test.AsyncTestCase):
+             try:
+                 result = RtxIoCore.find_rtxio_package_files(mod_directory)
+             finally:
+-                junction_directory.rmdir()
++                _remove_link(junction_directory)
+ 
+         self.assertEqual([root_pkg], result)
+ 
+@@ -364,6 +372,6 @@ class TestRtxIoCoreE2E(omni.kit.test.AsyncTestCase):
+             try:
+                 result = RtxIoCore.find_rtxio_package_files(junction_directory)
+             finally:
+-                junction_directory.rmdir()
++                _remove_link(junction_directory)
+ 
+         self.assertEqual([junction_directory / "mod.pkg"], result)

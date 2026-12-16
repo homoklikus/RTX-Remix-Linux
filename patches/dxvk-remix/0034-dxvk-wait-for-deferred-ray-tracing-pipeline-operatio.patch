@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Wed, 16 Dec 2026 01:50:17 +0100
+Subject: [PATCH 34/34] dxvk: wait for deferred ray tracing pipeline operations
+ to complete
+
+vkDeferredOperationJoinKHR returning VK_THREAD_DONE_KHR/VK_THREAD_IDLE_KHR
+does not mean the operation is complete. The pipeline code destroyed the
+deferred operation without checking for VK_NOT_READY, which is invalid and
+matched the sporadic SIGSEGV in an NVIDIA driver thread (libnvidia-glcore
++0xe7234b) seen while DxvkStateCache compiled several ray tracing pipelines
+at once. Keep joining until vkGetDeferredOperationResultKHR is no longer
+VK_NOT_READY.
+---
+ src/dxvk/dxvk_raytracing.cpp | 18 +++++++++++++++++-
+ 1 file changed, 17 insertions(+), 1 deletion(-)
+
+diff --git a/src/dxvk/dxvk_raytracing.cpp b/src/dxvk/dxvk_raytracing.cpp
+index bc15aaa..32fcc52 100644
+--- a/src/dxvk/dxvk_raytracing.cpp
++++ b/src/dxvk/dxvk_raytracing.cpp
+@@ -1,6 +1,7 @@
+ #include "dxvk_raytracing.h"
+ 
+ #include <future>
++#include <thread>
+ 
+ #include "../util/log/metrics.h"
+ 
+@@ -361,7 +362,22 @@ namespace dxvk {
+         VK_THROW_IF_FAILED(f.get());
+       }
+ 
+-      VK_THROW_IF_FAILED(m_vkd->vkGetDeferredOperationResultKHR(m_vkd->device(), deferredOp));
++      // NV-DXVK start: wait for the deferred operation to complete
++      // A join that returns VK_THREAD_DONE_KHR or VK_THREAD_IDLE_KHR does not
++      // mean the operation is complete: other threads (including the driver's
++      // own) may still be working on it. Destroying it while the result is
++      // VK_NOT_READY is invalid and crashed the NVIDIA Linux driver in one of
++      // its worker threads while several ray tracing pipelines compiled at once.
++      VkResult opResult;
++      while ((opResult = m_vkd->vkGetDeferredOperationResultKHR(m_vkd->device(), deferredOp)) == VK_NOT_READY) {
++        const VkResult joinResult = m_vkd->vkDeferredOperationJoinKHR(m_vkd->device(), deferredOp);
++        VK_THROW_IF_FAILED(joinResult);
++        if (joinResult == VK_THREAD_DONE_KHR || joinResult == VK_THREAD_IDLE_KHR) {
++          std::this_thread::yield();
++        }
++      }
++      VK_THROW_IF_FAILED(opResult);
++      // NV-DXVK end
+     }
+ 
+     m_vkd->vkDestroyDeferredOperationKHR(m_vkd->device(), deferredOp, VK_NULL_HANDLE);

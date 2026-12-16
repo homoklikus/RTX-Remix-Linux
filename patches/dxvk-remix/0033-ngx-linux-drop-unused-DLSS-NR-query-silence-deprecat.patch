@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Wed, 16 Dec 2026 01:43:19 +0100
+Subject: [PATCH 33/34] ngx linux: drop unused DLSS-NR query, silence
+ deprecated sharpening, log MFG frame count
+
+---
+ src/dxvk/rtx_render/rtx_ngx_wrapper_linux.cpp | 29 +++++++++++--------
+ 1 file changed, 17 insertions(+), 12 deletions(-)
+
+diff --git a/src/dxvk/rtx_render/rtx_ngx_wrapper_linux.cpp b/src/dxvk/rtx_render/rtx_ngx_wrapper_linux.cpp
+index 16d4a30..9341bfd 100644
+--- a/src/dxvk/rtx_render/rtx_ngx_wrapper_linux.cpp
++++ b/src/dxvk/rtx_render/rtx_ngx_wrapper_linux.cpp
+@@ -104,13 +104,9 @@ namespace {
+ namespace dxvk
+ {
+   namespace {
+-    NVSDK_NGX_Result queryDlssNeuralRenderingVramAllocation(
+-        NVSDK_NGX_Parameter* pParameters,
+-        unsigned long long* pVramAllocationBytes) {
+-      (void) pParameters;
+-      (void) pVramAllocationBytes;
+-      return NVSDK_NGX_Result_FAIL_FeatureNotSupported;
+-    }
++    // DLSS Neural Rendering (DLSS-NR) has no Linux NGX snippet in DLSS SDK
++    // 310.9.1 (only dlss/dlssd/dlssg), so NGXNeuralRenderingContext is
++    // unavailable here and reports itself as not initialised.
+ 
+     std::string resultToString(NVSDK_NGX_Result result) {
+       char buf[1024];
+@@ -363,7 +359,8 @@ namespace dxvk
+     Logger::info(str::format("[NGX] Native Linux NGX initialized (DLSS SR: ",
+       m_supportsDLSS ? "available" : "unavailable",
+       ", Ray Reconstruction: ", m_supportsRayReconstruction ? "available" : "unavailable",
+-      ", Frame Generation: ", m_supportsDLFG ? "available" : "unavailable", ")"));
++      ", Frame Generation: ", m_supportsDLFG ? "available" : "unavailable",
++      ", max generated frames per rendered frame: ", m_supportsDLFG ? m_dlfgMaxInterpolatedFrames : 0u, ")"));
+     return true;
+   }
+ 
+@@ -625,7 +622,11 @@ namespace dxvk
+     createFlags |= depthInverted ? NVSDK_NGX_DLSS_Feature_Flags_DepthInverted : 0;
+     createFlags |= jitteredMV ? NVSDK_NGX_DLSS_Feature_Flags_MVJittered : 0;
+     createFlags |= autoExposure ? NVSDK_NGX_DLSS_Feature_Flags_AutoExposure : 0;
++    // Same as upstream: the SDK marks the sharpening flag deprecated (ignored by DLSS 3+).
++#pragma GCC diagnostic push
++#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+     createFlags |= sharpening ? NVSDK_NGX_DLSS_Feature_Flags_DoSharpening : 0;
++#pragma GCC diagnostic pop
+ 
+     NVSDK_NGX_DLSS_Create_Params createParams = {};
+ 
+@@ -702,8 +703,8 @@ namespace dxvk
+     // In DLSS v2, the target is already upsampled (while in v1, the upsampling is handled in a later pass)
+     uint32_t inWidth = buffers.pUnresolvedColor->image->info().extent.width;
+     uint32_t inHeight = buffers.pUnresolvedColor->image->info().extent.height;
+-    uint32_t outWidth = buffers.pResolvedColor->image->info().extent.width;
+-    uint32_t outHeight = buffers.pResolvedColor->image->info().extent.height;
++    [[maybe_unused]] uint32_t outWidth = buffers.pResolvedColor->image->info().extent.width;
++    [[maybe_unused]] uint32_t outHeight = buffers.pResolvedColor->image->info().extent.height;
+     assert(outWidth >= inWidth && outHeight >= inHeight);
+ 
+     bool success = true;
+@@ -780,7 +781,11 @@ namespace dxvk
+     createFlags |= depthInverted ? NVSDK_NGX_DLSS_Feature_Flags_DepthInverted : 0;
+     createFlags |= jitteredMV ? NVSDK_NGX_DLSS_Feature_Flags_MVJittered : 0;
+     createFlags |= autoExposure ? NVSDK_NGX_DLSS_Feature_Flags_AutoExposure : 0;
++    // Same as upstream: the SDK marks the sharpening flag deprecated (ignored by DLSS 3+).
++#pragma GCC diagnostic push
++#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+     createFlags |= sharpening ? NVSDK_NGX_DLSS_Feature_Flags_DoSharpening : 0;
++#pragma GCC diagnostic pop
+ 
+     VkCommandBuffer vkCommandBuffer = renderContext->getCommandList()->getCmdBuffer(dxvk::DxvkCmdBuffer::ExecBuffer);
+ 
+@@ -863,8 +868,8 @@ namespace dxvk
+     // In DLSS v2, the target is already upsampled (while in v1, the upsampling is handled in a later pass)
+     uint32_t inWidth = buffers.pUnresolvedColor->image->info().extent.width;
+     uint32_t inHeight = buffers.pUnresolvedColor->image->info().extent.height;
+-    uint32_t outWidth = buffers.pResolvedColor->image->info().extent.width;
+-    uint32_t outHeight = buffers.pResolvedColor->image->info().extent.height;
++    [[maybe_unused]] uint32_t outWidth = buffers.pResolvedColor->image->info().extent.width;
++    [[maybe_unused]] uint32_t outHeight = buffers.pResolvedColor->image->info().extent.height;
+     assert(outWidth >= inWidth && outHeight >= inHeight);
+ 
+     bool success = true;
