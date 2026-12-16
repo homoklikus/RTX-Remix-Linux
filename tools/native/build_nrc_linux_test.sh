@@ -9,7 +9,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 # shellcheck source=/dev/null
 source "$ROOT/tools/native/native_flags.sh"
-SRC="$ROOT/sources/dxvk-remix"
+SRC="${NATIVE_SRC_DIR:-$ROOT/sources/dxvk-remix}"  # NATIVE_SRC_DIR: another checkout (e.g. a bisect worktree)
 OUT="${NATIVE_BUILD_DIR:-$ROOT/.data/native/dxvk-core}"
 
 "$ROOT/tools/native/build_nrc_linux_shaders.sh" "$OUT"

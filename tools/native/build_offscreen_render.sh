@@ -11,7 +11,7 @@ set -euo pipefail
 _ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 # shellcheck source=/dev/null
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/native_flags.sh"
-SRC="$_ROOT/sources/dxvk-remix"
+SRC="${NATIVE_SRC_DIR:-$_ROOT/sources/dxvk-remix}"  # NATIVE_SRC_DIR: another checkout
 OUT="${NATIVE_BUILD_DIR:-$_ROOT/.data/native/dxvk-core}"
 OBJ="$OUT/obj"
 USDLIB="$_ROOT/.data/work/toolkit-build/linux-x86_64/release/extscache/omni.usd.libs-1.0.3+6312fa25.lx64.r.cp312/bin"

@@ -11,7 +11,7 @@ _SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 # shellcheck source=/dev/null
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/native_flags.sh"
 ROOT="$(cd "$_SCRIPT_DIR/../.." && pwd -P)"
-SRC="$ROOT/sources/dxvk-remix"
+SRC="${NATIVE_SRC_DIR:-$ROOT/sources/dxvk-remix}"  # NATIVE_SRC_DIR: another checkout (e.g. a bisect worktree)
 OUT="${NATIVE_BUILD_DIR:-$ROOT/.data/native/dxvk-core}"
 # NATIVE_SANITIZE=1 wlacza AddressSanitizer (diagnostyka uszkodzen pamieci).
 SAN_FLAGS=()
