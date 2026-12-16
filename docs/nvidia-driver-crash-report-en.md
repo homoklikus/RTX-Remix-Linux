@@ -105,6 +105,27 @@ crashes seen in the reproducer, but **not** this one: 2.3 % of start-ups still f
 figures do not grow over the loop (file descriptors at start 306–307, threads at start 108–109,
 resident memory at start 3.3–3.7 GB), so no leak in the application builds up toward the crash.
 
+## Same class without Omniverse Kit (16 Dec 2026)
+
+The RTX Remix runtime alone (the offscreen test renderer: one process, one
+`VkDevice`, no Kit, no second device, synchronous pipeline compilation) crashed
+once in 32 start-ups of a render regression run, a few hundred milliseconds
+after device creation, while the first pipelines were compiled:
+
+```
+#0  libnvidia-eglcore.so.620.70.10 + 0xd5441d
+#1  libnvidia-eglcore.so.620.70.10 + 0xd04b22
+#2  libnvidia-eglcore.so.620.70.10 + 0x98304a      (driver thread entry)
+#3  libc.so.6 + 0x9273b                           (start_thread)
+#4  libc.so.6 + 0x1104f8                          (clone3)
+```
+
+As in the Kit crashes, the fault is in a driver worker thread, not in an
+application thread. This makes it unlikely that the second `VkDevice` created
+by Omniverse Kit, or Kit itself, is a precondition. The application build used
+the workaround of deferring `vkDestroyPipeline` while ray tracing pipelines are
+created.
+
 ## What was ruled out on the application side
 
 * Pipelines are created only with valid create infos; deferred operations are joined to
