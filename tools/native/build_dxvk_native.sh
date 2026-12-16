@@ -92,6 +92,9 @@ is_port_file() {
   return 1
 }
 
+# Independent NRC (rtx_nrc_linux.cpp): compute shaders -> SPIR-V headers in $OUT/nrc_linux.
+"$_SCRIPT_DIR/build_nrc_linux_shaders.sh" "$OUT"
+
 # version.h generowany przez meson.
 cat > "$OUT/version.h" <<'EOF'
 #pragma once

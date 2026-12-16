@@ -75,6 +75,9 @@ if [[ "${NATIVE_SANITIZE:-0}" != "0" && "${NATIVE_SANITIZE:-0}" != "false" && -n
   fi
   unset _san
 fi
+# Independent NRC (rtx_nrc_linux.cpp): compute shaders -> SPIR-V headers in $OUT/nrc_linux.
+"$_SCRIPT_DIR/build_nrc_linux_shaders.sh" "$OUT"
+
 CXXFLAGS=(-std=c++17 -fPIC -O2 -g -w -Wno-changes-meaning "${SAN_FLAGS[@]}" -include "$SRC/src/util/platform/win32_compat.h" "${INC[@]}" "${DEFS[@]}" "${SIMD[@]}")
 
 cd "$SRC"

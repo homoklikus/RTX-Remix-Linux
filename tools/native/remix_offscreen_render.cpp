@@ -622,6 +622,38 @@ bool createLights(Scene& scene, remixapi_TextureHandle skyTexture, bool alternat
 
 }
 
+// Reads the offscreen target back and writes it as PNG (used for extra frames).
+bool saveTarget(const dxvk::Rc<dxvk::DxvkDevice>& device, const dxvk::Rc<dxvk::RtxContext>& context,
+                const dxvk::Rc<dxvk::DxvkImage>& target, uint32_t width, uint32_t height, const char* path) {
+  const VkDeviceSize rowPitch = VkDeviceSize(width) * 4;
+  const VkDeviceSize slicePitch = rowPitch * height;
+  dxvk::DxvkBufferCreateInfo bufferInfo = {};
+  bufferInfo.size = slicePitch;
+  bufferInfo.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+  bufferInfo.stages = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_HOST_BIT;
+  bufferInfo.access = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_HOST_READ_BIT;
+  dxvk::Rc<dxvk::DxvkBuffer> readback = device->createBuffer(bufferInfo,
+    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
+    dxvk::DxvkMemoryStats::Category::RTXBuffer, "Offscreen Frame Readback");
+  VkImageSubresourceLayers subresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+  context->copyImageToBuffer(readback, 0, rowPitch, slicePitch, target, subresource, VkOffset3D{ 0, 0, 0 }, VkExtent3D{ width, height, 1 });
+  context->emitMemoryBarrier(0, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+    VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+  context->flushCommandList();
+  device->waitForIdle();
+  const uint8_t* pixels = static_cast<const uint8_t*>(readback->mapPtr(0));
+  if (!pixels)
+    return false;
+  std::vector<uint8_t> rgba(size_t(width) * height * 4);
+  for (size_t i = 0; i < size_t(width) * height; ++i) {
+    rgba[i * 4 + 0] = pixels[i * 4 + 2];
+    rgba[i * 4 + 1] = pixels[i * 4 + 1];
+    rgba[i * 4 + 2] = pixels[i * 4 + 0];
+    rgba[i * 4 + 3] = 255;
+  }
+  return writePng(path, width, height, rgba.data());
+}
+
 int main(int argc, char** argv) {
   uint32_t width = 640;
   uint32_t height = 360;
@@ -868,6 +900,18 @@ int main(int argc, char** argv) {
       context->flushCommandList();
       device->waitForIdle();
       const auto frameEnd = std::chrono::steady_clock::now();
+      // OFFSCREEN_SAVE_LAST=N: also save the last N frames (temporal stability tests).
+      if (const char* saveLast = std::getenv("OFFSCREEN_SAVE_LAST")) {
+        const uint32_t n = uint32_t(std::max(0, std::atoi(saveLast)));
+        if (n > 0 && frame + n >= frameCount && frame + 1 < frameCount) {
+          std::string path(outputPath);
+          const size_t dot = path.rfind(".png");
+          char suffix[32];
+          std::snprintf(suffix, sizeof(suffix), "_f%04u.png", frame + 1);
+          path = (dot == std::string::npos ? path : path.substr(0, dot)) + suffix;
+          saveTarget(device, context, target, width, height, path.c_str());
+        }
+      }
       const double frameMs = std::chrono::duration<double, std::milli>(frameEnd - frameStart).count();
       if (frame >= warmupFrames) {
         measuredFrameMs.push_back(frameMs);
