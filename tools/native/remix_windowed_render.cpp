@@ -496,15 +496,24 @@ remixapi_MeshHandle createMesh(Scene& scene, const MeshBuilder& mesh, remixapi_M
   return handle;
 }
 
-bool setupCamera(Scene& scene, float width, float height, bool alternateCamera) {
+bool setupCamera(Scene& scene, float width, float height, bool alternateCamera, float orbitAngle = 0.f) {
   // Drugi wariant kamery: inny punkt widzenia (lewa strona, nizej i blizej),
   // ten sam cel, aby weryfikowac geometrie, cienie i odbicia z innej strony.
-  const float px = alternateCamera ? -5.2f : 5.5f;
+  const float px0 = alternateCamera ? -5.2f : 5.5f;
   const float py = alternateCamera ? 2.35f : 3.2f;
-  const float pz = alternateCamera ? 6.8f : 7.5f;
+  const float pz0 = alternateCamera ? 6.8f : 7.5f;
   const float tx = alternateCamera ? 0.35f : 0.f;
   const float ty = alternateCamera ? 0.85f : 1.f;
   const float tz = alternateCamera ? 0.35f : 0.f;
+  // Optional orbit around the target (image-quality tests of frame generation):
+  // the camera position is rotated about the vertical axis through the target.
+  float px = px0, pz = pz0;
+  if (orbitAngle != 0.f) {
+    const float c = std::cos(orbitAngle), s = std::sin(orbitAngle);
+    const float dx = px0 - tx, dz = pz0 - tz;
+    px = tx + c * dx - s * dz;
+    pz = tz + s * dx + c * dz;
+  }
 
   // Kierunek patrzenia (od kamery do celu), normalizowany.
   float fx = tx - px, fy = ty - py, fz = tz - pz;
@@ -653,6 +662,10 @@ struct WindowArgs {
   std::string screenshotPath;
   bool dlfg = false;              // present through DxvkDLFGPresenter (DLSS Frame Generation)
   uint32_t generatedFrames = 1;   // generated frames per rendered frame (2+ = Multi Frame Generation)
+  float orbitStep = 0.f;          // camera orbit per rendered frame (radians)
+  std::string captureDir;         // save rendered frames captureFrom..captureFrom+captureCount-1 (1-based)
+  uint32_t captureFrom = 1;
+  uint32_t captureCount = 0;
 };
 
 bool parseWindowArgs(int argc, char** argv, WindowArgs& args) {
@@ -670,6 +683,14 @@ bool parseWindowArgs(int argc, char** argv, WindowArgs& args) {
     } else if (arg == "--dlfg-frames" && i + 1 < argc) {
       args.dlfg = true;
       args.generatedFrames = uint32_t(std::max<long>(std::atol(argv[++i]), 1));
+    } else if (arg == "--orbit-step" && i + 1 < argc) {
+      args.orbitStep = float(std::atof(argv[++i]));
+    } else if (arg == "--capture-dir" && i + 1 < argc) {
+      args.captureDir = argv[++i];
+    } else if (arg == "--capture-from" && i + 1 < argc) {
+      args.captureFrom = uint32_t(std::max<long>(std::atol(argv[++i]), 1));
+    } else if (arg == "--capture-count" && i + 1 < argc) {
+      args.captureCount = uint32_t(std::max<long>(std::atol(argv[++i]), 0));
     } else if (arg == "--screenshot" && i + 1 < argc) {
       args.screenshotPath = argv[++i];
     } else if (arg == "--title" && i + 1 < argc) {
@@ -704,7 +725,9 @@ dxvk::Rc<dxvk::DxvkImage> createRenderTarget(
   dxvk::DxvkImageCreateInfo imageInfo = {};
   imageInfo.type = VK_IMAGE_TYPE_2D;
   imageInfo.format = VK_FORMAT_B8G8R8A8_SRGB;
-  imageInfo.flags = 0;
+  // Mutable format: the blit into the (UNORM) swapchain reads the target through a
+  // UNORM view, so the sRGB-encoded bytes reach the window unchanged.
+  imageInfo.flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
   imageInfo.sampleCount = VK_SAMPLE_COUNT_1_BIT;
   imageInfo.extent = { width, height, 1 };
   imageInfo.numLayers = 1;
@@ -730,10 +753,15 @@ dxvk::Rc<dxvk::DxvkImage> createRenderTarget(
 
 dxvk::Rc<dxvk::DxvkImageView> createSampledView(
     const dxvk::Rc<dxvk::DxvkDevice>& device,
-    const dxvk::Rc<dxvk::DxvkImage>& image) {
+    const dxvk::Rc<dxvk::DxvkImage>& image,
+    bool swapchainIsSrgb) {
   dxvk::DxvkImageViewCreateInfo viewInfo = {};
   viewInfo.type = VK_IMAGE_VIEW_TYPE_2D;
-  viewInfo.format = image->info().format;
+  // Sampling an *_SRGB view decodes to linear; the UNORM swapchain would then show
+  // linear values as if they were sRGB (too dark). Read the bytes as they are.
+  // (With an *_SRGB swapchain decode + encode cancel out, so the sRGB view is right there.)
+  viewInfo.format = image->info().format == VK_FORMAT_B8G8R8A8_SRGB && !swapchainIsSrgb
+    ? VK_FORMAT_B8G8R8A8_UNORM : image->info().format;
   viewInfo.usage = VK_IMAGE_USAGE_SAMPLED_BIT;
   viewInfo.aspect = VK_IMAGE_ASPECT_COLOR_BIT;
   viewInfo.minLevel = 0;
@@ -818,7 +846,7 @@ dxvk::vk::PresenterDesc makePresenterDesc(uint32_t width, uint32_t height, bool 
 int main(int argc, char** argv) {
   WindowArgs args;
   if (!parseWindowArgs(argc, argv, args)) {
-    std::fprintf(stderr, "Uzycie: %s [szerokosc] [wysokosc] [klatki] [--x11|--wayland] [--fullscreen] [--screenshot plik.png] [--title tekst] [--dlfg] [--dlfg-frames N]\n", argv[0]);
+    std::fprintf(stderr, "Uzycie: %s [szerokosc] [wysokosc] [klatki] [--x11|--wayland] [--fullscreen] [--screenshot plik.png] [--title tekst] [--dlfg] [--dlfg-frames N] [--orbit-step rad] [--capture-dir dir --capture-from N --capture-count K]\n", argv[0]);
     return 2;
   }
 
@@ -1001,7 +1029,11 @@ int main(int argc, char** argv) {
       targetView = nullptr;
       target = createRenderTarget(device, width, height);
       context->changeImageLayout(target, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-      targetView = createSampledView(device, target);
+      {
+        const VkFormat swapFormat = presenter->info().format.format;
+        targetView = createSampledView(device, target,
+          swapFormat == VK_FORMAT_B8G8R8A8_SRGB || swapFormat == VK_FORMAT_R8G8B8A8_SRGB);
+      }
       context->resetScreenResolution({ width, height, 1 });
     };
 
@@ -1056,6 +1088,45 @@ int main(int argc, char** argv) {
       }
     };
 
+    // Readback of the rendered frame (target) to a PNG: final screenshot and capture series.
+    auto saveTarget = [&](const char* path) -> bool {
+      device->waitForIdle();
+      const VkDeviceSize rowPitch = VkDeviceSize(width) * 4;
+      const VkDeviceSize slicePitch = rowPitch * height;
+      dxvk::DxvkBufferCreateInfo bufferInfo = {};
+      bufferInfo.size = slicePitch;
+      bufferInfo.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+      bufferInfo.stages = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_HOST_BIT;
+      bufferInfo.access = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_HOST_READ_BIT;
+      dxvk::Rc<dxvk::DxvkBuffer> readback = device->createBuffer(bufferInfo,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
+        dxvk::DxvkMemoryStats::Category::RTXBuffer, "Windowed Readback");
+      VkImageSubresourceLayers subresource = {};
+      subresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+      subresource.mipLevel = 0;
+      subresource.baseArrayLayer = 0;
+      subresource.layerCount = 1;
+      context->copyImageToBuffer(readback, 0, rowPitch, slicePitch, target, subresource,
+                                 VkOffset3D{0, 0, 0}, VkExtent3D{width, height, 1});
+      context->emitMemoryBarrier(0,
+        VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+        VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+      context->flushCommandList();
+      device->waitForIdle();
+      const uint8_t* pixels = static_cast<const uint8_t*>(readback->mapPtr(0));
+      if (pixels != nullptr) {
+        std::vector<uint8_t> rgba(size_t(width) * height * 4);
+        for (size_t i = 0; i < size_t(width) * height; ++i) {
+          rgba[i * 4 + 0] = pixels[i * 4 + 2];
+          rgba[i * 4 + 1] = pixels[i * 4 + 1];
+          rgba[i * 4 + 2] = pixels[i * 4 + 0];
+          rgba[i * 4 + 3] = 255;
+        }
+        return writePng(path, width, height, rgba.data());
+      }
+      return false;
+    };
+
     while (!window->shouldClose()) {
       if (args.frames > 0 && renderedFrames >= args.frames)
         break;
@@ -1083,7 +1154,7 @@ int main(int argc, char** argv) {
       reflex.beginSimulation(reflexFrameId);
       // Input is sampled at the start of the simulation (PCL ping equivalent on Linux).
       reflex.latencyPing(reflexFrameId);
-      if (!setupCamera(scene, float(width), float(height), args.alternateCamera)) {
+      if (!setupCamera(scene, float(width), float(height), args.alternateCamera, args.orbitStep * float(renderedFrames))) {
         std::fprintf(stderr, "SetupCamera nie powiodlo sie\n");
         return 8;
       }
@@ -1113,6 +1184,12 @@ int main(int argc, char** argv) {
       context->flushCommandList();
       reflex.endRendering(reflexFrameId);
       device->waitForIdle();
+      if (!args.captureDir.empty() && reflexFrameId >= args.captureFrom &&
+          reflexFrameId < uint64_t(args.captureFrom) + args.captureCount) {
+        char name[64];
+        std::snprintf(name, sizeof(name), "/rendered_%llu.png", (unsigned long long) reflexFrameId);
+        saveTarget((args.captureDir + name).c_str());
+      }
 
       dxvk::vk::PresenterSync sync = {};
       uint32_t imageIndex = 0;
@@ -1202,41 +1279,8 @@ int main(int argc, char** argv) {
     }
 
     if (!args.screenshotPath.empty()) {
-      device->waitForIdle();
-      const VkDeviceSize rowPitch = VkDeviceSize(width) * 4;
-      const VkDeviceSize slicePitch = rowPitch * height;
-      dxvk::DxvkBufferCreateInfo bufferInfo = {};
-      bufferInfo.size = slicePitch;
-      bufferInfo.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-      bufferInfo.stages = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_HOST_BIT;
-      bufferInfo.access = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_HOST_READ_BIT;
-      dxvk::Rc<dxvk::DxvkBuffer> readback = device->createBuffer(bufferInfo,
-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
-        dxvk::DxvkMemoryStats::Category::RTXBuffer, "Windowed Readback");
-      VkImageSubresourceLayers subresource = {};
-      subresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-      subresource.mipLevel = 0;
-      subresource.baseArrayLayer = 0;
-      subresource.layerCount = 1;
-      context->copyImageToBuffer(readback, 0, rowPitch, slicePitch, target, subresource,
-                                 VkOffset3D{0, 0, 0}, VkExtent3D{width, height, 1});
-      context->emitMemoryBarrier(0,
-        VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
-        VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
-      context->flushCommandList();
-      device->waitForIdle();
-      const uint8_t* pixels = static_cast<const uint8_t*>(readback->mapPtr(0));
-      if (pixels != nullptr) {
-        std::vector<uint8_t> rgba(size_t(width) * height * 4);
-        for (size_t i = 0; i < size_t(width) * height; ++i) {
-          rgba[i * 4 + 0] = pixels[i * 4 + 2];
-          rgba[i * 4 + 1] = pixels[i * 4 + 1];
-          rgba[i * 4 + 2] = pixels[i * 4 + 0];
-          rgba[i * 4 + 3] = 255;
-        }
-        if (writePng(args.screenshotPath.c_str(), width, height, rgba.data())) {
-          std::printf("Zapisano zrzut okna: %s (%ux%u)\n", args.screenshotPath.c_str(), width, height);
-        }
+      if (saveTarget(args.screenshotPath.c_str())) {
+        std::printf("Zapisano zrzut okna: %s (%ux%u)\n", args.screenshotPath.c_str(), width, height);
       }
     }
 
