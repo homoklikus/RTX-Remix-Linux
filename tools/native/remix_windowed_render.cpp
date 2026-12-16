@@ -1081,6 +1081,8 @@ int main(int argc, char** argv) {
       reflex.updateMode();
       reflex.sleep();
       reflex.beginSimulation(reflexFrameId);
+      // Input is sampled at the start of the simulation (PCL ping equivalent on Linux).
+      reflex.latencyPing(reflexFrameId);
       if (!setupCamera(scene, float(width), float(height), args.alternateCamera)) {
         std::fprintf(stderr, "SetupCamera nie powiodlo sie\n");
         return 8;
@@ -1173,12 +1175,15 @@ int main(int argc, char** argv) {
       }
       if (std::getenv("RTX_REFLEX_STATS") && reflex.reflexInitialized() && renderedFrames % 60 == 0) {
         const dxvk::LatencyStats stats = reflex.getLatencyStats();
-        std::printf("[Reflex] frames=%llu ids=[%llu..%llu] gpuRender=%.3f..%.3f ms renderSubmit=%.3f..%.3f ms present=%.3f..%.3f ms gameToRender=%.3f..%.3f ms\n",
+        std::printf("[Reflex] frames=%llu ids=[%llu..%llu] gpuRender=%.3f..%.3f ms renderSubmit=%.3f..%.3f ms present=%.3f..%.3f ms gameToRender=%.3f..%.3f ms inputSample=%llu inputToPresentEnd=%.3f ms\n",
           (unsigned long long) renderedFrames, (unsigned long long) stats.frameIDMin, (unsigned long long) stats.frameIDMax,
           stats.gpuRenderDurationMin, stats.gpuRenderDurationMax,
           stats.renderSubmitDurationMin, stats.renderSubmitDurationMax,
           stats.presentDurationMin, stats.presentDurationMax,
-          stats.gameToRenderDurationMin, stats.gameToRenderDurationMax);
+          stats.gameToRenderDurationMin, stats.gameToRenderDurationMax,
+          (unsigned long long) stats.inputSampleCurrentTime,
+          stats.presentCurrentEndTime > stats.inputSampleCurrentTime && stats.inputSampleCurrentTime != 0
+            ? double(stats.presentCurrentEndTime - stats.inputSampleCurrentTime) / 1000.0 : 0.0);
         std::fflush(stdout);
       }
       if (args.frames == 0) {
