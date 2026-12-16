@@ -12,7 +12,8 @@ thread, a few seconds after an application creates its Vulkan device and starts 
 tracing and compute pipelines on several threads. Observed while running the RTX Remix runtime
 (a DXVK-based Vulkan renderer) as a Hydra render delegate inside NVIDIA Omniverse Kit 110.1 on
 Linux. Frequency: 3 crashes in about 40 Kit start-ups on 15–16 Dec 2026 (2 of ~30 after an
-application-side fix of deferred operation handling). The faulting instruction reads through a
+application-side fix of deferred operation handling); 7 of 300 in a later scripted run with all
+application-side workarounds in place (see "Long run"). The faulting instruction reads through a
 NULL pointer stored at offset `0x2a8` of a driver object.
 
 A stand-alone reproducer (Vulkan only) shows that **destroying pipelines on one thread while other
@@ -83,6 +84,26 @@ The application creates two `VkDevice`s on the same GPU in one process (Omnivers
 renderer and the RTX Remix device), uses `VK_KHR_deferred_host_operations` for ray tracing
 pipelines, one `VkPipelineCache` per device shared by its compiler threads, and NGX (DLSS) is
 initialised on a worker thread shortly after device creation.
+
+## Long run: 300 Toolkit start-ups (16 Dec 2026)
+
+A scripted loop started the Toolkit 300 times with the same remaster project (three camera/viewport
+variants, each run opens the project, renders, closes with an uncancellable quit). The application
+build already contained the workaround from the reproducer section: `vkDestroyPipeline` is deferred
+while any ray tracing pipeline is being created.
+
+| Result | Count |
+|---|---|
+| Clean exit | 293 |
+| SIGSEGV | 7 (runs 45, 86, 126, 146, 254, 260, 265) |
+| Hangs | 0 |
+
+All seven crashes have exactly the stack shown above (`+0xe7234b` ← `+0xe428fc` ← `+0xa024d4`,
+driver worker thread), during start-up, a few seconds after device creation, while other threads
+create ray tracing pipelines and pipeline layouts. So the application-side workaround removes the
+crashes seen in the reproducer, but **not** this one: 2.3 % of start-ups still fail. Per-run resource
+figures do not grow over the loop (file descriptors at start 306–307, threads at start 108–109,
+resident memory at start 3.3–3.7 GB), so no leak in the application builds up toward the crash.
 
 ## What was ruled out on the application side
 
