@@ -9,7 +9,10 @@ source "$_ROOT/tools/env.sh"
 
 BIN="${OFFSCREEN_BIN:-$_ROOT/.data/native/dxvk-core/remix_offscreen_render}"
 OUT="${OFFSCREEN_OUT:-${RTX_TEST_RUN_DIR:-$RTX_REMIX_DATA_DIR/tmp/test-runs/$(date +%Y%m%d-%H%M%S)}/offscreen}"
-REF="${OFFSCREEN_REF:-$_ROOT/.data/native/reference-stage3}"
+# Reference set: reference-stage5-nofma-v1 since 18 Dec 2026 (builds without FMA contraction;
+# docs/referencje-offscreen-etap5.md). The stage III set stays unchanged and can be selected with
+# OFFSCREEN_REF=.data/native/reference-stage3 (it matches only FMA-contracting AVX-512 builds).
+REF="${OFFSCREEN_REF:-$_ROOT/.data/native/reference-stage5-nofma-v1}"
 RUNS="${OFFSCREEN_RUNS:-20}"
 VALIDATION="${VALIDATION:-1}"
 WIDTH="${OFFSCREEN_WIDTH:-640}"
@@ -97,7 +100,7 @@ if [[ "$(sha256sum "$OUT/offscreen-main.png" | awk '{print $1}')" != "$final_has
 fi
 echo "REPEATABILITY_OK runs=$RUNS sha256=$final_hash"
 
-echo "== Porownanie z referencja stage III"
+echo "== Porownanie z referencja: ${REF#"$_ROOT"/}"
 for name in main camera lighting; do
   python3 "$_ROOT/tools/native/compare_render_images.py" \
     "$OUT/offscreen-$name.png" "$REF/offscreen-$name.png" --require-exact \
