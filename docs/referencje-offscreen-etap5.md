@@ -40,8 +40,34 @@ Oba zdania są prawdziwe i się nie wykluczają. Różnicę między referencją 
 
 ## 2. Jakość obrazu (kryterium przyjęcia nowej referencji)
 
-*[uzupełnienie: `tools/diag/reference_quality_check.sh`, `.data/diag/reference-quality-20261217`]*
+Zbieżny path tracing (tryb referencyjny, 2048 klatek, 640×360) wyrenderowano dla każdego widoku
+dwiema binarkami: tą, która zrobiła stare referencje (z FMA), i bieżącą (bez FMA)
+(`tools/diag/reference_quality_check.sh`, `.data/diag/reference-quality-20261217`).
+
+| Widok | Stara vs nowa: PSNR / SSIM | Średnia \|d\| / maks. | Piksele zmienione / > 2 | Przesunięcie średniej | PT(stara binarka): stara / nowa ref. | PT(nowa binarka): stara / nowa ref. |
+|---|---|---|---|---|---|---|
+| main | 58,03 dB / 0,99878 | 0,094 / 7 | 23,0 % / 0,119 % | +0,003 | 42,285 / 42,286 dB | 42,378 / 42,382 dB |
+| camera | 57,84 dB / 0,99873 | 0,095 / 21 | 23,4 % / 0,129 % | +0,002 | 43,742 / 43,754 dB | 43,830 / 43,842 dB |
+| lighting | 57,18 dB / 0,99859 | 0,109 / 8 | 26,1 % / 0,256 % | −0,007 | 41,003 / 40,998 dB | 40,957 / 40,955 dB |
+
+Względem zbieżnego path tracingu nowe referencje są tak samo dobre jak stare: różnica wynosi od
+−0,005 do +0,012 dB, a SSIM różni się najwyżej o 0,00002. Między dwoma zbieżnymi obrazami PT (stara
+i nowa binarka) jest 56,5–58,1 dB, czyli tyle samo, co między starą a nową referencją. Różnica wynika
+więc z zaokrągleń w obliczeniach CPU, które przenoszą się na cały obraz. Nie ma systematycznego
+przesunięcia jasności ani lokalnego defektu: tylko 0,12–0,26 % pikseli różni się o więcej niż 2/255.
+Przyczyna jest jednoznacznie potwierdzona (§1), a jakość się nie pogorszyła, więc nowy zestaw
+spełnia warunki zatwierdzenia.
 
 ## 3. Nowy zestaw referencji
 
-*[uzupełnienie po pozytywnej ocenie jakości]*
+- `.data/native/reference-stage5-nofma-v1/` (utworzony 18.12.2026, `tools/native/make_reference_set.sh`):
+  `offscreen-{main,camera,lighting}.png`, `SHA256SUMS`, `CONFIG.txt` (binarka i jej SHA-256, commity,
+  kompilator i flagi, liczba instrukcji FMA = 0, GPU, sterownik, VBIOS, jądro, shadery),
+  `quality-vs-previous.json`, `README.txt` z różnicami względem poprzedniego zestawu.
+- Każdy widok wyrenderowano 20 razy w niezależnych procesach; wszystkie 20 obrazów każdego widoku
+  jest identycznych bitowo (main `92065adc…`).
+- Stary zestaw `.data/native/reference-stage3/` pozostaje bez zmian. Kopia diagnostyczna
+  `candidate-reference-no-fp-contraction` również została zachowana.
+- Test: `run_offscreen_regression.sh` porównuje domyślnie z nowym zestawem (osobny commit `a0f6bd8`).
+  Stary zestaw można wybrać przez `OFFSCREEN_REF=.data/native/reference-stage3`; pasuje on wyłącznie
+  do buildów AVX-512 z łączeniem FMA. Progi testu się nie zmieniły (wymagana identyczność bitowa).
