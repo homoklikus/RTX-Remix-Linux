@@ -27,6 +27,7 @@
 #include "dxvk_adapter.h"
 #include "dxvk_device.h"
 #include "dxvk_image.h"
+#include "dxvk_format.h"
 #include "dxvk_buffer.h"
 #include "rtx_context.h"
 #include "dxvk_objects.h"
@@ -664,6 +665,88 @@ bool saveTarget(const dxvk::Rc<dxvk::DxvkDevice>& device, const dxvk::Rc<dxvk::R
   return writePng(path, width, height, rgba.data());
 }
 
+
+// OFFSCREEN_DUMP_RAW_DIR=<dir> OFFSCREEN_DUMP_RAW_FRAMES=1,40: raw copies (mip 0, layer 0,
+// unconverted texel bytes) of the ray tracing output images after the given frames, for
+// buffer-by-buffer comparison of runs (diagnostics only; changes nothing in the render).
+// Aliased resources are written only while they own their memory; their content is
+// whatever the last pass of the frame left there.
+bool dumpRawImage(const dxvk::Rc<dxvk::DxvkDevice>& device, const dxvk::Rc<dxvk::RtxContext>& context,
+                  const std::string& dir, uint32_t frame, const char* name, const dxvk::Rc<dxvk::DxvkImage>& image) {
+  if (image == nullptr)
+    return false;
+  const VkFormat format = image->info().format;
+  const dxvk::DxvkFormatInfo* fi = dxvk::imageFormatInfo(format);
+  if (fi == nullptr || fi->elementSize == 0 || fi->aspectMask != VK_IMAGE_ASPECT_COLOR_BIT ||
+      fi->blockSize.width != 1 || fi->blockSize.height != 1)
+    return false;
+  const VkExtent3D extent = image->info().extent;
+  const VkDeviceSize rowPitch = VkDeviceSize(extent.width) * fi->elementSize;
+  const VkDeviceSize slicePitch = rowPitch * extent.height;
+  const VkDeviceSize size = slicePitch * extent.depth;
+  dxvk::DxvkBufferCreateInfo bufferInfo = {};
+  bufferInfo.size = size;
+  bufferInfo.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+  bufferInfo.stages = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_HOST_BIT;
+  bufferInfo.access = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_HOST_READ_BIT;
+  dxvk::Rc<dxvk::DxvkBuffer> buffer = device->createBuffer(bufferInfo,
+    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
+    dxvk::DxvkMemoryStats::Category::RTXBuffer, "raw dump");
+  VkImageSubresourceLayers subresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+  context->copyImageToBuffer(buffer, 0, rowPitch, slicePitch, image, subresource, VkOffset3D{ 0, 0, 0 }, extent);
+  context->emitMemoryBarrier(0, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+    VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+  context->flushCommandList();
+  device->waitForIdle();
+  const void* data = buffer->mapPtr(0);
+  if (data == nullptr)
+    return false;
+  char file[1024];
+  std::snprintf(file, sizeof(file), "%s/f%03u_%s.raw", dir.c_str(), frame, name);
+  FILE* f = std::fopen(file, "wb");
+  if (f == nullptr)
+    return false;
+  std::fwrite(data, 1, size_t(size), f);
+  std::fclose(f);
+  std::snprintf(file, sizeof(file), "%s/index.tsv", dir.c_str());
+  if (FILE* idx = std::fopen(file, "a")) {
+    std::fprintf(idx, "%u\t%s\t%d\t%u\t%u\t%u\t%u\n", frame, name, int(format),
+      extent.width, extent.height, extent.depth, unsigned(fi->elementSize));
+    std::fclose(idx);
+  }
+  return true;
+}
+
+void dumpRawFrame(const dxvk::Rc<dxvk::DxvkDevice>& device, const dxvk::Rc<dxvk::RtxContext>& context,
+                  const std::string& dir, uint32_t frame) {
+  auto& rt = context->getResourceManager().getRaytracingOutput();
+  using AT = dxvk::Resources::AccessType;
+#define DUMP_R(m) dumpRawImage(device, context, dir, frame, #m, rt.m.image)
+#define DUMP_A(m) if (rt.m.ownsResource()) dumpRawImage(device, context, dir, frame, #m, rt.m.image(AT::Read, false))
+  DUMP_R(m_sharedFlags); DUMP_R(m_sharedRadianceRG); DUMP_R(m_sharedRadianceB);
+  DUMP_R(m_primarySkyAttenuation); DUMP_R(m_sharedMediumMaterialIndex); DUMP_R(m_sharedSubsurfaceData);
+  DUMP_R(m_primaryAttenuation); DUMP_R(m_primaryWorldShadingNormal); DUMP_R(m_primaryPerceptualRoughness);
+  DUMP_R(m_primaryLinearViewZ); DUMP_R(m_primaryDepth); DUMP_R(m_primaryAlbedo);
+  DUMP_R(m_primaryAlbedoDLSSRR); DUMP_R(m_primarySpecularAlbedoDLSSRR); DUMP_R(m_primaryScreenSpaceMotionVector);
+  DUMP_R(m_primaryVirtualWorldShadingNormalPerceptualRoughness); DUMP_R(m_primaryHitDistance);
+  DUMP_R(m_primaryViewDirection); DUMP_R(m_primaryConeRadius); DUMP_R(m_primaryPositionError);
+  DUMP_R(m_primarySurfaceFlags); DUMP_R(m_primaryDisocclusionThresholdMix);
+  DUMP_R(m_secondaryAttenuation); DUMP_R(m_secondaryWorldShadingNormal); DUMP_R(m_secondaryLinearViewZ);
+  DUMP_R(m_secondaryAlbedo); DUMP_R(m_secondaryHitDistance); DUMP_R(m_alphaBlendGBuffer);
+  DUMP_R(m_primaryScreenSpaceMotionVectorDLSSRR); DUMP_R(m_controlMask); DUMP_R(m_bsdfFactor);
+  DUMP_R(m_gbufferLast); DUMP_R(m_reprojectionConfidence); DUMP_R(m_rtxdiGradients);
+  DUMP_A(m_primaryDirectDiffuseRadiance); DUMP_A(m_primaryDirectSpecularRadiance);
+  DUMP_A(m_primaryIndirectDiffuseRadiance); DUMP_A(m_primaryIndirectSpecularRadiance);
+  DUMP_A(m_secondaryCombinedDiffuseRadiance); DUMP_A(m_secondaryCombinedSpecularRadiance);
+  DUMP_A(m_indirectRadianceHitDistance); DUMP_A(m_rayReconstructionHitDistance);
+  DUMP_A(m_primaryDepthDLSSRR); DUMP_A(m_primaryWorldShadingNormalDLSSRR);
+  DUMP_A(m_primaryVirtualMotionVector); DUMP_A(m_primaryBaseReflectivity); DUMP_A(m_primarySpecularAlbedo);
+  DUMP_A(m_primaryDisocclusionMaskForRR); DUMP_A(m_compositeOutput); DUMP_A(m_finalOutput);
+  DUMP_A(m_postFxIntermediateTexture);
+#undef DUMP_R
+#undef DUMP_A
+}
+
 int main(int argc, char** argv) {
   uint32_t width = 640;
   uint32_t height = 360;
@@ -932,6 +1015,13 @@ int main(int argc, char** argv) {
           path = (dot == std::string::npos ? path : path.substr(0, dot)) + suffix;
           saveTarget(device, context, target, width, height, path.c_str());
         }
+      }
+      // OFFSCREEN_DUMP_RAW_DIR / OFFSCREEN_DUMP_RAW_FRAMES: see dumpRawFrame.
+      if (const char* rawDir = std::getenv("OFFSCREEN_DUMP_RAW_DIR")) {
+        const char* list = std::getenv("OFFSCREEN_DUMP_RAW_FRAMES");
+        std::string frames = std::string(",") + (list ? list : "") + ",";
+        if (frames.find("," + std::to_string(frame + 1) + ",") != std::string::npos)
+          dumpRawFrame(device, context, rawDir, frame + 1);
       }
       const double frameMs = std::chrono::duration<double, std::milli>(frameEnd - frameStart).count();
       if (frame >= warmupFrames) {
