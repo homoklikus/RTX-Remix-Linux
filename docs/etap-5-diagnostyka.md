@@ -77,7 +77,48 @@ TUE 1,62 / 1,77 / 1,99 / 2,09 ms (UP / P / B / Q); TAA-U 2,02 ms; RR 2,27 ms.
 
 ## 4. Niezależny NRC (§5)
 
-*[w toku: `.data/diag/nrc-verification-20261217`]*
+Dane: `.data/diag/nrc-verification-20261217` (`tools/tests/run_nrc_verification.sh`, 3 przebiegi na
+tryb i scenariusz, 1280×720, 240 klatek, cel UNORM, referencja: path tracing 1024 klatek, szum
+referencji 48,4 dB). Wykresy: `convergence_{static,light,geometry}.png`, `nrc_training.png`,
+`comparison_*.png`.
+
+**Czy sieć działa (trening, wagi, predykcje):**
+- Ślad `RTX_NRC_LINUX_TRACE`: trening działa w każdej klatce zapisanej w śladzie (233 klatki; 16 iteracji
+  w klatkach 0–6, potem 1 iteracja na klatkę przy ok. 2 900 rekordach). Wagi zmieniają się przez cały
+  przebieg (średnia |ΔW| na 8 klatek: 1,5·10⁻⁴ na starcie, potem 1–2·10⁻⁵). Strata spada z 13 do
+  ok. 0,5, z okresowymi skokami do 10–300; to skoki pojedynczych partii rekordów, nie rozbieganie się
+  sieci, bo strata wraca do poziomu bazowego w kolejnej klatce.
+- Ablacje: wyłączenie treningu (`trainCache=False`) daje 29,7 dB, a wyłączenie użycia predykcji
+  (`resolveAddNrcQueriedRadiance=False`) 29,3 dB, przy 43,5 dB z pełnym NRC. Predykcje są więc
+  używane w obrazie, a ich jakość zależy od treningu.
+
+**Jakość względem zbieżnego path tracingu (PSNR końcowej klatki, mediana z 3 przebiegów):**
+
+| Tryb | Statycznie | Po zmianie światła | Po przesunięciu geometrii |
+|---|---|---|---|
+| IS (importance sampling) | 43,18 | 41,22 | 43,47 |
+| ReSTIR GI | 43,77 | 41,87 | 43,57 |
+| SHaRC | 43,48 | 41,56 | 43,66 |
+| NRC (niezależny) | 43,50 ± 0,01 | 41,56 ± 0,07 | 43,69 ± 0,04 |
+
+- Zbieżność: NRC, SHaRC i IS osiągają poziom końcowy po ok. 60–80 klatkach. ReSTIR GI startuje
+  niżej (30,8 dB w klatce 10) i dochodzi do najwyższego poziomu po ok. 150 klatkach.
+- Adaptacja do zmiany światła (klatka 120): NRC wraca w pobliże poziomu końcowego w ciągu
+  10 klatek, tak jak IS i SHaRC; ReSTIR GI potrzebuje 30.
+- Zmiana geometrii: wszystkie tryby tracą ok. 5 dB w pierwszej klatce po zmianie. NRC wraca po
+  ok. 70 klatkach, IS po 50, ReSTIR GI i SHaRC po 60.
+- Rozrzut między przebiegami NRC (≤ 0,07 dB) spełnia kryterium z `docs/determinizm-etap5.md`.
+
+**Wydajność i pamięć:** VRAM procesu (szczyt): IS ≈ 1,84 GB, ReSTIR GI ≈ 1,80 GB, SHaRC ≈ 1,80 GB,
+NRC ≈ 2,02 GB (+0,2 GB na sieć i bufory rekordów). Czasy klatki z tego przebiegu **nie są**
+miarodajne dla NRC: ślad weryfikacyjny odczytuje parametry sieci co 8 klatek, co trwa ok. 0,5 s
+(potwierdzone `OFFSCREEN_BENCHMARK_TRACE`). Stąd mediana 11 ms w scenariuszu geometrii. Pomiar bez
+śladu: *[w toku, `.data/diag/nrc-timing-20261217`]*. Bez śladu, w krótkim teście 240 klatek, NRC
+utrzymuje ok. 4 ms na klatkę (IS ok. 3,4 ms).
+
+**Zastrzeżenia:** to jest nasza niezależna implementacja NRC, a nie biblioteka NVIDIA (nie jest
+dostępna na Linuksa). Wyniki dotyczą jednej prostej sceny testowej; o przewadze nad SHaRC nie można
+wnioskować. NRC poprawia wynik względem IS o ok. 0,3 dB i jest na poziomie SHaRC.
 
 ## 5. Natywny Slang (§8)
 
@@ -126,7 +167,10 @@ TUE 1,62 / 1,77 / 1,99 / 2,09 ms (UP / P / B / Q); TAA-U 2,02 ms; RR 2,27 ms.
 
 - Cykl życia: pełny test (100 cykli z walidacją, aktywne workery, równoległe zamykanie) przechodzi.
   Przyrost RSS 14 MiB, FD 0. Pętla 30 × 20 cykli bez walidacji (stara binarka testów): 0 awarii.
-  Powtórka z przebudowaną binarką: *[w toku]*.
+  Powtórka z przebudowaną binarką (30 × 20 cykli bez walidacji): 0 awarii. Przyrost RSS 45–148 MiB
+  na 20 cykli, rosnący także między cyklami 9 i 19 (np. +47 MiB). Pełny test z walidacją dał 14 MiB
+  na 100 cykli, więc rozbieżność jest w toku wyjaśniania: 100 cykli z warstwą walidacji i bez niej,
+  RSS co 10 cykli (`.data/diag/lifecycle-rss-20261217`).
 - Monado: reproduktor poza RTX Remix (`tools/native/tests/openxr_instance_cycles.cpp`) wykonał
   12 serii po 20 cykli, z kompozytorem głównym i zerowym, bez awarii. Awaria z 16.12 (wątek
   kompozytora w `dispatch_compute` podczas `xrDestroyInstance`) wymaga więc kontekstu naszego
