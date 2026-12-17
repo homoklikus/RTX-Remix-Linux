@@ -215,14 +215,14 @@ wnioskować. NRC poprawia wynik względem IS o ok. 0,3 dB i jest na poziomie SHa
 ## 8. Regresja końcowa (§11)
 
 `tools/tests/run_full_regression.sh` (`.data/tmp/full-regression-stage5-final`, 21:32–22:00): 22
-z 24 kroków przeszło, a 18/18 rozszerzeń Toolkit przeszło testy jednostkowe. Sprawdzono, że testy
+z 24 kroków przeszło, po powtórce w poprawnym środowisku 23 z 24, a 18/18 rozszerzeń Toolkit przeszło testy jednostkowe. Sprawdzono, że testy
 faktycznie się wykonały: logi podają liczby testów, łącznie 715 testów jednostkowych, w tym 1 test
 w każdym z trzech rozszerzeń bez linii „Ran N tests”.
 
 | Krok | Wynik | Uwagi |
 |---|---|---|
 | offscreen | FAIL (oczekiwany) | 20/20 renderów identycznych (`92065adc…`), ale inny niż referencja etapu 3 z powodu FMA (§1). Nowa referencja czeka na decyzję użytkownika. Progów nie obniżono. |
-| toolkit_nrc | FAIL w regresji (problem środowiska) | Kit nie otworzył okna, bo proces testowy nie miał `DISPLAY`/`WAYLAND_DISPLAY` (usługa uruchamiająca zadania straciła zmienne sesji po wybudzeniu komputera). Kit kończył się błędem w `ImGui::PushStyleColor`. Powtórka ze zmiennymi sesji Wayland: patrz niżej. 16.12 o 00:21 ten sam test przeszedł. |
+| toolkit_nrc | FAIL w regresji (problem środowiska) | Kit nie otworzył okna, bo proces testowy nie miał `DISPLAY`/`WAYLAND_DISPLAY` (usługa uruchamiająca zadania straciła zmienne sesji po wybudzeniu komputera). Kit kończył się błędem w `ImGui::PushStyleColor`. Powtórka ze zmiennymi sesji (`DISPLAY=:1`, `XAUTHORITY`, `WAYLAND_DISPLAY`): **PASS** (`.data/tmp/toolkit-nrc-rerun-session-20261217`). Toolkit aktywował wszystkie trzy integratory (IS, ReSTIR GI, NRC) i wyrenderował viewport HdRemix. Powtórka z samym `DISPLAY=:0`, bez `XAUTHORITY`, nadal kończyła się błędem. |
 | pozostałe 22 | PASS | posix, lifecycle, hdremix_plugin, asset_packages, RTX IO (4), aftermath (2), dlfg, toolkit, nrc_linux, nrc_eval, upscaler_eval, privacy, hdremix_hotreload, fg_quality, openxr_sim, stage5_validation, pipeline_lifetime, nrc_sanitizers |
 
 ## 9. Zgodność z Windows (zmiany etapu 5)
