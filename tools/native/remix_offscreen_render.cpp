@@ -909,6 +909,19 @@ int main(int argc, char** argv) {
     // Format sRGB: tone mapper Remix zapisuje wartosci liniowe, a blit do
     // obrazu sRGB wykonuje transfer sRGB (tak jak swapchain w grze).
     imageInfo.format = VK_FORMAT_B8G8R8A8_SRGB;
+    // OFFSCREEN_UNORM_TARGET=1: UNORM target, as a D3D9 back buffer usually is, and no RTX
+    // screenshot on the last frame. The runtime converts its output to sRGB itself
+    // (dispatchSRGBDither), except on frames that take a screenshot (upstream workaround
+    // TREX-553). With the default sRGB target every frame without a screenshot is therefore
+    // sRGB-encoded twice (by the runtime and by the blit), and only the last frame, which
+    // takes a screenshot, is encoded once. Frames saved with OFFSCREEN_SAVE_LAST/EVERY are
+    // comparable with the final image only with this option. The default stays unchanged
+    // so that the stage III references remain valid.
+    const bool unormTarget = std::getenv("OFFSCREEN_UNORM_TARGET") != nullptr &&
+                             std::string(std::getenv("OFFSCREEN_UNORM_TARGET")) == "1";
+    if (unormTarget) {
+      imageInfo.format = VK_FORMAT_B8G8R8A8_UNORM;
+    }
     imageInfo.flags = 0;
     imageInfo.sampleCount = VK_SAMPLE_COUNT_1_BIT;
     imageInfo.extent = { width, height, 1 };
@@ -1016,7 +1029,9 @@ int main(int argc, char** argv) {
 
       // Ostatnia klatka: zrzut obrazow diagnostycznych RTX (albedo, normalne).
       if (frame + 1 == frameCount) {
-        dxvk::RtxContext::triggerScreenshot();
+        if (!unormTarget) {
+          dxvk::RtxContext::triggerScreenshot();
+        }
       }
 
       context->endFrame(frame, target, true);
