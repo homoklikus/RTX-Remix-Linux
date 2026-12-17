@@ -56,8 +56,17 @@ Konsekwencje i poprawki:
   służy tylko do pokazania wpływu czasu. Na kamerze statycznej rozrzut jest pomijalny także przed
   poprawką; wyścig był widoczny tylko przy ruchu.
 - Wydajność i VRAM poprawki: dodatkowy obraz R16F w rozdzielczości RTXDI i jedno kopiowanie na
-  klatkę. Pomiar kontrolowany na bezczynnym GPU: *[w toku]*. Czasy z przebiegu statystyk binarki
-  z poprawką nie są używane, bo pokrywały się z kompilacją.
+  klatkę. Pomiar kontrolowany (`tools/diag/rtxdi_fix_perf.sh`): 1280×720, 400 klatek (100
+  rozgrzewki), binarki przed i po poprawce uruchamiane naprzemiennie, 6 przebiegów na wersję.
+
+  | Konfiguracja | Mediana [ms] przed → po | p95 [ms] przed → po | VRAM szczyt [MiB] |
+  |---|---|---|---|
+  | NRD (preset domyślny) | 4,849 (sd 0,072) → 4,885 (sd 0,085) | 5,667 → 5,626 | 1769 → 1769 |
+  | Ray Reconstruction | 3,586 (sd 0,089) → 3,571 (sd 0,213) | 4,631 → 4,648 | 1663 → 1663 |
+
+  Różnice mieszczą się w rozrzucie pomiaru, więc koszt poprawki jest niemierzalny w tej scenie.
+  Dodatkowy obraz zajmuje 1280×720×2 B ≈ 1,8 MB, poniżej rozdzielczości pomiaru `nvidia-smi`.
+  Czasy z przebiegu statystyk binarki z poprawką nie są używane, bo pokrywały się z kompilacją.
 
 ## 3. Statystyki upscalerów (§4), binarka z poprawką, stały czas, kamera statyczna
 
@@ -113,8 +122,12 @@ referencji 48,4 dB). Wykresy: `convergence_{static,light,geometry}.png`, `nrc_tr
 NRC ≈ 2,02 GB (+0,2 GB na sieć i bufory rekordów). Czasy klatki z tego przebiegu **nie są**
 miarodajne dla NRC: ślad weryfikacyjny odczytuje parametry sieci co 8 klatek, co trwa ok. 0,5 s
 (potwierdzone `OFFSCREEN_BENCHMARK_TRACE`). Stąd mediana 11 ms w scenariuszu geometrii. Pomiar bez
-śladu: *[w toku, `.data/diag/nrc-timing-20261217`]*. Bez śladu, w krótkim teście 240 klatek, NRC
-utrzymuje ok. 4 ms na klatkę (IS ok. 3,4 ms).
+śladu (`.data/diag/nrc-timing-20261217`, 3 przebiegi, mediany): w scenariuszu geometrii IS 3,42 ms,
+ReSTIR GI 3,59 ms, SHaRC 3,53 ms, NRC 4,10 ms, czyli NRC kosztuje ok. +0,7 ms (ok. 20 %) przy
+1280×720. W scenariuszu statycznym, mierzonym zaraz po uruchomieniu kolejki, czasy były wyższe
+i bardziej rozrzucone (IS 4,65 ms; prawdopodobnie zegary GPU jeszcze się nie ustabilizowały), więc
+miarodajne są wartości ze scenariusza geometrii. Jakość w tym przebiegu powtórzyła się
+(NRC statycznie 43,47 dB).
 
 **Zastrzeżenia:** to jest nasza niezależna implementacja NRC, a nie biblioteka NVIDIA (nie jest
 dostępna na Linuksa). Wyniki dotyczą jednej prostej sceny testowej; o przewadze nad SHaRC nie można
@@ -161,7 +174,15 @@ wnioskować. NRC poprawia wynik względem IS o ok. 0,3 dB i jest na poziomie SHa
   - jeden potok RT (399084);
   - żaden wątek aplikacji w Vulkan, trwa inicjalizacja NGX (303570, 353778).
 - Częstość w seriach renderów ≈ 1 % uruchomień.
-- Pętle startowe (domyślna, szeregowa, tylko ICD NVIDIA): *[w toku]*.
+- Krótkie pętle startowe (320×180, 2 klatki, ok. 2 s na uruchomienie): 0 awarii na 150 w każdej
+  konfiguracji (domyślna, szeregowa, tylko ICD NVIDIA). Krótki start nie dochodzi do fazy, w której
+  występują awarie.
+- Długie pętle (1280×720, 160 klatek, 300 uruchomień na konfigurację): *[w toku]*. Do 20:50 tryb
+  domyślny miał 1 awarię na 251 uruchomień (20:35:47), w stanie inicjalizacji NGX.
+- Nowy, szósty kontekst: test cyklu życia z warstwą walidacji Khronos (20:30:45). Cztery wątki
+  kompilowały jednocześnie potoki ray tracingu podczas rozgrzewania shaderów, a główny wątek czekał
+  w `RtxInitializer::onDestroy`. Warstwa walidacji była aktywna i do chwili awarii **nie zgłosiła
+  żadnego błędu** (0 komunikatów `Validation Error`/`VUID`).
 
 ## 7. NRD loader i Monado (§7)
 
@@ -169,8 +190,15 @@ wnioskować. NRC poprawia wynik względem IS o ok. 0,3 dB i jest na poziomie SHa
   Przyrost RSS 14 MiB, FD 0. Pętla 30 × 20 cykli bez walidacji (stara binarka testów): 0 awarii.
   Powtórka z przebudowaną binarką (30 × 20 cykli bez walidacji): 0 awarii. Przyrost RSS 45–148 MiB
   na 20 cykli, rosnący także między cyklami 9 i 19 (np. +47 MiB). Pełny test z walidacją dał 14 MiB
-  na 100 cykli, więc rozbieżność jest w toku wyjaśniania: 100 cykli z warstwą walidacji i bez niej,
-  RSS co 10 cykli (`.data/diag/lifecycle-rss-20261217`).
+  na 100 cykli. Pomiar 100 cykli bez walidacji (`.data/diag/lifecycle-rss-20261217`): RSS
+  747 → 1001 MB. Przyrost wynosi ok. 80 MB w pierwszych 10 cyklach, a potem utrzymuje się na
+  ok. 2 MB na cykl, bez wycieku deskryptorów (fd_delta = 0). Przebieg z walidacją zakończył się
+  awarią sterownika w 20. cyklu (§6); do tego czasu RSS wzrósł o 470 MB w 10 cyklach, za co
+  odpowiada głównie stan warstwy walidacji.
+  **Otwarte:** przyrost ok. 2 MB na cykl bez walidacji nie jest wyjaśniony. LSan w kompilacji
+  z sanitizerami (etap 4) zgłaszał tylko wycieki bibliotek zewnętrznych na liście tłumień, więc
+  kandydaci to pamięć sterownika lub NGX albo fragmentacja sterty. Zbadanie tego wymaga
+  `heaptrack` lub `massif` na 100 cyklach.
 - Monado: reproduktor poza RTX Remix (`tools/native/tests/openxr_instance_cycles.cpp`) wykonał
   12 serii po 20 cykli, z kompozytorem głównym i zerowym, bez awarii. Awaria z 16.12 (wątek
   kompozytora w `dispatch_compute` podczas `xrDestroyInstance`) wymaga więc kontekstu naszego

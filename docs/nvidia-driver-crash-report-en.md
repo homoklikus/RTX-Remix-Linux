@@ -147,9 +147,22 @@ creation in flight, so concurrent pipeline creation by the application is not a 
 ICD (AMD integrated GPU) is loaded in the process in three of the four cases. Its threads are idle, and
 it is absent in core 353778, so it is not a precondition either.
 
-Isolation runs in progress (start-up loop, 150+ runs per configuration): default, fully serialised
-(one compiler thread, no deferred operations, NGX not used), and NVIDIA ICD only (`VK_DRIVER_FILES`).
-*[to fill with results]*
+Two more cores with the same stack were recorded later on 17 Dec:
+
+* 758292 (20:35:47): offscreen start-up loop at 1280×720, in the NGX initialisation state.
+* 716734 (20:30:45): our device lifecycle test running **with the Khronos validation layer enabled**.
+  Four application threads were inside `vkCreateRayTracingPipelinesKHR` (shader pre-warm) while
+  the main thread waited in device shutdown. The validation layer reported **no error or VUID**
+  before the crash.
+
+Isolation runs (fresh process per run):
+
+| Loop | Default | Serialised (1 compiler thread, no deferred ops, no NGX) | NVIDIA ICD only |
+|---|---|---|---|
+| 320×180, 2 frames | 0 / 150 | 0 / 150 | 0 / 150 |
+| 1280×720, 160 frames | *[running; 1 / 251 so far]* | *[to fill]* | *[to fill]* |
+
+A start-up that only renders 2 frames does not reach the phase in which the crash happens.
 
 ## What was ruled out on the application side
 
