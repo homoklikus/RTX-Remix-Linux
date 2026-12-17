@@ -41,7 +41,9 @@ render() {
   mkdir -p "$dir/rtx-remix/logs" "$dir/rtx-remix/captures"
   cp -p "$ROOT/rtx-remix/captures/sky_gradient.dds" "$dir/rtx-remix/captures/" 2>/dev/null || true
   : > "$dir/rtx.conf"; for opt in "$@"; do echo "$opt" >> "$dir/rtx.conf"; done
-  (cd "$dir" && exec env RTX_ENABLE_ASYNC_COMPILATION=0 RTX_FRAME_TIME_DELTA_MS=16.667 \
+  # OFFSCREEN_UNORM_TARGET=1: every saved frame and the final image are encoded once, the same
+  # way (see remix_offscreen_render.cpp), so the convergence curve is consistent.
+  (cd "$dir" && exec env RTX_ENABLE_ASYNC_COMPILATION=0 RTX_FRAME_TIME_DELTA_MS=16.667 OFFSCREEN_UNORM_TARGET=1 \
      LD_LIBRARY_PATH="$PYPLUG:$USDLIB" "${envs[@]}" timeout 900 "$BIN" "$W" "$H" "$frames" "$dir/out.png" \
      domyslna domyslne --warmup 20 > "$dir/stdout.log" 2>&1) &
   local pid=$! peak=0 m

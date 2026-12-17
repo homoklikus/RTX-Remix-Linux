@@ -50,8 +50,13 @@ def ssim(a, b):
 
 
 def frames(run):
-    fs = sorted(glob.glob(os.path.join(run, "out_f[0-9][0-9][0-9][0-9].png")))
-    return fs + [os.path.join(run, "out.png")]
+    # Saved intermediate frames only. The final image (out.png) comes from the frame that takes
+    # the RTX screenshot, which the runtime leaves without its own sRGB conversion (upstream
+    # workaround TREX-553), while the intermediate frames are sRGB-encoded twice with the
+    # default sRGB target. Mixing them made the "flicker" metric measure that encoding step
+    # (about 43/255) instead of temporal change. The intermediate frames are encoded
+    # consistently with each other, so their differences remain a relative stability measure.
+    return sorted(glob.glob(os.path.join(run, "out_f[0-9][0-9][0-9][0-9].png")))
 
 
 def timing(run):
