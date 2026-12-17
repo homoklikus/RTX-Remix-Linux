@@ -29,6 +29,9 @@ for spec in "${RUNS[@]}"; do
     withopenxr) envs=("${envs[@]/RTX_OPENXR=0/RTX_OPENXR=1}") ;;
     nodenoiser) echo "rtx.useDenoiser = False" >> "$w/rtx.conf" ;;
     validation) envs+=(VK_LAYER_PATH="$ROOT/.data/vulkan-validation" DXVK_ENABLE_VALIDATION_LAYERS=1) ;;
+    nopipecache) envs+=(DXVK_DIAG_NO_PIPELINE_CACHE=1) ;;
+    nodeferred) echo "rtx.pipeline.useDeferredOperations = False" >> "$w/rtx.conf" ;;
+    onecompiler) echo "dxvk.numCompilerThreads = 1" >> "$w/rtx.conf" ;;
     *) echo "unknown config $cfg"; continue ;;
   esac
   (cd "$w" && exec env "${envs[@]}" "$BIN" "${args[@]}" > "$w/out.log" 2>&1) &
