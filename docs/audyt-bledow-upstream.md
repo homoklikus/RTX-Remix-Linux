@@ -712,3 +712,95 @@ wczesny powrót dla `len == 0`; przygotowano
 `prs/pr-09-...` (szkic, oczekuje na recenzję). UBSan wykrył też ODR/preempcję
 `Logger::s_instance` między runtime a `usdg.so` — naprawiono budując pluginy
 USD z `-Wl,-Bsymbolic` (commit w projekcie głównym).
+
+
+## 7. Aktualizacja etapu 5 (2026-12-17): pełna lista znalezisk i stan względem bieżącego upstream
+
+### 7.1. Zakres i metoda
+
+- Bieżący upstream: `origin/main = 0c86b585` (17.12.2026, 32 commity ponad baseline
+  portu `a64c875`). Każdy patch z `docs/upstream-contributions/patches/` sprawdzono
+  `git apply --check` (oraz `--check -R` i `--3way`) w czystym worktree
+  `.data/tmp/upstream-patchcheck-20261217`.
+- Lista obejmuje wszystkie znaleziska od początku projektu: A–N z §1–§3,
+  znaleziska UBSan (§6), szkice 14–18 z etapu VI oraz nowe znaleziska etapu 5.
+  W repozytorium nie ma pliku ani commitu oznaczonego jako pochodzący od DeepSeek.
+  Znaleziska z wcześniejszych sesji (w tym prowadzonych innym modelem) są więc ujęte
+  przez ich ślad w kodzie, dokumentach i szkicach 14–18, a nie przez autorstwo.
+- Pewność: *wysoka* oznacza reprodukcję i kod; *średnia* oznacza kod bez pełnej
+  reprodukcji; *niska* oznacza hipotezę.
+
+### 7.2. Błędy w kodzie NVIDIA RTX Remix (dxvk-remix, toolkit-remix, NRD)
+
+| ID | Komponent / plik | Przyczyna | Commit wprowadzający | Status w `0c86b585` | Wpływ Linux / Windows | Reproduktor / test regresyjny | Poprawka minimalna | Pewność |
+|---|---|---|---|---|---|---|---|---|
+| A | `dxvk_raytracing.h` `m_isCompiled` | atomik bez inicjalizacji (C++17) | `98314db1` | obecny (patch 0001 nakłada się) | oba: niedeterministyczne pomijanie kompilacji | `tests/test_uninitialized_atomics.cpp` | `0001` | wysoka (GCC/Clang), średnia (MSVC) |
+| B | `dxvk_state_cache.h` `m_workerCompilingRemixShaders` | j.w. | `98314db1` | obecny (0002) | oba | j.w. | `0002` | wysoka |
+| E | `rtx_initializer.cpp`, `rtx_texture_manager.cpp` | brak guardów `WITH_RTXIO`; `startAsync` nie startuje | `98314db1` / `e1b727c9` | obecny; **0003 wymaga odświeżenia** (konflikt kontekstu po `d4181f42`: destruktor zamieniono na `onDestroy()`) | build bez RTXIO (oba) | build `enable_rtxio=false` | `0003` (do odświeżenia) | wysoka |
+| G | `rtx_asset_data_manager.cpp` / `FileWatch` | kolejność niszczenia statycznych singletonów | `3aed5482` | obecny (0004 nakłada się); `b5376509` (16.12) zmienia cykl życia wątku `FileWatch` — niezależnie od tego `~AssetDataManager` nadal może użyć zniszczonego obiektu, do ponownej weryfikacji po rebase | oba przy wyjściu procesu | `tests/test_singleton_destruction_order.cpp` | `0004` | wysoka (baseline), średnia (po `b5376509`) |
+| H | `rtx_texture_manager.*` | async runner trzyma `Rc<DxvkDevice>` (cykl) | `e1b727c9` | **naprawiony w upstream** przez `d4181f42` (15.12, `RtxTextureManager::onDestroy()` usuwa runnery); patch 0005 jest zbędny | oba | log `common device objects were not disposed`; lifecycle 100 cykli | — (wycofać 0005 przy publikacji) | wysoka |
+| I.1 | `d3d9_device.cpp` | brak `shaderDrawParameters` | `98314db1` | obecny (0006) | Windows D3D9 (VUID) | `tests/scan_shader_capability.py` | `0006` | wysoka (statycznie) |
+| I.2 | `d3d11_device.cpp` | nieistniejące pole cechy | — (zmiana struktury cech) | obecny (0007) | build D3D11 | kompilacja D3D11 | `0007` | wysoka (statycznie) |
+| I.3 | `dxvk_adapter.cpp` | SER bez struktury cech Vulkan | `98314db1` | obecny (0008) | oba (naruszenie specyfikacji) | warstwy walidacji | `0008` | wysoka |
+| J | `dxvk_extensions.h` | 3 puste wpisy bez `_WIN64` | `98314db1` | obecny (0011) | Linux / nie-x64 | `tests/test_extension_array_null.cpp` | `0011` | wysoka |
+| K | `thread_pool.h` `m_numTasks` | atomik bez inicjalizacji | `98314db1` | obecny (0009) | oba | `tests/test_threadpool_num_tasks.cpp` | `0009` | wysoka |
+| L | 7 plików, publiczny `remix.h` | `sizeof type` (rozszerzenie MSVC) | `98314db1`, `178d48f1` | obecny (0010) | GCC/Clang | kompilacja | `0010` | wysoka |
+| O (12) | `rtx_option.h` | wywołanie nie-statycznej metody przed konstrukcją klasy pochodnej (UBSan `invalid vptr`) | prawdopodobnie `ab962a5f` (03.02.2026) | obecny (0012) | oba (UB, obecnie nieszkodliwe) | UBSan start/render | `0012` | wysoka |
+| Q (14) | `rtx_nrd_context.cpp` `~NRDContext` | instancja NRD nie jest niszczona przed zwolnieniem biblioteki | `a3379f90` (09.10.2023) | obecny (destruktor bez zmian) | oba: wyciek instancji; Linux: kod NRD po `dlclose` | lifecycle + `run_hdremix_plugin_tests.sh` | `DestroyInstance` przed `FreeLibrary` (szkic issue-14, bez patcha) | wysoka |
+| **R (19)** | `rtxdi_temporal_history.slangh` / `rtx_rtxdi_rayquery.cpp` | `ReprojectionConfidence` czytany pod pikselem reprojekcji i zapisywany pod bieżącym pikselem w tym samym dispatchu (wyścig RW między wątkami) | `98314db1` (05.04.2023), ostatnia zmiana `8b31054d` | **obecny** | oba: zależne od kolejności wątków GPU oświetlenie bezpośrednie (bez RR); z RR maskowane | `tools/diag/rtxdi_fix_determinism.sh` (20 renderów/konfigurację), bufor `m_reprojectionConfidence` deterministyczny po poprawce | **`0014`** (kopia z poprzedniej klatki przed dispatchem) | wysoka |
+| S | `rtx_neural_radiance_cache.cpp` `calculateNumTrainingIterations` | poniżej 8192 uśrednionych rekordów zwraca 0 iteracji; przy małej rozdzielczości cache przestaje się uczyć po kilku klatkach | `e1b727c9` (03.2025) | obecny, celowa heurystyka (oszczędność kosztu) | oba, ale tylko przy niskiej rozdzielczości (offscreen 427×240 ≈ 2900 rekordów); przy 1080p rekordów jest ok. 20× więcej | trace `RTX_NRC_LINUX_TRACE` | w naszej niezależnej bibliotece NRC min. 1 iteracja (`1a75aa33`); dla upstream tylko opis | średnia (wpływ na Windows nieweryfikowany) |
+| T (15) | toolkit-remix `omni.flux.nvtt.core` | Windows-only NVTT/FreeImage/`nvcuda.dll` | snapshot `3fa9ea2` | nie sprawdzano nowszego toolkit | tylko Linux | testy Toolkit | backend `rtx_texconv` (port) | wysoka |
+| U (16) | NRD v4.14.0 + MathLib v11 | usunięte `col2`/`GetRow0()` | NRD `v4.14.0` | n/d (zewnętrzne repo NVIDIA) | build (oba przy nowej MathLib) | `build_nrd.sh` | `tools/patches/nrd-4.14.0-mathlib-compat.patch` | wysoka |
+
+Błąd z kodu DXVK (nie NVIDIA): `SHA1Update(nullptr, 0)` (patch `0013`) pochodzi z
+`ce603fa0` (DXVK, 2018) i nadal występuje w `0c86b585`.
+
+### 7.3. Biblioteki i sterownik NVIDIA (kod zamknięty)
+
+| ID | Komponent | Obserwacja | Stan analizy | Pewność przypisania |
+|---|---|---|---|---|
+| V (17) | WSI Wayland w `libnvidia-glcore` 620.70.10 | FIFO `vkQueuePresentKHR` blokuje się przy pierwszej klatce | obejście MAILBOX w porcie | wysoka |
+| W (18) | NGX `libnvidia-ngx`/NVML | 6 `eventfd` na cykl Init/Shutdown1 | obejście: leniwe NGX | wysoka |
+| X | `libnvidia-eglcore` +0xd5441d (offscreen) i `libnvidia-glcore` +0xe7234b (Kit) | sporadyczne SIGSEGV przy starcie; w jednym rdzeniu (01:17) żaden wątek aplikacji nie był w wywołaniu Vulkan, a wątek NVML był wewnątrz `NVSDK_NGX_VULKAN_Init_Ext2`; dwa rdzenie bez aktywnego NGX | **nie przypisano** do sterownika; najpierw wykluczenie złego użycia API, potem pętle startowe (§6 etapu 5) | niska |
+
+### 7.4. Biblioteki zewnętrzne (nie NVIDIA)
+
+| ID | Komponent | Obserwacja | Stan | Pewność |
+|---|---|---|---|---|
+| Y | glibc `ld.so` przy zamykaniu procesu `runtime_lifecycle_tests` | skok do nierelokowanej wartości `.fini_array` z `libNRD.so` (0x3760), rdzeń `.data/diag/cores/core.lifecycle.126955` | reproduktor `nrd_dlopen_cycles.cpp` (zbalansowane, wątki, `exit` w wątku, wyciek, podwójne `dlclose`) **nie odtwarza**; przyczyna otwarta (kandydat: wyścig `dlclose` z `exit` w naszym kodzie zamykania) | niska |
+| Z | Monado (in-process) | wątek kompozytora wywołuje `dispatch_compute` w trakcie `xrDestroyInstance` (`DxvkXrProvider::shutdown`) | do analizy kolejności zamykania w naszym providerze OpenXR | niska |
+
+### 7.5. Błędy portu, hosta i konfiguracji budowania (nasze)
+
+| ID | Opis | Commit wprowadzający → poprawka | Pewność |
+|---|---|---|---|
+| C, D, F, I.4, N | opisane w §1–§3 | §6 | wysoka |
+| ODR `Logger::s_instance` | preempcja symbolu między runtime a `usdg.so` | build pluginów USD z `-Wl,-Bsymbolic` | wysoka |
+| **Dryf obrazu offscreen** | zmiana flag z AVX-512 na `-march=x86-64-v2` zmieniła łączenie FMA w GCC (`-ffp-contract=fast`); obraz różnił się od referencji etapu 3 o ≤7/255 | `4ec9c13` (16.12) → `4494a02` (`-ffp-contract=off`); restart i środowisko wykluczone (`docs/offscreen-reference-drift-20261216.md`) | wysoka |
+| Częściowa przebudowa po zmianie nagłówka | złamane ABI `RtxResources`, SIGSEGV w konstruktorze `RtxPass` | proces: po zmianie nagłówka tylko pełny build | wysoka |
+| `build_shaders.sh` | `slangc.exe` rozpakowany bez bitu wykonywalności, test `-x` zawodził | `109c156` | wysoka |
+| NRC (nasza niezależna biblioteka) | po 7 klatkach brak treningu przy małej liczbie rekordów (zob. S) | `1a75aa33` | wysoka |
+
+### 7.6. Niedeterminizm bez ustalonej przyczyny (nie zakwalifikowany jako błąd)
+
+- **NRD, osobne instancje direct/indirect, tylko ścieżka specular** (RELAX i REBLUR).
+  Wykluczono: wejście `ReprojectionConfidence`, współdzielenie zasobów tymczasowych,
+  niezainicjalizowane tekstury NRD, bariery, CB i zestawy deskryptorów. Przy jednej
+  instancji wynik jest deterministyczny.
+- **RTXDI, początkowe próbkowanie/cieniowanie** w konfiguracji minimalnej (1 odbicie,
+  bez denoisera): krótkie poziome odcinki (5–8 px). Znika przy `rtx.useRTXDI=False`.
+  Pozostaje bez reuse czasowego, przestrzennego, best lights, NEE cache i ASLR.
+- **NRC**: atomiki zmiennoprzecinkowe w treningu, niedeterminizm z założenia.
+
+Dla tych przypadków kryterium regresji ma charakter statystyczny (rozrzut 20
+przebiegów), a nie bitowy. Liczby są w raporcie etapu 5.
+
+### 7.7. Stan patchy względem `0c86b585`
+
+| Patch | Wynik |
+|---|---|
+| 0001, 0002, 0004, 0006–0014 | nakładają się bez zmian |
+| 0003 | konflikt kontekstu w `rtx_texture_manager.cpp` (destruktor → `onDestroy()` w `d4181f42`); część `rtx_initializer.cpp` nakłada się; wymaga odświeżenia przed publikacją |
+| 0005 | zbędny: upstream naprawił cykl w `d4181f42` (przyczyna konfliktu w `dxvk_device.cpp`/`rtx_texture_manager.h`) |
+
+Nic nie opublikowano. Wszystkie szkice czekają na decyzję użytkownika.
