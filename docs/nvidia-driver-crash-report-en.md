@@ -128,6 +128,29 @@ by Omniverse Kit, or Kit itself, is a precondition. The application build used
 the workaround of deferring `vkDestroyPipeline` while ray tracing pipelines are
 created.
 
+## Update 17 Dec 2026: four more offscreen cores, two contexts
+
+Four more crashes of the offscreen renderer (one process, one `VkDevice`, no Kit) have the identical
+stack `libnvidia-eglcore +0xd5441d <- +0xd04b22 <- +0x98304a (driver thread entry)`. They happened in
+two different application states:
+
+| Core (PID) | Time (CET) | Application threads at the time of the fault |
+|---|---|---|
+| 239247 | 17 Dec 07:09:36 | two compiler threads inside the driver at once: one in `vkCreateRayTracingPipelinesKHR`, one in `vkCreateComputePipelines` (same `VkPipelineCache`, created without the externally-synchronized flag) |
+| 273460 | 17 Dec 07:46:51 | one compiler thread in `vkCreateComputePipelines` |
+| 303570 | 17 Dec 15:38:48 | no application thread in a Vulkan call; the main thread waits for NGX initialisation; a thread is inside `NVSDK_NGX_VULKAN_Init_Ext2` |
+| 353778 | 17 Dec 01:17 | same as 303570 |
+
+The renders were part of statistics runs (1280×720, 160 frames, a new process for every run). That gives
+3 crashes in about 250 start-ups, roughly 1 %. Two of the four cores have no application pipeline
+creation in flight, so concurrent pipeline creation by the application is not a precondition. The RADV
+ICD (AMD integrated GPU) is loaded in the process in three of the four cases. Its threads are idle, and
+it is absent in core 353778, so it is not a precondition either.
+
+Isolation runs in progress (start-up loop, 150+ runs per configuration): default, fully serialised
+(one compiler thread, no deferred operations, NGX not used), and NVIDIA ICD only (`VK_DRIVER_FILES`).
+*[to fill with results]*
+
 ## What was ruled out on the application side
 
 * Pipelines are created only with valid create infos; deferred operations are joined to
