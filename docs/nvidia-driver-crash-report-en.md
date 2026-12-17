@@ -160,9 +160,14 @@ Isolation runs (fresh process per run):
 | Loop | Default | Serialised (1 compiler thread, no deferred ops, no NGX) | NVIDIA ICD only |
 |---|---|---|---|
 | 320×180, 2 frames | 0 / 150 | 0 / 150 | 0 / 150 |
-| 1280×720, 160 frames | *[running; 1 / 251 so far]* | *[to fill]* | *[to fill]* |
+| 1280×720, 160 frames | 1 / 300 (core 758292, NGX initialisation state) | 0 / 300 | 0 / 300 |
 
-A start-up that only renders 2 frames does not reach the phase in which the crash happens.
+A start-up that only renders 2 frames does not reach the phase in which the crash happens. With a
+rate of about 1 % per start-up, 300 runs per configuration cannot separate the configurations
+statistically: 1 of 300 against 0 of 300 is not significant. The serialised and NVIDIA-ICD-only
+results therefore neither confirm nor exclude these ingredients. Across all runs on 17 Dec the
+signature appeared 8 times, in three application states: concurrent pipeline creation, a single
+pipeline creation, and NGX initialisation with no application thread in Vulkan.
 
 ## What was ruled out on the application side
 

@@ -177,8 +177,16 @@ wnioskować. NRC poprawia wynik względem IS o ok. 0,3 dB i jest na poziomie SHa
 - Krótkie pętle startowe (320×180, 2 klatki, ok. 2 s na uruchomienie): 0 awarii na 150 w każdej
   konfiguracji (domyślna, szeregowa, tylko ICD NVIDIA). Krótki start nie dochodzi do fazy, w której
   występują awarie.
-- Długie pętle (1280×720, 160 klatek, 300 uruchomień na konfigurację): *[w toku]*. Do 20:50 tryb
-  domyślny miał 1 awarię na 251 uruchomień (20:35:47), w stanie inicjalizacji NGX.
+- Długie pętle (1280×720, 160 klatek, 300 uruchomień na konfigurację): domyślna 1/300 (20:35:47,
+  stan inicjalizacji NGX), szeregowa 0/300, tylko ICD NVIDIA 0/300. Przy częstości ok. 1 % różnica
+  1/300 wobec 0/300 nie jest istotna statystycznie, więc te pętle ani nie potwierdzają, ani nie
+  wykluczają wpływu równoległej kompilacji, NGX czy innych ICD. Do rozstrzygnięcia potrzeba
+  rzędu 2 000 uruchomień na konfigurację (ok. 7 h każda).
+- Ocena: sygnatura wystąpiła 17.12 łącznie 8 razy, w trzech stanach aplikacji (równoległe
+  tworzenie potoków, pojedynczy potok, inicjalizacja NGX bez wywołań Vulkan z aplikacji), w tym
+  przy aktywnej walidacji bez żadnego błędu. Wewnętrzny błąd sterownika jest najbardziej
+  prawdopodobną przyczyną, ale bez reproduktora poza Remix i bez symboli sterownika nie jest to
+  dowód. Szkic zgłoszenia `docs/nvidia-driver-crash-report-en.md` uzupełniono i **nie wysłano**.
 - Nowy, szósty kontekst: test cyklu życia z warstwą walidacji Khronos (20:30:45). Cztery wątki
   kompilowały jednocześnie potoki ray tracingu podczas rozgrzewania shaderów, a główny wątek czekał
   w `RtxInitializer::onDestroy`. Warstwa walidacji była aktywna i do chwili awarii **nie zgłosiła
@@ -203,3 +211,34 @@ wnioskować. NRC poprawia wynik względem IS o ok. 0,3 dB i jest na poziomie SHa
   12 serii po 20 cykli, z kompozytorem głównym i zerowym, bez awarii. Awaria z 16.12 (wątek
   kompozytora w `dispatch_compute` podczas `xrDestroyInstance`) wymaga więc kontekstu naszego
   procesu. Stos wskazuje na kolejność zamykania wewnątrz Monado; przypisanie ma średnią pewność.
+
+## 8. Regresja końcowa (§11)
+
+`tools/tests/run_full_regression.sh` (`.data/tmp/full-regression-stage5-final`, 21:32–22:00): 22
+z 24 kroków przeszło, a 18/18 rozszerzeń Toolkit przeszło testy jednostkowe. Sprawdzono, że testy
+faktycznie się wykonały: logi podają liczby testów, łącznie 715 testów jednostkowych, w tym 1 test
+w każdym z trzech rozszerzeń bez linii „Ran N tests”.
+
+| Krok | Wynik | Uwagi |
+|---|---|---|
+| offscreen | FAIL (oczekiwany) | 20/20 renderów identycznych (`92065adc…`), ale inny niż referencja etapu 3 z powodu FMA (§1). Nowa referencja czeka na decyzję użytkownika. Progów nie obniżono. |
+| toolkit_nrc | FAIL w regresji (problem środowiska) | Kit nie otworzył okna, bo proces testowy nie miał `DISPLAY`/`WAYLAND_DISPLAY` (usługa uruchamiająca zadania straciła zmienne sesji po wybudzeniu komputera). Kit kończył się błędem w `ImGui::PushStyleColor`. Powtórka ze zmiennymi sesji Wayland: patrz niżej. 16.12 o 00:21 ten sam test przeszedł. |
+| pozostałe 22 | PASS | posix, lifecycle, hdremix_plugin, asset_packages, RTX IO (4), aftermath (2), dlfg, toolkit, nrc_linux, nrc_eval, upscaler_eval, privacy, hdremix_hotreload, fg_quality, openxr_sim, stage5_validation, pipeline_lifetime, nrc_sanitizers |
+
+## 9. Zgodność z Windows (zmiany etapu 5)
+
+| Zmiana | Pliki | Windows |
+|---|---|---|
+| Poprawka RTXDI (`b63add38`) | `rtx_rtxdi_rayquery.cpp`, `rtx_resources.*`, shadery RTXDI | Kod wspólny. Używa tylko istniejących `copyImage` i bindowania. Zmiana dotyczy Windows tak samo jak Linuksa (to błąd upstream). Na Windows nie kompilowano. |
+| NRC: ślad i minimalna iteracja (`8819cd1c`, `1a75aa33`) | `rtx_nrc_linux.cpp` | Plik tylko dla Linuksa; brak wpływu. |
+| Przełączniki diagnostyczne (`34e573aa`) | `rtx_shader_manager.*` (`#ifndef _WIN32`), `dxvk_pipecache.cpp` | Podmiana shaderów nie jest kompilowana na Windows. `DXVK_DIAG_NO_PIPELINE_CACHE` używa przenośnego `env::getEnvVar` i domyślnie nic nie robi. |
+| `-ffp-contract=off` (`4494a02`) | `tools/native/native_flags.sh` | Tylko build linuksowy. MSVC domyślnie (`/fp:precise`) nie łączy operacji. |
+| Renderer testowy, skrypty testów i diagnostyki | `tools/` | Narzędzia linuksowe; brak wpływu na Windows. |
+
+## 10. Eksport i kopia
+
+- `tools/port/export_patches.sh`: dxvk-remix 58 patchy, toolkit-remix 19. Każdy zestaw nałożono przez
+  `git am` na bazę (`a64c875`, `ffef8af`). Drzewa wynikowe są identyczne z gałęziami `stage-5`
+  (`.data/tmp/patch-verify-20261217`).
+- Nowa kopia `backup/<znacznik czasu>` (git bundle root + dxvk-remix + toolkit-remix, SHA256SUMS):
+  patrz podsumowanie etapu.
