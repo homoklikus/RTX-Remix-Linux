@@ -240,5 +240,7 @@ w każdym z trzech rozszerzeń bez linii „Ran N tests”.
 - `tools/port/export_patches.sh`: dxvk-remix 58 patchy, toolkit-remix 19. Każdy zestaw nałożono przez
   `git am` na bazę (`a64c875`, `ffef8af`). Drzewa wynikowe są identyczne z gałęziami `stage-5`
   (`.data/tmp/patch-verify-20261217`).
-- Nowa kopia `backup/<znacznik czasu>` (git bundle root + dxvk-remix + toolkit-remix, SHA256SUMS):
-  patrz podsumowanie etapu.
+- Nowa kopia `backup/20261217-2259` (gałęzie root `da1b58a`, dxvk-remix `34e573aa`, toolkit-remix
+  `4498197`), z sumami w `SHA256SUMS`: `266c63880817a08a` dxvk-remix-port.bundle; `8cccff6ee098c21d` root.bundle; `e306c5e4d0f6787c` toolkit-remix-port.bundle;Pliki sprawdzono przez `sha256sum -c`
+  i `git bundle verify`. Ten opis dodano commitem po utworzeniu kopii, więc sam nie wchodzi
+  w jej skład.
