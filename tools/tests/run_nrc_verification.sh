@@ -90,7 +90,9 @@ for sc in "${SCENARIOS[@]}"; do
     extra=(); c="$(conf_of "$m")"; [[ -n "$c" ]] && extra=("$c")
     for r in $(seq 1 "$RUNS"); do
       d="$OUT/$sc/$m/run$r"
-      tenv=(); [[ "$m" == nrc* ]] && tenv=(RTX_NRC_LINUX_TRACE="$d/nrc_trace.tsv")
+      # The trace reads the network parameters back every 8 frames (about 0.5 s each), so
+      # frame times of traced runs are not performance figures: NRC_TRACE=0 for timing runs.
+      tenv=(); [[ "$m" == nrc* && "${NRC_TRACE:-1}" == 1 ]] && tenv=(RTX_NRC_LINUX_TRACE="$d/nrc_trace.tsv")
       render "$d" "$FRAMES" RTX_INTEGRATE_INDIRECT_MODE="$(mode_of "$m")" "${scenv[@]}" "${tenv[@]}" -- "${COMMON[@]}" "${extra[@]}"
     done
     echo "$sc $m done"
