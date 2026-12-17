@@ -752,6 +752,13 @@ USD z `-Wl,-Bsymbolic` (commit w projekcie głównym).
 | T (15) | toolkit-remix `omni.flux.nvtt.core` | Windows-only NVTT/FreeImage/`nvcuda.dll` | snapshot `3fa9ea2` | nie sprawdzano nowszego toolkit | tylko Linux | testy Toolkit | backend `rtx_texconv` (port) | wysoka |
 | U (16) | NRD v4.14.0 + MathLib v11 | usunięte `col2`/`GetRow0()` | NRD `v4.14.0` | n/d (zewnętrzne repo NVIDIA) | build (oba przy nowej MathLib) | `build_nrd.sh` | `tools/patches/nrd-4.14.0-mathlib-compat.patch` | wysoka |
 
+Obserwacja o niskiej wadze, niezweryfikowana na Windows (AA): `rtx_context.cpp` w klatce zrzutu
+ekranu pomija konwersję sRGB całego wyjścia (`performSRGBConversion = !captureScreenImage`, obejście
+TREX-553 z `98314db1`, przeniesione w `1d890433`). Ten sam obraz trafia przez blit do celu gry. Przy
+back bufferze UNORM gra powinna więc dostać w tej jednej klatce obraz liniowy, ciemniejszy. Na
+Linuksie widać to w rendererze testowym (`docs/etap-5-diagnostyka.md` §1). Wpływ na grę na
+Windows nie był sprawdzany, dlatego nie powstał szkic zgłoszenia.
+
 Błąd z kodu DXVK (nie NVIDIA): `SHA1Update(nullptr, 0)` (patch `0013`) pochodzi z
 `ce603fa0` (DXVK, 2018) i nadal występuje w `0c86b585`.
 
@@ -768,7 +775,8 @@ Błąd z kodu DXVK (nie NVIDIA): `SHA1Update(nullptr, 0)` (patch `0013`) pochodz
 | ID | Komponent | Obserwacja | Stan | Pewność |
 |---|---|---|---|---|
 | Y | glibc `ld.so` przy zamykaniu procesu `runtime_lifecycle_tests` | skok do nierelokowanej wartości `.fini_array` z `libNRD.so` (0x3760), rdzeń `.data/diag/cores/core.lifecycle.126955` | reproduktor `nrd_dlopen_cycles.cpp` (zbalansowane, wątki, `exit` w wątku, wyciek, podwójne `dlclose`) **nie odtwarza**; przyczyna otwarta (kandydat: wyścig `dlclose` z `exit` w naszym kodzie zamykania) | niska |
-| Z | Monado (in-process) | wątek kompozytora wywołuje `dispatch_compute` w trakcie `xrDestroyInstance` (`DxvkXrProvider::shutdown`) | do analizy kolejności zamykania w naszym providerze OpenXR | niska |
+| Z | Monado 25.1.0 (in-process) | wątek kompozytora wywołuje `dispatch_compute`, gdy `xrt_syscomp_destroy` zatrzymuje ten wątek podczas `xrDestroyInstance` (stos z rdzenia 3852160) | sekwencja wywołań po naszej stronie (utworzenie instancji, `xrGetSystem`, rozszerzenia Vulkan, `xrDestroyInstance`) jest poprawna; reproduktor poza RTX Remix (`openxr_instance_cycles.cpp`, 240 cykli, kompozytor główny i zerowy) **nie odtwarza** awarii, więc potrzebny jest kontekst naszego procesu; test OpenXR używa obejścia `XRT_COMPOSITOR_NULL=1` | średnia (zewnętrzne), bez reproduktora |
+| SL | publiczny Slang 2026.24.1 (natywny kompilator) | inny SPIR-V niż fork NVIDIA 2025.10; obraz zmieniają wyłącznie integratory pośrednie (miss i closest-hit), 57–59 dB, bez przesunięcia jasności | nie znaleziono błędu: `NMin`/`NMax` nie są przyczyną (test podmiany), układ buforów stałych identyczny; różnica numeryczna generowanego kodu; Wine pozostaje domyślne | wysoka co do lokalizacji, brak defektu |
 
 ### 7.5. Błędy portu, hosta i konfiguracji budowania (nasze)
 
@@ -780,6 +788,8 @@ Błąd z kodu DXVK (nie NVIDIA): `SHA1Update(nullptr, 0)` (patch `0013`) pochodz
 | Częściowa przebudowa po zmianie nagłówka | złamane ABI `RtxResources`, SIGSEGV w konstruktorze `RtxPass` | proces: po zmianie nagłówka tylko pełny build | wysoka |
 | `build_shaders.sh` | `slangc.exe` rozpakowany bez bitu wykonywalności, test `-x` zawodził | `109c156` | wysoka |
 | NRC (nasza niezależna biblioteka) | po 7 klatkach brak treningu przy małej liczbie rekordów (zob. S) | `1a75aa33` | wysoka |
+| Renderer testowy: podwójne kodowanie sRGB | cel `B8G8R8A8_SRGB` + konwersja sRGB w runtime: klatki pośrednie rozjaśnione, poprawna tylko ostatnia klatka (zrzut); referencje nie były dotknięte | opcja `OFFSCREEN_UNORM_TARGET` (`7edb934`), metryka migotania liczona tylko z klatek pośrednich (`632fbd9`) | wysoka |
+| Skrypty kolejek diagnostycznych | ścieżki ze spacjami bez cudzysłowów i pliki bez bitu wykonywania: część zadań się nie wykonała | poprawione, zadania powtórzone (`23d8081`) | wysoka |
 
 ### 7.6. Niedeterminizm bez ustalonej przyczyny (nie zakwalifikowany jako błąd)
 
