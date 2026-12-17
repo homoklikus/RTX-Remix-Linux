@@ -27,10 +27,31 @@ BIN="${OFFSCREEN_BIN:-$ROOT/.data/native/dxvk-core/remix_offscreen_render}"
 USDLIB="$ROOT/.data/work/toolkit-build/linux-x86_64/release/extscache/omni.usd.libs-1.0.3+6312fa25.lx64.r.cp312/bin"
 PYPLUG="$ROOT/.data/packman/chk/kit-kernel/110.1.1+production.manylinux_2_35_x86_64.release/kernel/plugins"
 mkdir -p "$OUT"
+if [[ -f "$OUT/binary.sha256" ]] && ! sha256sum -c --status "$OUT/binary.sha256" 2>/dev/null; then
+  echo "binary differs from $OUT/binary.sha256; use a new output directory" >&2; exit 1
+fi
 sha256sum "$BIN" > "$OUT/binary.sha256"
 
 # render <dir> <frames> <orbit deg/frame> <env...> -- <rtx.conf lines...>
+# A run that already produced its image is kept (the script can resume). A run that fails
+# (crash, timeout) is moved to <dir>.failed-<n>, recorded in failures.tsv with its exit code,
+# and repeated, at most twice; the failure count is part of the result.
 render() {
+  local dir="$1"
+  if [[ -s "$dir/out.png" ]]; then return 0; fi
+  local attempt rc
+  for attempt in 1 2 3; do
+    rc=0
+    render_once "$@" || rc=$?
+    [[ "$rc" == 0 && -s "$dir/out.png" ]] && return 0
+    printf "%s\t%s\t%s\t%s\n" "${dir#"$OUT"/}" "$attempt" "$rc" "$(date +%H:%M:%S)" >> "$OUT/failures.tsv"
+    echo "render failed (rc=$rc, attempt $attempt): ${dir#"$OUT"/}"
+    mv "$dir" "$dir.failed-$attempt"
+  done
+  return 1
+}
+
+render_once() {
   local dir="$1" frames="$2" orbit="$3"; shift 3
   local envs=()
   while [[ $# -gt 0 && "$1" != "--" ]]; do envs+=("$1"); shift; done
@@ -42,7 +63,7 @@ render() {
   (cd "$dir" && env RTX_ENABLE_ASYNC_COMPILATION=0 RTX_INTEGRATE_INDIRECT_MODE=1 \
      LD_LIBRARY_PATH="$PYPLUG:$USDLIB" OFFSCREEN_CAMERA_ORBIT="$orbit" OFFSCREEN_SAVE_LAST="$SAVE_LAST" \
      "${envs[@]}" timeout 600 "$BIN" "$W" "$H" "$frames" "$dir/out.png" domyslna domyslne --warmup "$WARMUP" \
-     > "$dir/stdout.log" 2>&1)
+     > "$dir/stdout.log" 2>&1) || { local rc=$?; cp -p "$dir/rtx-remix/logs/remix-dxvk.log" "$dir/dxvk.log" 2>/dev/null || true; rm -f "$dir"/*.dxvk-cache; return "$rc"; }
   cp -p "$dir/rtx-remix/logs/remix-dxvk.log" "$dir/dxvk.log" 2>/dev/null || true
   rm -f "$dir"/*.dxvk-cache
 }

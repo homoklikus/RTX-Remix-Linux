@@ -93,8 +93,11 @@ def main():
     for regime in ("fixed", "wall"):
         for motion in ("static", "orbit"):
             for p in PRESETS:
-                runs = sorted(glob.glob(os.path.join(out, regime, motion, p, "run*")),
+                # runN only; runN.failed-K are crashed attempts that were repeated (failures.tsv)
+                runs = sorted((r for r in glob.glob(os.path.join(out, regime, motion, p, "run*"))
+                               if re.fullmatch(r"run[0-9]+", os.path.basename(r))),
                               key=lambda s: int(s.rsplit("run", 1)[1]))
+                failed_attempts = len(glob.glob(os.path.join(out, regime, motion, p, "run*.failed-*")))
                 if not runs:
                     continue
                 per = []
@@ -133,6 +136,7 @@ def main():
                 summary = {k: stats([e.get(k) for e in per]) for k in keys}
                 summary["distinct_images"] = len(hashes)
                 summary["failed_runs"] = sum(1 for e in per if e.get("failed"))
+                summary["failed_attempts"] = failed_attempts
                 report.setdefault(regime, {}).setdefault(motion, {})[p] = summary
 
     json.dump(report, open(os.path.join(out, "statistics.json"), "w"), indent=1)
