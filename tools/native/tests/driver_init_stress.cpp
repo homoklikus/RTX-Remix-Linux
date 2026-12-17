@@ -34,6 +34,8 @@
 #include <shared_mutex>
 #include <string>
 #include <thread>
+#include <malloc.h>
+#include <fstream>
 #include <vector>
 
 #ifdef WITH_NGX
@@ -459,6 +461,17 @@ int main(int argc, char** argv) {
     for (auto& d : devices) compiled += o.destroyEarly ? size_t(o.pipelines) : d.pipelines.size();
     if (o.ngx) shutdownNgx(devices.back());
     for (auto& d : devices) destroyDevice(d);
+    // STRESS_MEMORY=1: process memory after every loop (all pipelines and devices destroyed).
+    // Malloc memory still in use after vkDestroyDevice grows only if something keeps it.
+    if (const char* m = std::getenv("STRESS_MEMORY"); m && m[0] == '1') {
+      long rss = -1;
+      std::ifstream status("/proc/self/status");
+      for (std::string key; status >> key;) { if (key == "VmRSS:") { status >> rss; break; } }
+      const struct mallinfo2 mi = mallinfo2();
+      std::printf("LOOP %d rss_kb=%ld malloc_inuse_kb=%zu malloc_mmap_kb=%zu malloc_free_kb=%zu\n", loop, rss,
+                  mi.uordblks / 1024, mi.hblkhd / 1024, mi.fordblks / 1024);
+      std::fflush(stdout);
+    }
   }
   vkDestroyInstance(instance, nullptr);
   const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
