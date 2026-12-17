@@ -1,49 +1,42 @@
-# Różnica obrazu offscreen względem referencji etapu 3 (16–17 grudnia 2026)
+# Różnica obrazu offscreen względem referencji etapu 3
 
-## Objaw
+Stan: przyczyna ustalona 17 grudnia 2026. Referencje etapu 3 nie zostały nadpisane.
 
-`tools/native/run_offscreen_regression.sh` porównuje `offscreen-main.png` dokładnie (exact) z
-`.data/native/reference-stage3/offscreen-main.png` (15.12, 13:14). Od wieczora 16.12 wynik to:
+## Wynik
 
-    STATS exact=0 mean_abs_diff=0.093563 max_abs_diff=7 pct_pixels_gt10=0.0000
+Różnica (średnio 0,094, maksymalnie 7 na 255) wynika ze zmiany flag kompilacji w commicie
+4ec9c13 (16.12, 00:17). Commit zamienił `-mavx2 -mavx512f -mavx512bw -mavx512vl …` na
+przenośne `-march=x86-64-v2 -mtune=generic`. Przy flagach AVX-512 GCC domyślnie łączy osobne
+mnożenia i dodawania w FMA (`-ffp-contract=fast`), więc obliczenia na CPU (macierze,
+transformacje, dane świateł) zaokrąglają się inaczej. Referencje z 15.12 i poranną regresję
+z 16.12 wykonano binarkami zbudowanymi jeszcze z flagami AVX-512.
 
-Wynik jest deterministyczny: każde uruchomienie daje ten sam plik (sha256 92065adc…). Pełna
-regresja z 16.12 07:58 (kod etapu 4) dawała jeszcze `exact=1`.
+Restart komputera, nowe jądro i stan środowiska nie mają z tym związku. Pierwsza wersja tego
+dokumentu (z 16.12) wskazywała restart jako przyczynę. Ta diagnoza była błędna.
 
-## Co wykluczono (każdy wariant dał identyczną różnicę co do cyfry)
+## Dowody
 
-| Wariant | Wynik |
+| Test | Wynik |
 |---|---|
-| dxvk-remix HEAD etapu 5 (c35ccb9) | różnica |
-| dxvk-remix 81e1fed (kod etapu 4), obecne skrypty | różnica |
-| HEAD bez `VK_ENABLE_BETA_EXTENSIONS` (`NATIVE_BETA=0`) | różnica |
-| 81e1fed bez flagi beta, czyli flagi jak w etapie 4 | różnica |
-| 81e1fed bez obiektów sentry/breakpad/libunwind w archiwum | różnica; binarka ma ten sam rozmiar, więc obiekty nie były linkowane |
-| HEAD z cofniętym `rtx_ngx_wrapper_linux.cpp` | różnica |
-| `__GL_SHADER_DISK_CACHE=0 CUDA_CACHE_DISABLE=1` | różnica |
+| Te same zamrożone binarki przed restartem i po nim (jądro 6.12.121 → 6.12.122, moduł NVIDII przebudowany przez DKMS) | wszystkie przypadki deterministyczne identyczne co do bitu; 185 z 188 surowych buforów identycznych (różni się tylko `m_reprojectionConfidence`, niedeterministyczny także w obrębie jednego uruchomienia) |
+| Kod i skrypty budowania etapu 4, flagi przenośne | 92065adc, inny niż referencja |
+| Kod i skrypty etapu 4, flagi sprzed 4ec9c13 | **identyczny z referencją dla main, camera i lighting** |
+| Flagi sprzed 4ec9c13 + `-ffp-contract=off` | 92065adc |
+| Flagi przenośne + `-ffp-contract=off` | 92065adc |
 
-`git bisect` po dxvk-remix wskazał 67c2747, ale okazało się, że 81e1fed zbudowany dzisiaj
-także daje różnicę. Wynik bisekcji był więc fałszywy.
+Szczegóły i skrypty: `.data/diag/build-flag-experiment-20261217`,
+`.data/diag/offscreen-reboot-20261217` (migawki systemu, macierz przed restartem i po nim,
+porównanie `compare-pre-vs-post.txt`).
 
-## Wejścia
+## Zmiana w buildzie
 
-`strace -e openat` pokazał wszystkie pliki otwierane przez renderer. Żaden plik wejściowy nie
-zmienił się po porannej regresji: sceny, tekstury, biblioteki NGX DLSS 310.9.16, libNRD,
-biblioteki USD, nagłówki shaderów (`.data/native/dxvk-shaders`, ostatnia zmiana 14.12) oraz
-biblioteki systemowe (sprawdzone po ctime). Sterownik to nadal 620.70.10, a biblioteki
-przestrzeni użytkownika NVIDII pochodzą z 14.11.
+`tools/native/native_flags.sh` dodaje `-ffp-contract=off`. Domyślny build x86-64-v2 nie ma
+FMA, więc daje ten sam obraz co dotąd. Build z `NATIVE_ARCH=x86-64-v3` lub `native` przestaje
+się od niego różnić. Zachowanie zgadza się z domyślnym MSVC (`/fp:precise`, bez łączenia).
 
-## Zmiana środowiska
+## Do decyzji
 
-O 21:37 komputer został uruchomiony ponownie, a o 21:47 doinstalowano pakiety: nowe jądro
-(niezaładowane), shadow, claude-desktop i chatgpt. Kod i flagi z etapu 4 dają teraz inny obraz,
-więc przyczyną jest stan systemu albo GPU po restarcie, a nie kod portu. Dokładnego mechanizmu
-nie ustalono.
-
-## Decyzja
-
-Referencji nie nadpisano, progu nie zmieniono, a test pozostaje FAIL (§8 instrukcji etapu 5).
-Do decyzji użytkownika:
-
-1. Ponowny restart i powtórzenie testu, żeby sprawdzić, czy różnica znika.
-2. Przyjęcie nowej referencji jako osobnego pliku, z zachowaniem referencji etapu 3.
+Obrazy wariantu bez łączenia FMA zapisano osobno jako materiał diagnostyczny:
+`.data/diag/offscreen-reboot-20261217/candidate-reference-no-fp-contraction` (z README
+i sumami SHA-256). To nie jest zatwierdzona referencja. Dopóki nie zostanie zatwierdzona,
+regresja offscreen porównuje z referencją etapu 3 i kończy się FAIL z opisaną przyczyną.
