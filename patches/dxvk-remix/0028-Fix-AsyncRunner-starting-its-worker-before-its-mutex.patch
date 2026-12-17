@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Wed, 16 Dec 2026 00:14:10 +0100
-Subject: [PATCH 28/54] Fix AsyncRunner starting its worker before its mutexes
+Subject: [PATCH 28/58] Fix AsyncRunner starting its worker before its mutexes
  exist
 
 AsyncRunner::m_thread was declared before m_texturesToProcess_mutex and the
@@ -17,7 +17,7 @@ Linux) and is left for upstream.
  1 file changed, 7 insertions(+), 1 deletion(-)
 
 diff --git a/src/dxvk/rtx_render/rtx_texture_manager.cpp b/src/dxvk/rtx_render/rtx_texture_manager.cpp
-index 3023857..32257e1 100644
+index 3023857b..32257e16 100644
 --- a/src/dxvk/rtx_render/rtx_texture_manager.cpp
 +++ b/src/dxvk/rtx_render/rtx_texture_manager.cpp
 @@ -472,7 +472,6 @@ namespace dxvk {

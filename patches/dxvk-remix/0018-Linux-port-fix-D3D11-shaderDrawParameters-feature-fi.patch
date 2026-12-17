@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Mon, 14 Dec 2026 23:26:57 +0100
-Subject: [PATCH 18/54] Linux port: fix D3D11 shaderDrawParameters feature
+Subject: [PATCH 18/58] Linux port: fix D3D11 shaderDrawParameters feature
  field (upstream patch 0007)
 
 ---
@@ -9,7 +9,7 @@ Subject: [PATCH 18/54] Linux port: fix D3D11 shaderDrawParameters feature
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/src/d3d11/d3d11_device.cpp b/src/d3d11/d3d11_device.cpp
-index e6bfc97..221d4d1 100644
+index e6bfc978..221d4d13 100644
 --- a/src/d3d11/d3d11_device.cpp
 +++ b/src/d3d11/d3d11_device.cpp
 @@ -1927,7 +1927,7 @@ namespace dxvk {

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: RTX Remix Linux port <port@localhost>
 Date: Sun, 13 Dec 2026 17:31:59 +0100
-Subject: [PATCH 01/54] usdg: Linux portability fixes for native OpenUSD plugin
+Subject: [PATCH 01/58] usdg: Linux portability fixes for native OpenUSD plugin
 
 - Guard Windows COM headers in util/thread.h and util/util_string.h.
 - Replace MSVC-only Type::Unknown and static inline template specializations.
@@ -13,7 +13,7 @@ Subject: [PATCH 01/54] usdg: Linux portability fixes for native OpenUSD plugin
  3 files changed, 12 insertions(+), 6 deletions(-)
 
 diff --git a/src/usd-plugins/usdg/include/usdg.h b/src/usd-plugins/usdg/include/usdg.h
-index ac666e6..d20679f 100644
+index ac666e66..d20679ff 100644
 --- a/src/usd-plugins/usdg/include/usdg.h
 +++ b/src/usd-plugins/usdg/include/usdg.h
 @@ -267,11 +267,11 @@ static size_t GetPackedSize(usdg::Type type, size_t count) {
@@ -67,7 +67,7 @@ index ac666e6..d20679f 100644
    switch (digit - '0') {
    case 1:
 diff --git a/src/util/thread.h b/src/util/thread.h
-index 278928a..5028622 100644
+index 278928a8..50286224 100644
 --- a/src/util/thread.h
 +++ b/src/util/thread.h
 @@ -31,7 +31,9 @@
@@ -81,7 +81,7 @@ index 278928a..5028622 100644
  #include "./rc/util_rc.h"
  #include "./rc/util_rc_ptr.h"
 diff --git a/src/util/util_string.h b/src/util/util_string.h
-index 1ea5e45..f44f71b 100644
+index 1ea5e45a..f44f71b0 100644
 --- a/src/util/util_string.h
 +++ b/src/util/util_string.h
 @@ -32,7 +32,11 @@

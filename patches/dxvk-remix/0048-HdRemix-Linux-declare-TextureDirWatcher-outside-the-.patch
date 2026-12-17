@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Wed, 16 Dec 2026 12:54:34 +0100
-Subject: [PATCH 48/54] HdRemix Linux: declare TextureDirWatcher outside the
+Subject: [PATCH 48/58] HdRemix Linux: declare TextureDirWatcher outside the
  anonymous namespace
 
 hdremixRuntime.h forward-declares hdremix_linux::TextureDirWatcher, but the
@@ -13,7 +13,7 @@ Rebuilt and re-tested: hot reload and displayColor checks pass.
  1 file changed, 4 insertions(+)
 
 diff --git a/src/hdremix-linux/hdremixRuntime.cpp b/src/hdremix-linux/hdremixRuntime.cpp
-index 7671c9e..833801e 100644
+index 7671c9e3..833801ea 100644
 --- a/src/hdremix-linux/hdremixRuntime.cpp
 +++ b/src/hdremix-linux/hdremixRuntime.cpp
 @@ -513,6 +513,8 @@ bool composeAlbedoTextureAlpha(const std::string& albedoPath,

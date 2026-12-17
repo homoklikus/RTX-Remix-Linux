@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: RTX Remix Linux port <port@localhost>
 Date: Sun, 13 Dec 2026 18:25:16 +0100
-Subject: [PATCH 02/54] Linux port: native platform layer and portable core
+Subject: [PATCH 02/58] Linux port: native platform layer and portable core
  build
 
 - Add a Linux platform layer (util/platform, com_linux.h, d3d9 type shims)
@@ -57,7 +57,7 @@ Subject: [PATCH 02/54] Linux port: native platform layer and portable core
 
 diff --git a/include/platform/d3d9types.h b/include/platform/d3d9types.h
 new file mode 100644
-index 0000000..cb3c6ee
+index 00000000..cb3c6eef
 --- /dev/null
 +++ b/include/platform/d3d9types.h
 @@ -0,0 +1,9 @@
@@ -71,7 +71,7 @@ index 0000000..cb3c6ee
 +#include "d3d9_linux_types.h"
 +#endif
 diff --git a/src/d3d9/d3d9_include.h b/src/d3d9/d3d9_include.h
-index 8762265..4bde65c 100644
+index 8762265a..4bde65c1 100644
 --- a/src/d3d9/d3d9_include.h
 +++ b/src/d3d9/d3d9_include.h
 @@ -8,7 +8,11 @@
@@ -98,7 +98,7 @@ index 8762265..4bde65c 100644
  // Missed definitions in Wine/MinGW.
 diff --git a/src/d3d9/d3d9_linux_types.h b/src/d3d9/d3d9_linux_types.h
 new file mode 100644
-index 0000000..a481a3f
+index 00000000..a481a3fb
 --- /dev/null
 +++ b/src/d3d9/d3d9_linux_types.h
 @@ -0,0 +1,115 @@
@@ -218,7 +218,7 @@ index 0000000..a481a3f
 +
 +#endif // !_WIN32
 diff --git a/src/dxvk/dxvk_extensions.h b/src/dxvk/dxvk_extensions.h
-index de13d1c..acaf3c7 100644
+index de13d1ca..acaf3c7d 100644
 --- a/src/dxvk/dxvk_extensions.h
 +++ b/src/dxvk/dxvk_extensions.h
 @@ -26,7 +26,9 @@
@@ -232,7 +232,7 @@ index de13d1c..acaf3c7 100644
  namespace dxvk {
    
 diff --git a/src/dxvk/imgui/dxvk_imgui.h b/src/dxvk/imgui/dxvk_imgui.h
-index aa41e21..8739967 100644
+index aa41e210..87399673 100644
 --- a/src/dxvk/imgui/dxvk_imgui.h
 +++ b/src/dxvk/imgui/dxvk_imgui.h
 @@ -25,8 +25,12 @@
@@ -250,7 +250,7 @@ index aa41e21..8739967 100644
  #include "../util/rc/util_rc.h"
  #include "../util/rc/util_rc_ptr.h"
 diff --git a/src/dxvk/meson.build b/src/dxvk/meson.build
-index 4d60422..a03b8be 100644
+index 4d60422f..a03b8be2 100644
 --- a/src/dxvk/meson.build
 +++ b/src/dxvk/meson.build
 @@ -497,7 +497,7 @@ if dxvk_is_woa
@@ -263,7 +263,7 @@ index 4d60422..a03b8be 100644
  
  # XeSS dependency
 diff --git a/src/dxvk/rtx_render/rtx_option.h b/src/dxvk/rtx_render/rtx_option.h
-index 08680f2..2c37a6e 100644
+index 08680f27..2c37a6eb 100644
 --- a/src/dxvk/rtx_render/rtx_option.h
 +++ b/src/dxvk/rtx_render/rtx_option.h
 @@ -606,11 +606,17 @@ namespace dxvk {
@@ -285,7 +285,7 @@ index 08680f2..2c37a6e 100644
      // Delete copy constructor and assignment operator to prevent accidental copying of RtxOption objects
      RtxOption(const RtxOption&) = delete;
 diff --git a/src/dxvk/rtx_render/rtx_utils.h b/src/dxvk/rtx_render/rtx_utils.h
-index 4076f41..9d5c8e7 100644
+index 4076f41a..9d5c8e73 100644
 --- a/src/dxvk/rtx_render/rtx_utils.h
 +++ b/src/dxvk/rtx_render/rtx_utils.h
 @@ -36,7 +36,9 @@
@@ -299,7 +299,7 @@ index 4076f41..9d5c8e7 100644
  #include <unordered_set>
  
 diff --git a/src/dxvk/shaders/rtx/pass/nrc_args.h b/src/dxvk/shaders/rtx/pass/nrc_args.h
-index 4b582d0..da6462b 100644
+index 4b582d0a..da6462b2 100644
 --- a/src/dxvk/shaders/rtx/pass/nrc_args.h
 +++ b/src/dxvk/shaders/rtx/pass/nrc_args.h
 @@ -24,7 +24,7 @@
@@ -312,7 +312,7 @@ index 4b582d0..da6462b 100644
  
  // A training query reservoir entry holds the selection key in the high bits and the winning pixel's offset
 diff --git a/src/usd-plugins/usdg/usdgResolver.cpp b/src/usd-plugins/usdg/usdgResolver.cpp
-index c0e716c..2f09cac 100644
+index c0e716ca..2f09cac7 100644
 --- a/src/usd-plugins/usdg/usdgResolver.cpp
 +++ b/src/usd-plugins/usdg/usdgResolver.cpp
 @@ -42,6 +42,48 @@
@@ -392,7 +392,7 @@ index c0e716c..2f09cac 100644
      _CachePtr currentCache = _GetCurrentCache();
      if (currentCache) {
 diff --git a/src/util/com/com_include.h b/src/util/com/com_include.h
-index 3c11930..5c28782 100644
+index 3c119309..5c287823 100644
 --- a/src/util/com/com_include.h
 +++ b/src/util/com/com_include.h
 @@ -6,9 +6,13 @@
@@ -411,7 +411,7 @@ index 3c11930..5c28782 100644
  // https://gcc.gnu.org/onlinedocs/gcc/Alternate-Keywords.html
 diff --git a/src/util/com/com_linux.h b/src/util/com/com_linux.h
 new file mode 100644
-index 0000000..03fedf7
+index 00000000..03fedf73
 --- /dev/null
 +++ b/src/util/com/com_linux.h
 @@ -0,0 +1,56 @@
@@ -472,7 +472,7 @@ index 0000000..03fedf7
 +
 +#endif // !_WIN32
 diff --git a/src/util/config/config.cpp b/src/util/config/config.cpp
-index 6de33df..a6921f2 100644
+index 6de33df7..a6921f2b 100644
 --- a/src/util/config/config.cpp
 +++ b/src/util/config/config.cpp
 @@ -1041,7 +1041,11 @@ namespace dxvk {
@@ -500,7 +500,7 @@ index 6de33df..a6921f2 100644
      if (!stream)
        return;
 diff --git a/src/util/log/log.cpp b/src/util/log/log.cpp
-index ed4dd41..4ce938e 100644
+index ed4dd41b..4ce938e8 100644
 --- a/src/util/log/log.cpp
 +++ b/src/util/log/log.cpp
 @@ -23,6 +23,19 @@
@@ -536,7 +536,7 @@ index ed4dd41..4ce938e 100644
        }
      }
 diff --git a/src/util/log/metrics.cpp b/src/util/log/metrics.cpp
-index a72636e..295b6eb 100644
+index a72636e9..295b6ebd 100644
 --- a/src/util/log/metrics.cpp
 +++ b/src/util/log/metrics.cpp
 @@ -31,7 +31,11 @@ namespace dxvk {
@@ -577,7 +577,7 @@ index a72636e..295b6eb 100644
      }
 diff --git a/src/util/platform/util_env_linux.cpp b/src/util/platform/util_env_linux.cpp
 new file mode 100644
-index 0000000..15aab41
+index 00000000..15aab41f
 --- /dev/null
 +++ b/src/util/platform/util_env_linux.cpp
 @@ -0,0 +1,201 @@
@@ -784,7 +784,7 @@ index 0000000..15aab41
 +}
 diff --git a/src/util/platform/win32_compat.h b/src/util/platform/win32_compat.h
 new file mode 100644
-index 0000000..2d6903c
+index 00000000..2d6903c1
 --- /dev/null
 +++ b/src/util/platform/win32_compat.h
 @@ -0,0 +1,311 @@
@@ -1100,7 +1100,7 @@ index 0000000..2d6903c
 +
 +#endif // !_WIN32
 diff --git a/src/util/sync/sync_recursive.cpp b/src/util/sync/sync_recursive.cpp
-index ee6a126..c1d36c0 100644
+index ee6a1265..c1d36c02 100644
 --- a/src/util/sync/sync_recursive.cpp
 +++ b/src/util/sync/sync_recursive.cpp
 @@ -1,6 +1,14 @@
@@ -1119,7 +1119,7 @@ index ee6a126..c1d36c0 100644
  
    void RecursiveSpinlock::lock() {
 diff --git a/src/util/sync/sync_spinlock.h b/src/util/sync/sync_spinlock.h
-index bfda93d..2f2f04f 100644
+index bfda93d7..2f2f04f0 100644
 --- a/src/util/sync/sync_spinlock.h
 +++ b/src/util/sync/sync_spinlock.h
 @@ -4,6 +4,10 @@
@@ -1134,7 +1134,7 @@ index bfda93d..2f2f04f 100644
  #include "../util_likely.h"
  
 diff --git a/src/util/util_bit.h b/src/util/util_bit.h
-index d46a1eb..9e4da1e 100644
+index d46a1eb8..9e4da1e4 100644
 --- a/src/util/util_bit.h
 +++ b/src/util/util_bit.h
 @@ -99,7 +99,7 @@ namespace dxvk::bit {
@@ -1147,7 +1147,7 @@ index d46a1eb..9e4da1e 100644
      unsigned long r = 0;
      _BitScanReverse(&r, n);
 diff --git a/src/util/util_env.cpp b/src/util/util_env.cpp
-index ea9f276..911d4ba 100644
+index ea9f276e..911d4ba6 100644
 --- a/src/util/util_env.cpp
 +++ b/src/util/util_env.cpp
 @@ -27,6 +27,7 @@
@@ -1182,7 +1182,7 @@ index ea9f276..911d4ba 100644
 +#endif // _WIN32
  }
 diff --git a/src/util/util_fastops.cpp b/src/util/util_fastops.cpp
-index 7ca89d5..ecc76ce 100644
+index 7ca89d5f..ecc76ce5 100644
 --- a/src/util/util_fastops.cpp
 +++ b/src/util/util_fastops.cpp
 @@ -20,11 +20,44 @@
@@ -1232,7 +1232,7 @@ index 7ca89d5..ecc76ce 100644
  #define SSE_ENABLE ((fast::g_simdSupportLevel != fast::SIMD::None) && 1)
  
 diff --git a/src/util/util_fastops.h b/src/util/util_fastops.h
-index 7f97c97..614d949 100644
+index 7f97c97e..614d9497 100644
 --- a/src/util/util_fastops.h
 +++ b/src/util/util_fastops.h
 @@ -91,7 +91,7 @@ namespace fast {
@@ -1245,7 +1245,7 @@ index 7f97c97..614d949 100644
      float32x4_t C0 = vmovq_n_f32(0);
      float32x4_t C1 = vmovq_n_f32(0);
 diff --git a/src/util/util_filesys.cpp b/src/util/util_filesys.cpp
-index 0a19def..404322c 100644
+index 0a19def2..404322cb 100644
 --- a/src/util/util_filesys.cpp
 +++ b/src/util/util_filesys.cpp
 @@ -24,7 +24,11 @@
@@ -1280,7 +1280,7 @@ index 0a19def..404322c 100644
  inline void format1(std::stringstream&) { }
  template<typename T, typename... Tx>
 diff --git a/src/util/util_fps_limiter.cpp b/src/util/util_fps_limiter.cpp
-index 7716500..344c428 100644
+index 7716500b..344c4287 100644
 --- a/src/util/util_fps_limiter.cpp
 +++ b/src/util/util_fps_limiter.cpp
 @@ -137,6 +137,7 @@ namespace dxvk {
@@ -1303,7 +1303,7 @@ index 7716500..344c428 100644
      m_sleepThreshold = 4 * m_sleepGranularity;
      m_lastFrame = dxvk::high_resolution_clock::now();
 diff --git a/src/util/util_fps_limiter.h b/src/util/util_fps_limiter.h
-index 9601dc9..20a754b 100644
+index 9601dc96..20a754b5 100644
 --- a/src/util/util_fps_limiter.h
 +++ b/src/util/util_fps_limiter.h
 @@ -1,5 +1,9 @@
@@ -1317,7 +1317,7 @@ index 9601dc9..20a754b 100644
  #include "util_time.h"
  
 diff --git a/src/util/util_keybind.h b/src/util/util_keybind.h
-index 5ff1444..b17b72f 100644
+index 5ff14441..b17b72fd 100644
 --- a/src/util/util_keybind.h
 +++ b/src/util/util_keybind.h
 @@ -23,7 +23,11 @@
@@ -1333,7 +1333,7 @@ index 5ff1444..b17b72f 100644
  #include <array>
  #include <unordered_map>
 diff --git a/src/util/util_matrix.h b/src/util/util_matrix.h
-index 2aa43ac..ec2f15b 100644
+index 2aa43ac7..ec2f15bf 100644
 --- a/src/util/util_matrix.h
 +++ b/src/util/util_matrix.h
 @@ -222,8 +222,9 @@ namespace dxvk {
@@ -1369,7 +1369,7 @@ index 2aa43ac..ec2f15b 100644
    }
  
 diff --git a/src/util/util_per_game_config.h b/src/util/util_per_game_config.h
-index b41edc2..a6bcf55 100644
+index b41edc22..a6bcf558 100644
 --- a/src/util/util_per_game_config.h
 +++ b/src/util/util_per_game_config.h
 @@ -26,7 +26,11 @@
@@ -1406,7 +1406,7 @@ index b41edc2..a6bcf55 100644
      std::stringstream ss;
      ss << std::hex << std::setfill('0') << std::setw(16) << dirHash << ".conf";
 diff --git a/src/util/util_string.cpp b/src/util/util_string.cpp
-index 3a8fdd2..2661256 100644
+index 3a8fdd23..2661256e 100644
 --- a/src/util/util_string.cpp
 +++ b/src/util/util_string.cpp
 @@ -21,6 +21,7 @@
@@ -1530,7 +1530,7 @@ index 3a8fdd2..2661256 100644
      std::string result;
      result.reserve(input.size());
 diff --git a/src/util/util_version.h b/src/util/util_version.h
-index f632596..401ff99 100644
+index f632596a..401ff99a 100644
 --- a/src/util/util_version.h
 +++ b/src/util/util_version.h
 @@ -21,6 +21,10 @@
@@ -1545,7 +1545,7 @@ index f632596..401ff99 100644
  
  namespace version {
 diff --git a/src/vulkan/vulkan_loader.h b/src/vulkan/vulkan_loader.h
-index 58a04fb..1331896 100644
+index 58a04fbb..13318961 100644
 --- a/src/vulkan/vulkan_loader.h
 +++ b/src/vulkan/vulkan_loader.h
 @@ -24,7 +24,15 @@

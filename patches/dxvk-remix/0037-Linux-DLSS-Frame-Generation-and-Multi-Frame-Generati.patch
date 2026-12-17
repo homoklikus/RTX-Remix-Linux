@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Wed, 16 Dec 2026 07:26:19 +0100
-Subject: [PATCH 37/54] Linux: DLSS Frame Generation and Multi Frame Generation
+Subject: [PATCH 37/58] Linux: DLSS Frame Generation and Multi Frame Generation
  presentation
 
 - The DLFG present queue is a second queue of the graphics family: the NVIDIA
@@ -24,7 +24,7 @@ Subject: [PATCH 37/54] Linux: DLSS Frame Generation and Multi Frame Generation
  5 files changed, 92 insertions(+), 6 deletions(-)
 
 diff --git a/src/dxvk/dxvk_adapter.cpp b/src/dxvk/dxvk_adapter.cpp
-index 377d436..bcedf7a 100644
+index 377d4362..bcedf7aa 100644
 --- a/src/dxvk/dxvk_adapter.cpp
 +++ b/src/dxvk/dxvk_adapter.cpp
 @@ -178,6 +178,13 @@ namespace dxvk {
@@ -42,7 +42,7 @@ index 377d436..bcedf7a 100644
        queues.present = presentQueue;
      }
 diff --git a/src/dxvk/rtx_render/rtx_dlfg.cpp b/src/dxvk/rtx_render/rtx_dlfg.cpp
-index 0b614aa..d7e500b 100644
+index 0b614aab..d7e500b7 100644
 --- a/src/dxvk/rtx_render/rtx_dlfg.cpp
 +++ b/src/dxvk/rtx_render/rtx_dlfg.cpp
 @@ -57,7 +57,15 @@ namespace {
@@ -213,7 +213,7 @@ index 0b614aa..d7e500b 100644
          commandList->endRecording();
          if (!submitCommandList(commandList)) {
 diff --git a/src/dxvk/rtx_render/rtx_dlfg.h b/src/dxvk/rtx_render/rtx_dlfg.h
-index 6ee8ac6..3defc2b 100644
+index 6ee8ac67..3defc2b2 100644
 --- a/src/dxvk/rtx_render/rtx_dlfg.h
 +++ b/src/dxvk/rtx_render/rtx_dlfg.h
 @@ -163,6 +163,10 @@ namespace dxvk {
@@ -239,7 +239,7 @@ index 6ee8ac6..3defc2b 100644
      void runPacerThread();
      VkResult createBackbuffers();
 diff --git a/src/vulkan/vulkan_presenter.h b/src/vulkan/vulkan_presenter.h
-index c86e96d..628bd6a 100644
+index c86e96da..628bd6a9 100644
 --- a/src/vulkan/vulkan_presenter.h
 +++ b/src/vulkan/vulkan_presenter.h
 @@ -309,6 +309,9 @@ namespace dxvk::vk {
@@ -253,7 +253,7 @@ index c86e96d..628bd6a 100644
      VkResult m_acquireStatus = VK_NOT_READY;
  
 diff --git a/src/vulkan/vulkan_presenter_linux.cpp b/src/vulkan/vulkan_presenter_linux.cpp
-index 17ba228..80d8e23 100644
+index 17ba2289..80d8e235 100644
 --- a/src/vulkan/vulkan_presenter_linux.cpp
 +++ b/src/vulkan/vulkan_presenter_linux.cpp
 @@ -66,9 +66,16 @@ namespace dxvk::vk {

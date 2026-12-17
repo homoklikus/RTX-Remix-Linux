@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Wed, 16 Dec 2026 00:14:10 +0100
-Subject: [PATCH 26/54] Linux port: translate the remaining Polish comments and
+Subject: [PATCH 26/58] Linux port: translate the remaining Polish comments and
  log messages to English
 
 The native port files mixed Polish and English. Comments, doc comments and
@@ -70,7 +70,7 @@ changes.
  58 files changed, 246 insertions(+), 246 deletions(-)
 
 diff --git a/include/platform/GFSDK_Aftermath_GpuCrashDump.h b/include/platform/GFSDK_Aftermath_GpuCrashDump.h
-index 5ab15ef..88f83f8 100644
+index 5ab15ef1..88f83f82 100644
 --- a/include/platform/GFSDK_Aftermath_GpuCrashDump.h
 +++ b/include/platform/GFSDK_Aftermath_GpuCrashDump.h
 @@ -1,7 +1,7 @@
@@ -85,7 +85,7 @@ index 5ab15ef..88f83f8 100644
  #pragma once
  
 diff --git a/include/platform/NvLowLatencyVk.h b/include/platform/NvLowLatencyVk.h
-index 89f97e9..2423059 100644
+index 89f97e9a..2423059e 100644
 --- a/include/platform/NvLowLatencyVk.h
 +++ b/include/platform/NvLowLatencyVk.h
 @@ -1,6 +1,6 @@
@@ -98,7 +98,7 @@ index 89f97e9..2423059 100644
  #pragma once
  
 diff --git a/include/platform/Shlwapi.h b/include/platform/Shlwapi.h
-index ccf0343..a92b6ee 100644
+index ccf03434..a92b6ee8 100644
 --- a/include/platform/Shlwapi.h
 +++ b/include/platform/Shlwapi.h
 @@ -1,6 +1,6 @@
@@ -111,7 +111,7 @@ index ccf0343..a92b6ee 100644
  #pragma once
  #ifndef _WIN32
 diff --git a/include/platform/Windows.h b/include/platform/Windows.h
-index ce4929d..8f6f5dd 100644
+index ce4929dc..8f6f5ddf 100644
 --- a/include/platform/Windows.h
 +++ b/include/platform/Windows.h
 @@ -1,8 +1,8 @@
@@ -128,7 +128,7 @@ index ce4929d..8f6f5dd 100644
  #pragma once
  
 diff --git a/include/platform/Winternl.h b/include/platform/Winternl.h
-index 2f4ea43..f74552e 100644
+index 2f4ea435..f74552ed 100644
 --- a/include/platform/Winternl.h
 +++ b/include/platform/Winternl.h
 @@ -1,5 +1,5 @@
@@ -139,7 +139,7 @@ index 2f4ea43..f74552e 100644
  #pragma once
  #ifndef _WIN32
 diff --git a/include/platform/d3d9types.h b/include/platform/d3d9types.h
-index cb3c6ee..61aef0f 100644
+index cb3c6eef..61aef0f3 100644
 --- a/include/platform/d3d9types.h
 +++ b/include/platform/d3d9types.h
 @@ -1,6 +1,6 @@
@@ -152,7 +152,7 @@ index cb3c6ee..61aef0f 100644
  #pragma once
  
 diff --git a/include/platform/d3dcommon.h b/include/platform/d3dcommon.h
-index 60abdde..e9a0bb6 100644
+index 60abddeb..e9a0bb62 100644
 --- a/include/platform/d3dcommon.h
 +++ b/include/platform/d3dcommon.h
 @@ -1,6 +1,6 @@
@@ -174,7 +174,7 @@ index 60abdde..e9a0bb6 100644
  struct ID3DInclude;
  
 diff --git a/include/platform/d3dkmdt.h b/include/platform/d3dkmdt.h
-index fe8b437..db49ce4 100644
+index fe8b4373..db49ce41 100644
 --- a/include/platform/d3dkmdt.h
 +++ b/include/platform/d3dkmdt.h
 @@ -1,5 +1,5 @@
@@ -185,7 +185,7 @@ index fe8b437..db49ce4 100644
  #pragma once
  #ifndef _WIN32
 diff --git a/include/platform/d3dkmthk.h b/include/platform/d3dkmthk.h
-index 41cc256..85c0f6c 100644
+index 41cc2567..85c0f6c7 100644
 --- a/include/platform/d3dkmthk.h
 +++ b/include/platform/d3dkmthk.h
 @@ -1,5 +1,5 @@
@@ -196,7 +196,7 @@ index 41cc256..85c0f6c 100644
  #pragma once
  #ifndef _WIN32
 diff --git a/include/platform/dxvk_nvapi.h b/include/platform/dxvk_nvapi.h
-index ac39848..5fa3881 100644
+index ac39848d..5fa3881e 100644
 --- a/include/platform/dxvk_nvapi.h
 +++ b/include/platform/dxvk_nvapi.h
 @@ -1,7 +1,7 @@
@@ -220,7 +220,7 @@ index ac39848..5fa3881 100644
  #define __bcount_opt(...)
  #define __deref_bcount(...)
 diff --git a/include/platform/intrin.h b/include/platform/intrin.h
-index 0a5e52b..b22c957 100644
+index 0a5e52b0..b22c957f 100644
 --- a/include/platform/intrin.h
 +++ b/include/platform/intrin.h
 @@ -1,6 +1,6 @@
@@ -233,7 +233,7 @@ index 0a5e52b..b22c957 100644
  #pragma once
  
 diff --git a/include/platform/ntstatus.h b/include/platform/ntstatus.h
-index 406b819..b5448e2 100644
+index 406b8192..b5448e22 100644
 --- a/include/platform/ntstatus.h
 +++ b/include/platform/ntstatus.h
 @@ -1,5 +1,5 @@
@@ -244,7 +244,7 @@ index 406b819..b5448e2 100644
  #pragma once
  #ifndef _WIN32
 diff --git a/include/platform/pclstats.h b/include/platform/pclstats.h
-index 47098e1..5da2316 100644
+index 47098e1d..5da2316d 100644
 --- a/include/platform/pclstats.h
 +++ b/include/platform/pclstats.h
 @@ -1,5 +1,5 @@
@@ -255,7 +255,7 @@ index 47098e1..5da2316 100644
  #pragma once
  #ifndef _WIN32
 diff --git a/include/platform/shlwapi.h b/include/platform/shlwapi.h
-index ccf0343..a92b6ee 100644
+index ccf03434..a92b6ee8 100644
 --- a/include/platform/shlwapi.h
 +++ b/include/platform/shlwapi.h
 @@ -1,6 +1,6 @@
@@ -268,7 +268,7 @@ index ccf0343..a92b6ee 100644
  #pragma once
  #ifndef _WIN32
 diff --git a/include/platform/windows.h b/include/platform/windows.h
-index ce4929d..8f6f5dd 100644
+index ce4929dc..8f6f5ddf 100644
 --- a/include/platform/windows.h
 +++ b/include/platform/windows.h
 @@ -1,8 +1,8 @@
@@ -285,7 +285,7 @@ index ce4929d..8f6f5dd 100644
  #pragma once
  
 diff --git a/public/include/remix/remix_c.h b/public/include/remix/remix_c.h
-index d62d618..c8d3422 100644
+index d62d618e..c8d3422f 100644
 --- a/public/include/remix/remix_c.h
 +++ b/public/include/remix/remix_c.h
 @@ -29,7 +29,7 @@
@@ -298,7 +298,7 @@ index d62d618..c8d3422 100644
  #endif
  #endif
 diff --git a/src/d3d9/d3d9_enums_linux.h b/src/d3d9/d3d9_enums_linux.h
-index e757154..bb05f01 100644
+index e7571545..bb05f011 100644
 --- a/src/d3d9/d3d9_enums_linux.h
 +++ b/src/d3d9/d3d9_enums_linux.h
 @@ -1,4 +1,4 @@
@@ -308,7 +308,7 @@ index e757154..bb05f01 100644
  #ifndef _WIN32
  #include <cstdint>
 diff --git a/src/d3d9/d3d9_extra_linux.h b/src/d3d9/d3d9_extra_linux.h
-index 9563179..f181066 100644
+index 9563179c..f1810663 100644
 --- a/src/d3d9/d3d9_extra_linux.h
 +++ b/src/d3d9/d3d9_extra_linux.h
 @@ -1,4 +1,4 @@
@@ -318,7 +318,7 @@ index 9563179..f181066 100644
  #ifndef _WIN32
  #include <cstdint>
 diff --git a/src/d3d9/d3d9_interfaces_linux.h b/src/d3d9/d3d9_interfaces_linux.h
-index bb482b2..1cca81e 100644
+index bb482b2c..1cca81eb 100644
 --- a/src/d3d9/d3d9_interfaces_linux.h
 +++ b/src/d3d9/d3d9_interfaces_linux.h
 @@ -1,7 +1,7 @@
@@ -333,7 +333,7 @@ index bb482b2..1cca81e 100644
  #pragma once
  #ifndef _WIN32
 diff --git a/src/dxvk/dxvk_adapter.cpp b/src/dxvk/dxvk_adapter.cpp
-index f2cac29..5fc605b 100644
+index f2cac295..5fc605bd 100644
 --- a/src/dxvk/dxvk_adapter.cpp
 +++ b/src/dxvk/dxvk_adapter.cpp
 @@ -351,8 +351,8 @@ namespace dxvk {
@@ -372,7 +372,7 @@ index f2cac29..5fc605b 100644
  #endif
  
 diff --git a/src/dxvk/dxvk_device.cpp b/src/dxvk/dxvk_device.cpp
-index a250894..b4b81f6 100644
+index a2508947..b4b81f68 100644
 --- a/src/dxvk/dxvk_device.cpp
 +++ b/src/dxvk/dxvk_device.cpp
 @@ -609,8 +609,8 @@ namespace dxvk {
@@ -387,7 +387,7 @@ index a250894..b4b81f6 100644
  
      m_primaryDirectLightDenoiser.get().onDestroy();
 diff --git a/src/dxvk/dxvk_native_runtime.cpp b/src/dxvk/dxvk_native_runtime.cpp
-index 2a4fef4..3ee7a5a 100644
+index 2a4fef44..3ee7a5aa 100644
 --- a/src/dxvk/dxvk_native_runtime.cpp
 +++ b/src/dxvk/dxvk_native_runtime.cpp
 @@ -74,12 +74,12 @@ namespace dxvk {
@@ -406,7 +406,7 @@ index 2a4fef4..3ee7a5a 100644
    }
  
 diff --git a/src/dxvk/dxvk_native_runtime.h b/src/dxvk/dxvk_native_runtime.h
-index cf62d7c..66014a9 100644
+index cf62d7cb..66014a9c 100644
 --- a/src/dxvk/dxvk_native_runtime.h
 +++ b/src/dxvk/dxvk_native_runtime.h
 @@ -1,17 +1,17 @@
@@ -468,7 +468,7 @@ index cf62d7c..66014a9 100644
    void shutdownNativeRuntime(const Rc<DxvkDevice>& device);
  
 diff --git a/src/dxvk/dxvk_state_cache.h b/src/dxvk/dxvk_state_cache.h
-index 2100a47..dc211ff 100644
+index 2100a472..dc211ffd 100644
 --- a/src/dxvk/dxvk_state_cache.h
 +++ b/src/dxvk/dxvk_state_cache.h
 @@ -185,10 +185,10 @@ namespace dxvk {
@@ -487,7 +487,7 @@ index 2100a47..dc211ff 100644
      // NV-DXVK end
      std::vector<dxvk::thread>         m_workerThreads;
 diff --git a/src/dxvk/imgui/dxvk_imgui_linux.cpp b/src/dxvk/imgui/dxvk_imgui_linux.cpp
-index 7927bc6..0a7e86e 100644
+index 7927bc63..0a7e86e1 100644
 --- a/src/dxvk/imgui/dxvk_imgui_linux.cpp
 +++ b/src/dxvk/imgui/dxvk_imgui_linux.cpp
 @@ -1,10 +1,10 @@
@@ -507,7 +507,7 @@ index 7927bc6..0a7e86e 100644
  #include "dxvk_imgui.h"
  #include "dxvk_imgui_about.h"
 diff --git a/src/dxvk/platform/dxvk_linux_exts.cpp b/src/dxvk/platform/dxvk_linux_exts.cpp
-index d4c237a..1a726ab 100644
+index d4c237a7..1a726ab2 100644
 --- a/src/dxvk/platform/dxvk_linux_exts.cpp
 +++ b/src/dxvk/platform/dxvk_linux_exts.cpp
 @@ -1,8 +1,8 @@
@@ -523,7 +523,7 @@ index d4c237a..1a726ab 100644
  #include "../dxvk_platform_exts.h"
  
 diff --git a/src/dxvk/rtx_render/rtx_env.cpp b/src/dxvk/rtx_render/rtx_env.cpp
-index 84c52d2..c51f181 100644
+index 84c52d2c..c51f1818 100644
 --- a/src/dxvk/rtx_render/rtx_env.cpp
 +++ b/src/dxvk/rtx_render/rtx_env.cpp
 @@ -38,8 +38,8 @@ namespace dxvk {
@@ -538,7 +538,7 @@ index 84c52d2..c51f181 100644
                     text != nullptr ? text : "");
        std::fflush(stderr);
 diff --git a/src/dxvk/rtx_render/rtx_file_watch_linux.cpp b/src/dxvk/rtx_render/rtx_file_watch_linux.cpp
-index e6d146a..f1f4594 100644
+index e6d146a8..f1f45945 100644
 --- a/src/dxvk/rtx_render/rtx_file_watch_linux.cpp
 +++ b/src/dxvk/rtx_render/rtx_file_watch_linux.cpp
 @@ -1,14 +1,14 @@
@@ -565,7 +565,7 @@ index e6d146a..f1f4594 100644
  #include "rtx_file_watch.h"
  
 diff --git a/src/dxvk/rtx_render/rtx_gpu_profile_linux.cpp b/src/dxvk/rtx_render/rtx_gpu_profile_linux.cpp
-index 8893ee2..c9856c0 100644
+index 8893ee20..c9856c04 100644
 --- a/src/dxvk/rtx_render/rtx_gpu_profile_linux.cpp
 +++ b/src/dxvk/rtx_render/rtx_gpu_profile_linux.cpp
 @@ -1,6 +1,6 @@
@@ -589,7 +589,7 @@ index 8893ee2..c9856c0 100644
  }
  
 diff --git a/src/dxvk/rtx_render/rtx_initializer.cpp b/src/dxvk/rtx_render/rtx_initializer.cpp
-index 2cd433d..0a7b356 100644
+index 2cd433d5..0a7b356e 100644
 --- a/src/dxvk/rtx_render/rtx_initializer.cpp
 +++ b/src/dxvk/rtx_render/rtx_initializer.cpp
 @@ -76,9 +76,9 @@ namespace dxvk {
@@ -606,7 +606,7 @@ index 2cd433d..0a7b356 100644
  
      m_device->getCommon()->getGeometryInitializer().start();
 diff --git a/src/dxvk/rtx_render/rtx_ngx_wrapper_linux.cpp b/src/dxvk/rtx_render/rtx_ngx_wrapper_linux.cpp
-index 032f78e..16d4a30 100644
+index 032f78ea..16d4a30c 100644
 --- a/src/dxvk/rtx_render/rtx_ngx_wrapper_linux.cpp
 +++ b/src/dxvk/rtx_render/rtx_ngx_wrapper_linux.cpp
 @@ -1,8 +1,8 @@
@@ -623,7 +623,7 @@ index 032f78e..16d4a30 100644
  *
  * Copyright (c) 2023-2026, NVIDIA CORPORATION. All rights reserved.
 diff --git a/src/dxvk/rtx_render/rtx_nrc_context.cpp b/src/dxvk/rtx_render/rtx_nrc_context.cpp
-index 4e20281..ee170fe 100644
+index 4e20281c..ee170fea 100644
 --- a/src/dxvk/rtx_render/rtx_nrc_context.cpp
 +++ b/src/dxvk/rtx_render/rtx_nrc_context.cpp
 @@ -147,10 +147,10 @@ namespace dxvk {
@@ -642,7 +642,7 @@ index 4e20281..ee170fe 100644
      Logger::info("[RTX Neural Radiance Cache] not supported on this platform (no native NVIDIA NRC library)");
      s_hasCheckedNrcSupport = true;
 diff --git a/src/dxvk/rtx_render/rtx_nrc_unavailable.cpp b/src/dxvk/rtx_render/rtx_nrc_unavailable.cpp
-index 9adac04..e6cb159 100644
+index 9adac04c..e6cb159f 100644
 --- a/src/dxvk/rtx_render/rtx_nrc_unavailable.cpp
 +++ b/src/dxvk/rtx_render/rtx_nrc_unavailable.cpp
 @@ -1,8 +1,8 @@
@@ -658,7 +658,7 @@ index 9adac04..e6cb159 100644
  #include <NrcVk.h>
  
 diff --git a/src/dxvk/rtx_render/rtx_option.h b/src/dxvk/rtx_render/rtx_option.h
-index 890bfbf..15ba289 100644
+index 890bfbff..15ba2892 100644
 --- a/src/dxvk/rtx_render/rtx_option.h
 +++ b/src/dxvk/rtx_render/rtx_option.h
 @@ -607,8 +607,8 @@ namespace dxvk {
@@ -673,7 +673,7 @@ index 890bfbf..15ba289 100644
  #endif
  
 diff --git a/src/dxvk/rtx_render/rtx_reflex_linux.cpp b/src/dxvk/rtx_render/rtx_reflex_linux.cpp
-index 4ea1c42..131c6ad 100644
+index 4ea1c424..131c6adc 100644
 --- a/src/dxvk/rtx_render/rtx_reflex_linux.cpp
 +++ b/src/dxvk/rtx_render/rtx_reflex_linux.cpp
 @@ -1,9 +1,9 @@
@@ -691,7 +691,7 @@ index 4ea1c42..131c6ad 100644
  #include "rtx_reflex.h"
  
 diff --git a/src/dxvk/rtx_render/rtx_remix_api.cpp b/src/dxvk/rtx_render/rtx_remix_api.cpp
-index ea3e9b6..3f0171f 100644
+index ea3e9b69..3f0171f1 100644
 --- a/src/dxvk/rtx_render/rtx_remix_api.cpp
 +++ b/src/dxvk/rtx_render/rtx_remix_api.cpp
 @@ -66,7 +66,7 @@
@@ -731,7 +731,7 @@ index ea3e9b6..3f0171f 100644
        return REMIXAPI_ERROR_CODE_REMIX_DEVICE_WAS_NOT_REGISTERED;
      }
 diff --git a/src/dxvk/rtx_render/rtx_remix_api_device.h b/src/dxvk/rtx_render/rtx_remix_api_device.h
-index 462e636..46af701 100644
+index 462e6360..46af7014 100644
 --- a/src/dxvk/rtx_render/rtx_remix_api_device.h
 +++ b/src/dxvk/rtx_render/rtx_remix_api_device.h
 @@ -1,14 +1,14 @@
@@ -767,7 +767,7 @@ index 462e636..46af701 100644
  
    private:
 diff --git a/src/dxvk/rtx_render/rtx_semaphore.cpp b/src/dxvk/rtx_render/rtx_semaphore.cpp
-index 55218d3..754d728 100644
+index 55218d37..754d7284 100644
 --- a/src/dxvk/rtx_render/rtx_semaphore.cpp
 +++ b/src/dxvk/rtx_render/rtx_semaphore.cpp
 @@ -94,7 +94,7 @@ namespace dxvk {
@@ -780,7 +780,7 @@ index 55218d3..754d728 100644
  #endif
      }
 diff --git a/src/dxvk/rtx_render/rtx_small_linux_backends.cpp b/src/dxvk/rtx_render/rtx_small_linux_backends.cpp
-index 553c064..a17d06e 100644
+index 553c0641..a17d06e3 100644
 --- a/src/dxvk/rtx_render/rtx_small_linux_backends.cpp
 +++ b/src/dxvk/rtx_render/rtx_small_linux_backends.cpp
 @@ -1,6 +1,6 @@
@@ -802,7 +802,7 @@ index 553c064..a17d06e 100644
    "DLSS RR Preset",
    { {
 diff --git a/src/dxvk/rtx_render/rtx_system_info_linux.cpp b/src/dxvk/rtx_render/rtx_system_info_linux.cpp
-index 85dcf1c..6f916ab 100644
+index 85dcf1cf..6f916ab8 100644
 --- a/src/dxvk/rtx_render/rtx_system_info_linux.cpp
 +++ b/src/dxvk/rtx_render/rtx_system_info_linux.cpp
 @@ -1,6 +1,6 @@
@@ -815,7 +815,7 @@ index 85dcf1c..6f916ab 100644
  #include "rtx_system_info.h"
  
 diff --git a/src/dxvk/rtx_render/rtx_texture_manager.h b/src/dxvk/rtx_render/rtx_texture_manager.h
-index 3dd436a..c67f3ae 100644
+index 3dd436aa..c67f3ae6 100644
 --- a/src/dxvk/rtx_render/rtx_texture_manager.h
 +++ b/src/dxvk/rtx_render/rtx_texture_manager.h
 @@ -66,9 +66,9 @@ namespace dxvk {
@@ -832,7 +832,7 @@ index 3dd436a..c67f3ae 100644
  
      /**
 diff --git a/src/dxvk/rtx_render/rtx_visible_set_exporter_linux.cpp b/src/dxvk/rtx_render/rtx_visible_set_exporter_linux.cpp
-index 60ee6d9..6f4de1b 100644
+index 60ee6d94..6f4de1b2 100644
 --- a/src/dxvk/rtx_render/rtx_visible_set_exporter_linux.cpp
 +++ b/src/dxvk/rtx_render/rtx_visible_set_exporter_linux.cpp
 @@ -1,8 +1,8 @@
@@ -857,7 +857,7 @@ index 60ee6d9..6f4de1b 100644
  }
  
 diff --git a/src/dxvk/rtx_render/rtx_xess_unavailable.cpp b/src/dxvk/rtx_render/rtx_xess_unavailable.cpp
-index 7215798..a752a0a 100644
+index 72157986..a752a0aa 100644
 --- a/src/dxvk/rtx_render/rtx_xess_unavailable.cpp
 +++ b/src/dxvk/rtx_render/rtx_xess_unavailable.cpp
 @@ -1,6 +1,6 @@
@@ -870,7 +870,7 @@ index 7215798..a752a0a 100644
  #include "rtx_xess.h"
  
 diff --git a/src/util/com/com_linux.h b/src/util/com/com_linux.h
-index 5efd435..4fec9f9 100644
+index 5efd4351..4fec9f94 100644
 --- a/src/util/com/com_linux.h
 +++ b/src/util/com/com_linux.h
 @@ -1,10 +1,10 @@
@@ -903,7 +903,7 @@ index 5efd435..4fec9f9 100644
  inline const GUID& _dxvkUuidOf() {
    static const GUID guid = [] {
 diff --git a/src/util/platform/logger_instance_linux.cpp b/src/util/platform/logger_instance_linux.cpp
-index 279112e..2734b52 100644
+index 279112ef..2734b52d 100644
 --- a/src/util/platform/logger_instance_linux.cpp
 +++ b/src/util/platform/logger_instance_linux.cpp
 @@ -1,7 +1,7 @@
@@ -918,7 +918,7 @@ index 279112e..2734b52 100644
  #include "../log/log.h"
  
 diff --git a/src/util/platform/util_env_linux.cpp b/src/util/platform/util_env_linux.cpp
-index 15aab41..cc1bb6d 100644
+index 15aab41f..cc1bb6d4 100644
 --- a/src/util/platform/util_env_linux.cpp
 +++ b/src/util/platform/util_env_linux.cpp
 @@ -1,8 +1,8 @@
@@ -954,7 +954,7 @@ index 15aab41..cc1bb6d 100644
    }
  
 diff --git a/src/util/platform/util_monitor_linux.cpp b/src/util/platform/util_monitor_linux.cpp
-index 2d8ef8c..2e58177 100644
+index 2d8ef8cf..2e581770 100644
 --- a/src/util/platform/util_monitor_linux.cpp
 +++ b/src/util/platform/util_monitor_linux.cpp
 @@ -1,9 +1,9 @@
@@ -972,7 +972,7 @@ index 2d8ef8c..2e58177 100644
  #include "../util_monitor.h"
  
 diff --git a/src/util/platform/win32_compat.h b/src/util/platform/win32_compat.h
-index 37d0b1c..e5e27b4 100644
+index 37d0b1c6..e5e27b46 100644
 --- a/src/util/platform/win32_compat.h
 +++ b/src/util/platform/win32_compat.h
 @@ -1,10 +1,10 @@
@@ -1057,7 +1057,7 @@ index 37d0b1c..e5e27b4 100644
  static inline void YieldProcessor() { __builtin_ia32_pause(); }
  #else
 diff --git a/src/util/util_aftermath_linux.cpp b/src/util/util_aftermath_linux.cpp
-index 53e7a86..58eea42 100644
+index 53e7a864..58eea429 100644
 --- a/src/util/util_aftermath_linux.cpp
 +++ b/src/util/util_aftermath_linux.cpp
 @@ -1,7 +1,7 @@
@@ -1072,7 +1072,7 @@ index 53e7a86..58eea42 100644
  #include "../util/util_aftermath.h"
  #include "../util/log/log.h"
 diff --git a/src/util/util_inotify_watcher.cpp b/src/util/util_inotify_watcher.cpp
-index 3c8d168..3b95299 100644
+index 3c8d1687..3b952999 100644
 --- a/src/util/util_inotify_watcher.cpp
 +++ b/src/util/util_inotify_watcher.cpp
 @@ -27,8 +27,8 @@ namespace dxvk::posix {
@@ -1100,7 +1100,7 @@ index 3c8d168..3b95299 100644
              std::lock_guard<std::mutex> lock(m_mutex);
              m_watches.erase(event.wd);
 diff --git a/src/util/util_inotify_watcher.h b/src/util/util_inotify_watcher.h
-index 8bcf87c..f159bdd 100644
+index 8bcf87ca..f159bdda 100644
 --- a/src/util/util_inotify_watcher.h
 +++ b/src/util/util_inotify_watcher.h
 @@ -1,9 +1,9 @@
@@ -1192,7 +1192,7 @@ index 8bcf87c..f159bdd 100644
      void stop();
  
 diff --git a/src/util/util_messagechannel_linux.cpp b/src/util/util_messagechannel_linux.cpp
-index 92ea632..5d3a494 100644
+index 92ea632d..5d3a4947 100644
 --- a/src/util/util_messagechannel_linux.cpp
 +++ b/src/util/util_messagechannel_linux.cpp
 @@ -1,8 +1,8 @@
@@ -1223,7 +1223,7 @@ index 92ea632..5d3a494 100644
  }
  
 diff --git a/src/util/util_posix_file.cpp b/src/util/util_posix_file.cpp
-index 3ed435b..3689830 100644
+index 3ed435b1..36898303 100644
 --- a/src/util/util_posix_file.cpp
 +++ b/src/util/util_posix_file.cpp
 @@ -84,8 +84,8 @@ namespace dxvk::posix {
@@ -1247,7 +1247,7 @@ index 3ed435b..3689830 100644
      m_fd = -1;
  
 diff --git a/src/util/util_posix_file.h b/src/util/util_posix_file.h
-index 667e292..a0aa8ee 100644
+index 667e292e..a0aa8eea 100644
 --- a/src/util/util_posix_file.h
 +++ b/src/util/util_posix_file.h
 @@ -1,10 +1,10 @@
@@ -1295,7 +1295,7 @@ index 667e292..a0aa8ee 100644
      Status mapReadOnly(
        const char*   path,
 diff --git a/src/util/util_sentry_linux.cpp b/src/util/util_sentry_linux.cpp
-index 6ebe65a..1a9cb25 100644
+index 6ebe65a1..1a9cb25a 100644
 --- a/src/util/util_sentry_linux.cpp
 +++ b/src/util/util_sentry_linux.cpp
 @@ -1,8 +1,8 @@
@@ -1311,7 +1311,7 @@ index 6ebe65a..1a9cb25 100644
  #include "../util/util_sentry.h"
  #include "../util/log/log.h"
 diff --git a/src/vulkan/vulkan_loader.h b/src/vulkan/vulkan_loader.h
-index 575c90a..b196d62 100644
+index 575c90a8..b196d62d 100644
 --- a/src/vulkan/vulkan_loader.h
 +++ b/src/vulkan/vulkan_loader.h
 @@ -27,9 +27,9 @@
@@ -1328,7 +1328,7 @@ index 575c90a..b196d62 100644
  #define VK_USE_PLATFORM_XCB_KHR 1
  #endif
 diff --git a/src/vulkan/vulkan_presenter_linux.cpp b/src/vulkan/vulkan_presenter_linux.cpp
-index 098ce02..eab255f 100644
+index 098ce021..eab255f6 100644
 --- a/src/vulkan/vulkan_presenter_linux.cpp
 +++ b/src/vulkan/vulkan_presenter_linux.cpp
 @@ -1,10 +1,10 @@
@@ -1381,7 +1381,7 @@ index 098ce02..eab255f 100644
                                VK_IMAGE_USAGE_TRANSFER_DST_BIT;
      if ((caps.supportedUsageFlags & usage) != usage) {
 diff --git a/src/vulkan/vulkan_window_linux.h b/src/vulkan/vulkan_window_linux.h
-index d408832..42cd2c8 100644
+index d4088324..42cd2c8f 100644
 --- a/src/vulkan/vulkan_window_linux.h
 +++ b/src/vulkan/vulkan_window_linux.h
 @@ -9,9 +9,9 @@ namespace dxvk::linux_wsi {

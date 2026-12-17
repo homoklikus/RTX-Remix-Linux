@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Wed, 16 Dec 2026 00:14:20 +0100
-Subject: [PATCH 29/54] Linux port: read RTX IO GDeflate packages (.pkg) on the
+Subject: [PATCH 29/58] Linux port: read RTX IO GDeflate packages (.pkg) on the
  CPU
 
 rtxio.dll is Windows-only, so mods shipped as compressed .pkg packages could
@@ -26,7 +26,7 @@ AssetDataManager (WITH_GDEFLATE_CPU):
  create mode 100644 src/dxvk/rtx_render/rtx_io_gdeflate_linux.h
 
 diff --git a/src/dxvk/rtx_render/rtx_asset_data_manager.cpp b/src/dxvk/rtx_render/rtx_asset_data_manager.cpp
-index 3fd16fd..bac146f 100644
+index 3fd16fd5..bac146fc 100644
 --- a/src/dxvk/rtx_render/rtx_asset_data_manager.cpp
 +++ b/src/dxvk/rtx_render/rtx_asset_data_manager.cpp
 @@ -30,6 +30,15 @@
@@ -178,7 +178,7 @@ index 3fd16fd..bac146f 100644
  
 diff --git a/src/dxvk/rtx_render/rtx_io_gdeflate_linux.cpp b/src/dxvk/rtx_render/rtx_io_gdeflate_linux.cpp
 new file mode 100644
-index 0000000..da57bc4
+index 00000000..da57bc4b
 --- /dev/null
 +++ b/src/dxvk/rtx_render/rtx_io_gdeflate_linux.cpp
 @@ -0,0 +1,238 @@
@@ -422,7 +422,7 @@ index 0000000..da57bc4
 +}  // namespace dxvk
 diff --git a/src/dxvk/rtx_render/rtx_io_gdeflate_linux.h b/src/dxvk/rtx_render/rtx_io_gdeflate_linux.h
 new file mode 100644
-index 0000000..65695dc
+index 00000000..65695dcb
 --- /dev/null
 +++ b/src/dxvk/rtx_render/rtx_io_gdeflate_linux.h
 @@ -0,0 +1,55 @@

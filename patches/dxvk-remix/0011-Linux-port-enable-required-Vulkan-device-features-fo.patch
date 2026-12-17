@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Mon, 14 Dec 2026 22:42:54 +0100
-Subject: [PATCH 11/54] Linux port: enable required Vulkan device features for
+Subject: [PATCH 11/58] Linux port: enable required Vulkan device features for
  native path
 
 ---
@@ -11,7 +11,7 @@ Subject: [PATCH 11/54] Linux port: enable required Vulkan device features for
  3 files changed, 113 insertions(+), 1 deletion(-)
 
 diff --git a/src/dxvk/dxvk_adapter.cpp b/src/dxvk/dxvk_adapter.cpp
-index c8be739..02fd5fb 100644
+index c8be7394..02fd5fb3 100644
 --- a/src/dxvk/dxvk_adapter.cpp
 +++ b/src/dxvk/dxvk_adapter.cpp
 @@ -552,7 +552,11 @@ namespace dxvk {
@@ -70,7 +70,7 @@ index c8be739..02fd5fb 100644
      if (devExtensions.nvDeviceDiagnostics && instance->options().enableAftermath)
        deviceDiag.pNext = std::exchange(info.pNext, &deviceDiag);
 diff --git a/src/dxvk/dxvk_native_runtime.cpp b/src/dxvk/dxvk_native_runtime.cpp
-index 04f4e05..6530b3c 100644
+index 04f4e057..6530b3c5 100644
 --- a/src/dxvk/dxvk_native_runtime.cpp
 +++ b/src/dxvk/dxvk_native_runtime.cpp
 @@ -1,5 +1,7 @@
@@ -155,7 +155,7 @@ index 04f4e05..6530b3c 100644
      if (device == nullptr) {
        return;
 diff --git a/src/dxvk/dxvk_native_runtime.h b/src/dxvk/dxvk_native_runtime.h
-index ea95584..8337371 100644
+index ea955845..8337371d 100644
 --- a/src/dxvk/dxvk_native_runtime.h
 +++ b/src/dxvk/dxvk_native_runtime.h
 @@ -19,6 +19,18 @@

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Wed, 16 Dec 2026 11:14:29 +0100
-Subject: [PATCH 39/54] Linux: bound the deferred pipeline destruction queue
+Subject: [PATCH 39/58] Linux: bound the deferred pipeline destruction queue
 
 Pipeline destruction deferred while ray tracing pipelines are being created
 (driver workaround) now waits once 64 destructions are pending, and the
@@ -13,7 +13,7 @@ DxvkPipelineLifetime::stats() for tests.
  2 files changed, 46 insertions(+), 7 deletions(-)
 
 diff --git a/src/dxvk/dxvk_pipeline_lifetime.h b/src/dxvk/dxvk_pipeline_lifetime.h
-index 9efac1c..7e5c891 100644
+index 9efac1ce..7e5c8917 100644
 --- a/src/dxvk/dxvk_pipeline_lifetime.h
 +++ b/src/dxvk/dxvk_pipeline_lifetime.h
 @@ -34,18 +34,30 @@
@@ -49,7 +49,7 @@ index 9efac1c..7e5c891 100644
    inline void endRaytracingPipelineCreation() { }
    inline void destroyPipeline(const Rc<vk::DeviceFn>& vkd, VkPipeline pipeline) {
 diff --git a/src/dxvk/dxvk_pipeline_lifetime_linux.cpp b/src/dxvk/dxvk_pipeline_lifetime_linux.cpp
-index d3f9521..057ade5 100644
+index d3f95219..057ade5b 100644
 --- a/src/dxvk/dxvk_pipeline_lifetime_linux.cpp
 +++ b/src/dxvk/dxvk_pipeline_lifetime_linux.cpp
 @@ -24,6 +24,7 @@

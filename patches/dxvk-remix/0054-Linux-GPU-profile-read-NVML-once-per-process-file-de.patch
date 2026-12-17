@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Wed, 16 Dec 2026 22:56:11 +0100
-Subject: [PATCH 54/54] Linux GPU profile: read NVML once per process (file
+Subject: [PATCH 54/58] Linux GPU profile: read NVML once per process (file
  descriptor leak)
 
 libnvidia-ml creates an eventfd on first use and never closes it. The GPU
@@ -14,7 +14,7 @@ and the library stays loaded; after the change the delta is 0.
  1 file changed, 53 insertions(+), 18 deletions(-)
 
 diff --git a/src/dxvk/rtx_render/rtx_gpu_profile_linux.cpp b/src/dxvk/rtx_render/rtx_gpu_profile_linux.cpp
-index dd8dd01..de92ff2 100644
+index dd8dd01b..de92ff29 100644
 --- a/src/dxvk/rtx_render/rtx_gpu_profile_linux.cpp
 +++ b/src/dxvk/rtx_render/rtx_gpu_profile_linux.cpp
 @@ -16,6 +16,9 @@

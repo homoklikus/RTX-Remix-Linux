@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Wed, 16 Dec 2026 11:14:29 +0100
-Subject: [PATCH 40/54] Linux: independent implementation of the NRC interface
+Subject: [PATCH 40/58] Linux: independent implementation of the NRC interface
 
 NVIDIA's NRC library ships Windows binaries only and its licence forbids
 reverse engineering. rtx_nrc_linux.cpp implements nrc::vulkan::Context from
@@ -35,7 +35,7 @@ float atomics on storage buffers instead of reporting NRC as unsupported.
 
 diff --git a/src/dxvk/rtx_render/nrc_linux/nrc_linux_adam.comp b/src/dxvk/rtx_render/nrc_linux/nrc_linux_adam.comp
 new file mode 100644
-index 0000000..05105dd
+index 00000000..05105dd9
 --- /dev/null
 +++ b/src/dxvk/rtx_render/nrc_linux/nrc_linux_adam.comp
 @@ -0,0 +1,35 @@
@@ -76,7 +76,7 @@ index 0000000..05105dd
 +}
 diff --git a/src/dxvk/rtx_render/nrc_linux/nrc_linux_build_records.comp b/src/dxvk/rtx_render/nrc_linux/nrc_linux_build_records.comp
 new file mode 100644
-index 0000000..a9857b2
+index 00000000..a9857b25
 --- /dev/null
 +++ b/src/dxvk/rtx_render/nrc_linux/nrc_linux_build_records.comp
 @@ -0,0 +1,108 @@
@@ -190,7 +190,7 @@ index 0000000..a9857b2
 +}
 diff --git a/src/dxvk/rtx_render/nrc_linux/nrc_linux_common.glsl b/src/dxvk/rtx_render/nrc_linux/nrc_linux_common.glsl
 new file mode 100644
-index 0000000..9499ba8
+index 00000000..9499ba82
 --- /dev/null
 +++ b/src/dxvk/rtx_render/nrc_linux/nrc_linux_common.glsl
 @@ -0,0 +1,315 @@
@@ -511,7 +511,7 @@ index 0000000..9499ba8
 +  }
 diff --git a/src/dxvk/rtx_render/nrc_linux/nrc_linux_infer.comp b/src/dxvk/rtx_render/nrc_linux/nrc_linux_infer.comp
 new file mode 100644
-index 0000000..f618489
+index 00000000..f6184897
 --- /dev/null
 +++ b/src/dxvk/rtx_render/nrc_linux/nrc_linux_infer.comp
 @@ -0,0 +1,44 @@
@@ -561,7 +561,7 @@ index 0000000..f618489
 +}
 diff --git a/src/dxvk/rtx_render/nrc_linux/nrc_linux_init.comp b/src/dxvk/rtx_render/nrc_linux/nrc_linux_init.comp
 new file mode 100644
-index 0000000..8a7af6c
+index 00000000..8a7af6c6
 --- /dev/null
 +++ b/src/dxvk/rtx_render/nrc_linux/nrc_linux_init.comp
 @@ -0,0 +1,30 @@
@@ -597,7 +597,7 @@ index 0000000..8a7af6c
 +}
 diff --git a/src/dxvk/rtx_render/nrc_linux/nrc_linux_resolve.comp b/src/dxvk/rtx_render/nrc_linux/nrc_linux_resolve.comp
 new file mode 100644
-index 0000000..e7dc587
+index 00000000..e7dc5871
 --- /dev/null
 +++ b/src/dxvk/rtx_render/nrc_linux/nrc_linux_resolve.comp
 @@ -0,0 +1,81 @@
@@ -684,7 +684,7 @@ index 0000000..e7dc587
 +}
 diff --git a/src/dxvk/rtx_render/nrc_linux/nrc_linux_train.comp b/src/dxvk/rtx_render/nrc_linux/nrc_linux_train.comp
 new file mode 100644
-index 0000000..7cf592b
+index 00000000..7cf592b7
 --- /dev/null
 +++ b/src/dxvk/rtx_render/nrc_linux/nrc_linux_train.comp
 @@ -0,0 +1,154 @@
@@ -843,7 +843,7 @@ index 0000000..7cf592b
 +  }
 +}
 diff --git a/src/dxvk/rtx_render/rtx_nrc_context.cpp b/src/dxvk/rtx_render/rtx_nrc_context.cpp
-index ee170fe..ad2125d 100644
+index ee170fea..ad2125d8 100644
 --- a/src/dxvk/rtx_render/rtx_nrc_context.cpp
 +++ b/src/dxvk/rtx_render/rtx_nrc_context.cpp
 @@ -147,14 +147,23 @@ namespace dxvk {
@@ -880,7 +880,7 @@ index ee170fe..ad2125d 100644
      struct ExtensionSupportCapability {
 diff --git a/src/dxvk/rtx_render/rtx_nrc_linux.cpp b/src/dxvk/rtx_render/rtx_nrc_linux.cpp
 new file mode 100644
-index 0000000..a27d8ce
+index 00000000..a27d8ce0
 --- /dev/null
 +++ b/src/dxvk/rtx_render/rtx_nrc_linux.cpp
 @@ -0,0 +1,1036 @@
@@ -1922,7 +1922,7 @@ index 0000000..a27d8ce
 +} // namespace nrc
 diff --git a/src/dxvk/rtx_render/rtx_nrc_unavailable.cpp b/src/dxvk/rtx_render/rtx_nrc_unavailable.cpp
 deleted file mode 100644
-index e6cb159..0000000
+index e6cb159f..00000000
 --- a/src/dxvk/rtx_render/rtx_nrc_unavailable.cpp
 +++ /dev/null
 @@ -1,80 +0,0 @@

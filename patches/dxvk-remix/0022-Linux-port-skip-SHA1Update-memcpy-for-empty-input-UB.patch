@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Tue, 15 Dec 2026 00:21:32 +0100
-Subject: [PATCH 22/54] Linux port: skip SHA1Update memcpy for empty input
+Subject: [PATCH 22/58] Linux port: skip SHA1Update memcpy for empty input
  (UBSan nonnull)
 
 ---
@@ -9,7 +9,7 @@ Subject: [PATCH 22/54] Linux port: skip SHA1Update memcpy for empty input
  1 file changed, 3 insertions(+)
 
 diff --git a/src/util/sha1/sha1.c b/src/util/sha1/sha1.c
-index 39e6067..532a784 100644
+index 39e60675..532a7840 100644
 --- a/src/util/sha1/sha1.c
 +++ b/src/util/sha1/sha1.c
 @@ -122,6 +122,9 @@ SHA1Update(SHA1_CTX *context, const uint8_t *data, size_t len)

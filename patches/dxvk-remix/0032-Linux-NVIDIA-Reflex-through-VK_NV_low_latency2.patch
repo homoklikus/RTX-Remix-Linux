@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Wed, 16 Dec 2026 01:43:19 +0100
-Subject: [PATCH 32/54] Linux: NVIDIA Reflex through VK_NV_low_latency2
+Subject: [PATCH 32/58] Linux: NVIDIA Reflex through VK_NV_low_latency2
 
 Replace the Reflex stub with VK_NV_low_latency2: sleep mode, timeline-semaphore
 sleep, latency markers, out-of-band queue and latency timings. Devices enable
@@ -24,7 +24,7 @@ swapchain (HdRemix, offscreen) Reflex stays idle. Windows code paths unchanged.
  create mode 100644 src/vulkan/vulkan_latency_linux.h
 
 diff --git a/src/d3d9/d3d9_swapchain.cpp b/src/d3d9/d3d9_swapchain.cpp
-index 3f4227f..90ecf3f 100644
+index 3f4227f7..90ecf3f6 100644
 --- a/src/d3d9/d3d9_swapchain.cpp
 +++ b/src/d3d9/d3d9_swapchain.cpp
 @@ -1466,6 +1466,11 @@ namespace dxvk {
@@ -40,7 +40,7 @@ index 3f4227f..90ecf3f 100644
      vk::PresenterDesc presenterDesc;
      presenterDesc.imageExtent     = GetPresentExtent();
 diff --git a/src/dxvk/dxvk_adapter.cpp b/src/dxvk/dxvk_adapter.cpp
-index 5fc605b..df9900e 100644
+index 5fc605bd..df9900e1 100644
 --- a/src/dxvk/dxvk_adapter.cpp
 +++ b/src/dxvk/dxvk_adapter.cpp
 @@ -393,6 +393,10 @@ namespace dxvk {
@@ -97,7 +97,7 @@ index 5fc605b..df9900e 100644
        m_deviceFeatures.extRobustness2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT;
        m_deviceFeatures.extRobustness2.pNext = std::exchange(m_deviceFeatures.core.pNext, &m_deviceFeatures.extRobustness2);
 diff --git a/src/dxvk/dxvk_device_info.h b/src/dxvk/dxvk_device_info.h
-index 85dac8b..f64a3c4 100644
+index 85dac8b5..f64a3c45 100644
 --- a/src/dxvk/dxvk_device_info.h
 +++ b/src/dxvk/dxvk_device_info.h
 @@ -47,6 +47,7 @@ namespace dxvk {
@@ -109,7 +109,7 @@ index 85dac8b..f64a3c4 100644
      VkPhysicalDeviceShaderDemoteToHelperInvocationFeaturesEXT extShaderDemoteToHelperInvocation;
      VkPhysicalDeviceTransformFeedbackFeaturesEXT              extTransformFeedback;
 diff --git a/src/dxvk/dxvk_extensions.h b/src/dxvk/dxvk_extensions.h
-index d7dd675..c533219 100644
+index d7dd6758..c533219d 100644
 --- a/src/dxvk/dxvk_extensions.h
 +++ b/src/dxvk/dxvk_extensions.h
 @@ -347,6 +347,9 @@ namespace dxvk {
@@ -123,7 +123,7 @@ index d7dd675..c533219 100644
  
      // NV-DXVK start: RTXIO
 diff --git a/src/dxvk/rtx_render/rtx_reflex.h b/src/dxvk/rtx_render/rtx_reflex.h
-index e2243fc..559e363 100644
+index e2243fce..559e363a 100644
 --- a/src/dxvk/rtx_render/rtx_reflex.h
 +++ b/src/dxvk/rtx_render/rtx_reflex.h
 @@ -184,6 +184,14 @@ namespace dxvk {
@@ -142,7 +142,7 @@ index e2243fc..559e363 100644
  
  }
 diff --git a/src/dxvk/rtx_render/rtx_reflex_linux.cpp b/src/dxvk/rtx_render/rtx_reflex_linux.cpp
-index 131c6ad..7fd8892 100644
+index 131c6adc..7fd88926 100644
 --- a/src/dxvk/rtx_render/rtx_reflex_linux.cpp
 +++ b/src/dxvk/rtx_render/rtx_reflex_linux.cpp
 @@ -1,41 +1,282 @@
@@ -451,7 +451,7 @@ index 131c6ad..7fd8892 100644
  }
 diff --git a/src/vulkan/vulkan_latency_linux.h b/src/vulkan/vulkan_latency_linux.h
 new file mode 100644
-index 0000000..ff2d8b6
+index 00000000..ff2d8b6e
 --- /dev/null
 +++ b/src/vulkan/vulkan_latency_linux.h
 @@ -0,0 +1,68 @@
@@ -524,7 +524,7 @@ index 0000000..ff2d8b6
 +
 +#endif
 diff --git a/src/vulkan/vulkan_loader.h b/src/vulkan/vulkan_loader.h
-index b196d62..54303f8 100644
+index b196d62d..54303f86 100644
 --- a/src/vulkan/vulkan_loader.h
 +++ b/src/vulkan/vulkan_loader.h
 @@ -386,6 +386,14 @@ namespace dxvk::vk {
@@ -543,7 +543,7 @@ index b196d62..54303f8 100644
      VULKAN_FN(vkCreateSwapchainKHR);
      VULKAN_FN(vkDestroySwapchainKHR);
 diff --git a/src/vulkan/vulkan_presenter.h b/src/vulkan/vulkan_presenter.h
-index c9fff6f..c86e96d 100644
+index c9fff6f7..c86e96da 100644
 --- a/src/vulkan/vulkan_presenter.h
 +++ b/src/vulkan/vulkan_presenter.h
 @@ -80,6 +80,8 @@ namespace dxvk::vk {
@@ -564,7 +564,7 @@ index c9fff6f..c86e96d 100644
      std::vector<PresenterImage> m_images;
      std::vector<PresenterSync>  m_semaphores;
 diff --git a/src/vulkan/vulkan_presenter_linux.cpp b/src/vulkan/vulkan_presenter_linux.cpp
-index eab255f..17ba228 100644
+index eab255f6..17ba2289 100644
 --- a/src/vulkan/vulkan_presenter_linux.cpp
 +++ b/src/vulkan/vulkan_presenter_linux.cpp
 @@ -7,6 +7,8 @@

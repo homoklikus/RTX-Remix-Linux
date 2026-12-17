@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Wed, 16 Dec 2026 13:17:33 +0100
-Subject: [PATCH 49/54] DLFG: optional capture of generated frames for
+Subject: [PATCH 49/58] DLFG: optional capture of generated frames for
  image-quality tests
 
 RTX_DLFG_CAPTURE_DIR (off by default) copies each generated frame of the
@@ -15,7 +15,7 @@ queue access from the present thread).
  1 file changed, 135 insertions(+)
 
 diff --git a/src/dxvk/rtx_render/rtx_dlfg.cpp b/src/dxvk/rtx_render/rtx_dlfg.cpp
-index d7e500b..f81121e 100644
+index d7e500b7..f81121e1 100644
 --- a/src/dxvk/rtx_render/rtx_dlfg.cpp
 +++ b/src/dxvk/rtx_render/rtx_dlfg.cpp
 @@ -20,6 +20,10 @@

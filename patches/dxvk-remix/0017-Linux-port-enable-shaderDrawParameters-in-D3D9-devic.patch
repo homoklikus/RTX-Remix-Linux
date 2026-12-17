@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Mon, 14 Dec 2026 23:26:57 +0100
-Subject: [PATCH 17/54] Linux port: enable shaderDrawParameters in D3D9 device
+Subject: [PATCH 17/58] Linux port: enable shaderDrawParameters in D3D9 device
  features (upstream patch 0006)
 
 ---
@@ -9,7 +9,7 @@ Subject: [PATCH 17/54] Linux port: enable shaderDrawParameters in D3D9 device
  1 file changed, 3 insertions(+)
 
 diff --git a/src/d3d9/d3d9_device.cpp b/src/d3d9/d3d9_device.cpp
-index a428913..8855992 100644
+index a4289131..88559920 100644
 --- a/src/d3d9/d3d9_device.cpp
 +++ b/src/d3d9/d3d9_device.cpp
 @@ -4353,6 +4353,9 @@ namespace dxvk {

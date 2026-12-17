@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Wed, 16 Dec 2026 00:14:10 +0100
-Subject: [PATCH 27/54] Linux port: portable CPU targeting, Vulkan ICD pinning
+Subject: [PATCH 27/58] Linux port: portable CPU targeting, Vulkan ICD pinning
  and build fixes
 
 - util_fastops: AVX2/AVX-512/BMI2 kernels get per-function target
@@ -24,7 +24,7 @@ Subject: [PATCH 27/54] Linux port: portable CPU targeting, Vulkan ICD pinning
  4 files changed, 128 insertions(+), 23 deletions(-)
 
 diff --git a/scripts-common/compile_shaders.py b/scripts-common/compile_shaders.py
-index c2a32fb..a7205a9 100644
+index c2a32fba..a7205a9e 100644
 --- a/scripts-common/compile_shaders.py
 +++ b/scripts-common/compile_shaders.py
 @@ -39,10 +39,25 @@ parser.add_argument('-no-zero-initialize', action='store_true', dest='noZeroInit
@@ -95,7 +95,7 @@ index c2a32fb..a7205a9 100644
          task.commands = [command1, command2]
  
 diff --git a/src/d3d9/d3d9_linux_types.h b/src/d3d9/d3d9_linux_types.h
-index 6336a9a..559869a 100644
+index 6336a9ab..559869aa 100644
 --- a/src/d3d9/d3d9_linux_types.h
 +++ b/src/d3d9/d3d9_linux_types.h
 @@ -1,10 +1,10 @@
@@ -138,7 +138,7 @@ index 6336a9a..559869a 100644
  
  #define D3DDMAPSAMPLER 256
 diff --git a/src/dxvk/dxvk_instance.cpp b/src/dxvk/dxvk_instance.cpp
-index 8f61bdf..285f3cf 100644
+index 8f61bdfa..285f3cf7 100644
 --- a/src/dxvk/dxvk_instance.cpp
 +++ b/src/dxvk/dxvk_instance.cpp
 @@ -731,7 +731,41 @@ namespace dxvk {
@@ -184,7 +184,7 @@ index 8f61bdf..285f3cf 100644
      const auto enableValidationLayerExtendedValidation = RtxOptions::enableValidationLayerExtendedValidation();
  
 diff --git a/src/util/util_fastops.cpp b/src/util/util_fastops.cpp
-index ecc76ce..9dbd354 100644
+index ecc76ce5..9dbd3549 100644
 --- a/src/util/util_fastops.cpp
 +++ b/src/util/util_fastops.cpp
 @@ -29,8 +29,11 @@

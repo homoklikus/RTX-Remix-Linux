@@ -1,0 +1,129 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Thu, 17 Dec 2026 07:00:58 +0100
+Subject: [PATCH 55/58] RTXDI: temporal reuse reads last frame's reprojection
+ confidence from a copy
+
+rtxdiStoreTemporalReprojection() read ReprojectionConfidence at the reprojected
+pixel and wrote it at the current pixel in the same dispatch, so the value depended
+on GPU thread scheduling (run-to-run differences of direct lighting with unequal
+spatial/disocclusion sample counts, e.g. the NRD path tracer preset). Temporal
+reuse now reads a copy taken right before the dispatch. Present upstream since
+98314db1; minimal upstream patch in docs/upstream-contributions/patches/0014.
+---
+ src/dxvk/rtx_render/rtx_resources.cpp               |  2 ++
+ src/dxvk/rtx_render/rtx_resources.h                 |  2 ++
+ src/dxvk/rtx_render/rtx_rtxdi_rayquery.cpp          | 13 +++++++++++++
+ .../algorithm/rtxdi/rtxdi_temporal_history.slangh   |  5 ++++-
+ .../rtx/pass/rtxdi/rtxdi_reuse_binding_indices.h    |  3 +++
+ .../rtx/pass/rtxdi/rtxdi_reuse_bindings.slangh      |  3 +++
+ 6 files changed, 27 insertions(+), 1 deletion(-)
+
+diff --git a/src/dxvk/rtx_render/rtx_resources.cpp b/src/dxvk/rtx_render/rtx_resources.cpp
+index bd68c0b4..740ea9c0 100644
+--- a/src/dxvk/rtx_render/rtx_resources.cpp
++++ b/src/dxvk/rtx_render/rtx_resources.cpp
+@@ -1550,6 +1550,7 @@ namespace dxvk {
+     // RTXDI Data
+     m_raytracingOutput.m_gbufferLast = createImageResource(ctx, "rtxdi gbuffer last", m_downscaledExtent, VK_FORMAT_R32G32_SFLOAT);
+     m_raytracingOutput.m_reprojectionConfidence = createImageResource(ctx, "rtxdi reprojection confidence", m_downscaledExtent, VK_FORMAT_R16_SFLOAT);
++    m_raytracingOutput.m_reprojectionConfidencePrevious = createImageResource(ctx, "rtxdi reprojection confidence previous", m_downscaledExtent, VK_FORMAT_R16_SFLOAT);
+     if (m_rtxdiGradientResourcesAllocated) {
+       m_raytracingOutput.m_rtxdiConfidence[0] = AliasedResource(ctx, m_downscaledExtent, VK_FORMAT_R16_SFLOAT, "RTXDI Confidence 0");
+       m_raytracingOutput.m_rtxdiConfidence[1] = AliasedResource(ctx, m_downscaledExtent, VK_FORMAT_R16_SFLOAT, "RTXDI Confidence 1");
+@@ -1804,6 +1805,7 @@ namespace dxvk {
+ 
+     output.m_gbufferLast.reset();
+     output.m_reprojectionConfidence.reset();
++    output.m_reprojectionConfidencePrevious.reset();
+     output.m_rtxdiGradients.reset();
+     for (AliasedResource& confidence : output.m_rtxdiConfidence) {
+       confidence.reset();
+diff --git a/src/dxvk/rtx_render/rtx_resources.h b/src/dxvk/rtx_render/rtx_resources.h
+index b02abdcf..7e352dc6 100644
+--- a/src/dxvk/rtx_render/rtx_resources.h
++++ b/src/dxvk/rtx_render/rtx_resources.h
+@@ -483,6 +483,8 @@ namespace dxvk
+ 
+       Resource m_gbufferLast;
+       Resource m_reprojectionConfidence;
++      // Copy of last frame's confidence read by temporal reuse (see DxvkRtxdiRayQuery::dispatch).
++      Resource m_reprojectionConfidencePrevious;
+       Resource m_rtxdiGradients;
+       AliasedResource m_rtxdiConfidence[2];
+       AliasedResource m_rtxdiBestLights;
+diff --git a/src/dxvk/rtx_render/rtx_rtxdi_rayquery.cpp b/src/dxvk/rtx_render/rtx_rtxdi_rayquery.cpp
+index 5a24c849..b52c60d1 100644
+--- a/src/dxvk/rtx_render/rtx_rtxdi_rayquery.cpp
++++ b/src/dxvk/rtx_render/rtx_rtxdi_rayquery.cpp
+@@ -160,6 +160,7 @@ namespace dxvk {
+         TEXTURE2D(RTXDI_REUSE_BINDING_LINEAR_VIEW_Z_INPUT)
+         TEXTURE2D(RTXDI_REUSE_BINDING_WORLD_SHADING_NORMAL_DENSE_INPUT)
+         TEXTURE2D(RTXDI_REUSE_BINDING_ALBEDO_DENSE_INPUT)
++        TEXTURE2D(RTXDI_REUSE_BINDING_REPROJECTION_CONFIDENCE_PREVIOUS_INPUT)
+         
+         // Inputs / Outputs
+         RW_STRUCTURED_BUFFER(RTXDI_REUSE_BINDING_RTXDI_RESERVOIR_INPUT_OUTPUT)        
+@@ -691,6 +692,18 @@ namespace dxvk {
+           ctx->bindShader(VK_SHADER_STAGE_COMPUTE_BIT, getRtxdiTemporalSelectionShader(usePortalShaderVariants));
+           SparseRendering::dispatchCompactedConsumer(*ctx, rtOutput, workgroups);
+         }
++        // Temporal reuse reads last frame's confidence at the reprojected pixel and writes
++        // this frame's value in place. Reading and writing one image in the same dispatch
++        // races between threads, so it reads a copy taken before the dispatch. The copy
++        // keeps last frame's values for pixels the dispatch does not write (sparse rendering).
++        {
++          const Rc<DxvkImage>& confidence = rtOutput.m_reprojectionConfidence.image;
++          const VkImageSubresourceLayers layers = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
++          ctx->copyImage(rtOutput.m_reprojectionConfidencePrevious.image, layers, VkOffset3D { 0, 0, 0 },
++                         confidence, layers, VkOffset3D { 0, 0, 0 }, confidence->info().extent);
++          ctx->bindResourceView(RTXDI_REUSE_BINDING_REPROJECTION_CONFIDENCE_PREVIOUS_INPUT,
++                                rtOutput.m_reprojectionConfidencePrevious.view, nullptr);
++        }
+         ctx->bindShader(VK_SHADER_STAGE_COMPUTE_BIT, getRtxdiTemporalReuseShader(usePortalShaderVariants));
+         SparseRendering::dispatchCompactedConsumer(*ctx, rtOutput, workgroups);
+       }
+diff --git a/src/dxvk/shaders/rtx/algorithm/rtxdi/rtxdi_temporal_history.slangh b/src/dxvk/shaders/rtx/algorithm/rtxdi/rtxdi_temporal_history.slangh
+index c66c27e9..3ee82f19 100644
+--- a/src/dxvk/shaders/rtx/algorithm/rtxdi/rtxdi_temporal_history.slangh
++++ b/src/dxvk/shaders/rtx/algorithm/rtxdi/rtxdi_temporal_history.slangh
+@@ -42,7 +42,10 @@ void rtxdiStoreTemporalReprojection(bool historyValid, uint2 pixelCoordinate,
+   {
+     if (isGBufferSimilar)
+     {
+-      currentReprojectionConfidence = ReprojectionConfidence[temporalSamplePixelPos];
++      // Last frame's value: reading ReprojectionConfidence here would race with the writes
++      // of other threads of this dispatch (a reprojected pixel may already hold this
++      // frame's value), making the history length depend on GPU thread scheduling.
++      currentReprojectionConfidence = ReprojectionConfidencePrevious[temporalSamplePixelPos];
+     }
+     currentReprojectionConfidence = min(currentReprojectionConfidence + 1.f / kReprojectionConfidenceHistoryLength, 1.f);
+   }
+diff --git a/src/dxvk/shaders/rtx/pass/rtxdi/rtxdi_reuse_binding_indices.h b/src/dxvk/shaders/rtx/pass/rtxdi/rtxdi_reuse_binding_indices.h
+index 548d38d4..9f823627 100644
+--- a/src/dxvk/shaders/rtx/pass/rtxdi/rtxdi_reuse_binding_indices.h
++++ b/src/dxvk/shaders/rtx/pass/rtxdi/rtxdi_reuse_binding_indices.h
+@@ -65,6 +65,9 @@
+ #define RTXDI_REUSE_BINDING_NEIGHBOR_CACHE_INPUT_OUTPUT 66
+ #define RTXDI_REUSE_BINDING_SELECTION_GUIDE_INPUT_OUTPUT 67
+ #define RTXDI_REUSE_BINDING_PREVIOUS_COMPACTED_PIXEL_INDICES_INPUT 68
++// Last frame's reprojection confidence (a copy made before temporal reuse), read at the
++// reprojected pixel; temporal reuse writes the current values to REPROJECTION_CONFIDENCE_OUTPUT.
++#define RTXDI_REUSE_BINDING_REPROJECTION_CONFIDENCE_PREVIOUS_INPUT 69
+ 
+ // Outputs
+ 
+diff --git a/src/dxvk/shaders/rtx/pass/rtxdi/rtxdi_reuse_bindings.slangh b/src/dxvk/shaders/rtx/pass/rtxdi/rtxdi_reuse_bindings.slangh
+index b1d485ef..3f62dae2 100644
+--- a/src/dxvk/shaders/rtx/pass/rtxdi/rtxdi_reuse_bindings.slangh
++++ b/src/dxvk/shaders/rtx/pass/rtxdi/rtxdi_reuse_bindings.slangh
+@@ -160,6 +160,9 @@ RWTexture2D<float2> GBufferLast;
+ layout(r16f, binding = RTXDI_REUSE_BINDING_REPROJECTION_CONFIDENCE_OUTPUT)
+ RWTexture2D<float> ReprojectionConfidence;
+ 
++layout(binding = RTXDI_REUSE_BINDING_REPROJECTION_CONFIDENCE_PREVIOUS_INPUT)
++Texture2D<float> ReprojectionConfidencePrevious;
++
+ layout(rg16f, binding = RTXDI_REUSE_BINDING_BSDF_FACTOR_OUTPUT)
+ RWTexture2D<float2> BSDFFactor;
+ 

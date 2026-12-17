@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Mon, 14 Dec 2026 22:42:54 +0100
-Subject: [PATCH 13/54] Linux port: start texture manager and shut down runtime
+Subject: [PATCH 13/58] Linux port: start texture manager and shut down runtime
  resources cleanly
 
 ---
@@ -13,7 +13,7 @@ Subject: [PATCH 13/54] Linux port: start texture manager and shut down runtime
  5 files changed, 29 insertions(+), 7 deletions(-)
 
 diff --git a/src/dxvk/dxvk_device.cpp b/src/dxvk/dxvk_device.cpp
-index 6b189fd..a250894 100644
+index 6b189fdc..a2508947 100644
 --- a/src/dxvk/dxvk_device.cpp
 +++ b/src/dxvk/dxvk_device.cpp
 @@ -609,6 +609,10 @@ namespace dxvk {
@@ -28,7 +28,7 @@ index 6b189fd..a250894 100644
      m_primaryIndirectLightDenoiser.get().onDestroy();
      m_primaryCombinedLightDenoiser.get().onDestroy();
 diff --git a/src/dxvk/rtx_render/rtx_asset_data_manager.cpp b/src/dxvk/rtx_render/rtx_asset_data_manager.cpp
-index 95841fe..313806d 100644
+index 95841fe1..313806df 100644
 --- a/src/dxvk/rtx_render/rtx_asset_data_manager.cpp
 +++ b/src/dxvk/rtx_render/rtx_asset_data_manager.cpp
 @@ -722,6 +722,12 @@ namespace dxvk {
@@ -45,7 +45,7 @@ index 95841fe..313806d 100644
  
    AssetDataManager::~AssetDataManager() {
 diff --git a/src/dxvk/rtx_render/rtx_initializer.cpp b/src/dxvk/rtx_render/rtx_initializer.cpp
-index d36f777..2cd433d 100644
+index d36f7777..2cd433d5 100644
 --- a/src/dxvk/rtx_render/rtx_initializer.cpp
 +++ b/src/dxvk/rtx_render/rtx_initializer.cpp
 @@ -75,9 +75,11 @@ namespace dxvk {
@@ -63,7 +63,7 @@ index d36f777..2cd433d 100644
      m_device->getCommon()->getGeometryInitializer().start();
  
 diff --git a/src/dxvk/rtx_render/rtx_texture_manager.cpp b/src/dxvk/rtx_render/rtx_texture_manager.cpp
-index f0347c2..3023857 100644
+index f0347c2e..3023857b 100644
 --- a/src/dxvk/rtx_render/rtx_texture_manager.cpp
 +++ b/src/dxvk/rtx_render/rtx_texture_manager.cpp
 @@ -957,6 +957,15 @@ namespace dxvk {
@@ -96,7 +96,7 @@ index f0347c2..3023857 100644
  
    static ManagedTexture::State processManagedTextureState(ManagedTexture* tex) {
 diff --git a/src/dxvk/rtx_render/rtx_texture_manager.h b/src/dxvk/rtx_render/rtx_texture_manager.h
-index 1b1d81c..3dd436a 100644
+index 1b1d81c6..3dd436aa 100644
 --- a/src/dxvk/rtx_render/rtx_texture_manager.h
 +++ b/src/dxvk/rtx_render/rtx_texture_manager.h
 @@ -66,6 +66,11 @@ namespace dxvk {

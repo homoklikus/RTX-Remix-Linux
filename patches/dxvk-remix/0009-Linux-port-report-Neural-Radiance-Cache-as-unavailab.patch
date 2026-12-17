@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Mon, 14 Dec 2026 14:34:46 +0100
-Subject: [PATCH 09/54] Linux port: report Neural Radiance Cache as unavailable
+Subject: [PATCH 09/58] Linux port: report Neural Radiance Cache as unavailable
 
 The NVIDIA NRC SDK ships Windows binaries only; the Linux layer returns
 UnsupportedHardware. The support check now reports that explicitly
@@ -12,7 +12,7 @@ backend that cannot run.
  1 file changed, 11 insertions(+)
 
 diff --git a/src/dxvk/rtx_render/rtx_nrc_context.cpp b/src/dxvk/rtx_render/rtx_nrc_context.cpp
-index f270e88..4e20281 100644
+index f270e88d..4e20281c 100644
 --- a/src/dxvk/rtx_render/rtx_nrc_context.cpp
 +++ b/src/dxvk/rtx_render/rtx_nrc_context.cpp
 @@ -146,6 +146,17 @@ namespace dxvk {

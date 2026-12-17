@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Mon, 14 Dec 2026 23:26:53 +0100
-Subject: [PATCH 14/54] Linux port: initialize WorkerThreadPool task counter
+Subject: [PATCH 14/58] Linux port: initialize WorkerThreadPool task counter
  (upstream patch 0009)
 
 ---
@@ -9,7 +9,7 @@ Subject: [PATCH 14/54] Linux port: initialize WorkerThreadPool task counter
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/src/util/util_threadpool.h b/src/util/util_threadpool.h
-index 4dfdff4..53a519f 100644
+index 4dfdff42..53a519f1 100644
 --- a/src/util/util_threadpool.h
 +++ b/src/util/util_threadpool.h
 @@ -499,6 +499,6 @@ namespace dxvk {

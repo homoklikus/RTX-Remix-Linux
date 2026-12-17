@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Wed, 16 Dec 2026 01:43:19 +0100
-Subject: [PATCH 31/54] hdremix-linux: depth AOV
+Subject: [PATCH 31/58] hdremix-linux: depth AOV
 
 Publish Remix's primary depth (window depth of the primary or virtual PSR
 surface, 1 on a miss) as the Hydra depth AOV (HdFormatFloat32). GPU interop
@@ -17,7 +17,7 @@ HDREMIX_DEBUG_AOV logs the AOV bindings.
  4 files changed, 394 insertions(+), 19 deletions(-)
 
 diff --git a/src/hdremix-linux/hdremixRenderDelegate.cpp b/src/hdremix-linux/hdremixRenderDelegate.cpp
-index a0860c3..cbb47ab 100644
+index a0860c32..cbb47abb 100644
 --- a/src/hdremix-linux/hdremixRenderDelegate.cpp
 +++ b/src/hdremix-linux/hdremixRenderDelegate.cpp
 @@ -1294,8 +1294,9 @@ std::atomic<uint64_t> g_hgiTextureSerial{1};
@@ -235,7 +235,7 @@ index a0860c3..cbb47ab 100644
  }
  
 diff --git a/src/hdremix-linux/hdremixRenderDelegate.h b/src/hdremix-linux/hdremixRenderDelegate.h
-index b5685ad..4dc211e 100644
+index b5685ad1..4dc211e0 100644
 --- a/src/hdremix-linux/hdremixRenderDelegate.h
 +++ b/src/hdremix-linux/hdremixRenderDelegate.h
 @@ -38,6 +38,7 @@ public:
@@ -255,7 +255,7 @@ index b5685ad..4dc211e 100644
  };
  
 diff --git a/src/hdremix-linux/hdremixRuntime.cpp b/src/hdremix-linux/hdremixRuntime.cpp
-index 3366119..229ff89 100644
+index 33661192..229ff890 100644
 --- a/src/hdremix-linux/hdremixRuntime.cpp
 +++ b/src/hdremix-linux/hdremixRuntime.cpp
 @@ -1101,6 +1101,230 @@ bool Runtime::blitImportedToDisplay(std::string* error) {
@@ -594,7 +594,7 @@ index 3366119..229ff89 100644
          ++m_frame;
          return true;
 diff --git a/src/hdremix-linux/hdremixRuntime.h b/src/hdremix-linux/hdremixRuntime.h
-index a79e4c5..f0a0c33 100644
+index a79e4c55..f0a0c333 100644
 --- a/src/hdremix-linux/hdremixRuntime.h
 +++ b/src/hdremix-linux/hdremixRuntime.h
 @@ -64,6 +64,15 @@ public:

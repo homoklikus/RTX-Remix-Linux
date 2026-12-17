@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Mon, 14 Dec 2026 23:26:53 +0100
-Subject: [PATCH 16/54] Linux port: construct FileWatch before AssetDataManager
+Subject: [PATCH 16/58] Linux port: construct FileWatch before AssetDataManager
  on all platforms (upstream patch 0004)
 
 ---
@@ -9,7 +9,7 @@ Subject: [PATCH 16/54] Linux port: construct FileWatch before AssetDataManager
  1 file changed, 1 insertion(+), 3 deletions(-)
 
 diff --git a/src/dxvk/rtx_render/rtx_asset_data_manager.cpp b/src/dxvk/rtx_render/rtx_asset_data_manager.cpp
-index 313806d..053bdcd 100644
+index 313806df..053bdcd1 100644
 --- a/src/dxvk/rtx_render/rtx_asset_data_manager.cpp
 +++ b/src/dxvk/rtx_render/rtx_asset_data_manager.cpp
 @@ -722,12 +722,10 @@ namespace dxvk {

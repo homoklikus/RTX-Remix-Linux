@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Mon, 14 Dec 2026 23:26:53 +0100
-Subject: [PATCH 15/54] Linux port: use standard sizeof(type) syntax in public
+Subject: [PATCH 15/58] Linux port: use standard sizeof(type) syntax in public
  API and Bridge (upstream patch 0010)
 
 ---
@@ -10,7 +10,7 @@ Subject: [PATCH 15/54] Linux port: use standard sizeof(type) syntax in public
  2 files changed, 25 insertions(+), 25 deletions(-)
 
 diff --git a/bridge/src/util/util_remixapi.cpp b/bridge/src/util/util_remixapi.cpp
-index 2be65ea..18d26fe 100644
+index 2be65ea3..18d26fea 100644
 --- a/bridge/src/util/util_remixapi.cpp
 +++ b/bridge/src/util/util_remixapi.cpp
 @@ -281,8 +281,8 @@ REMIX_API_HANDLE_FUNCS(remixapi_TextureHandle)
@@ -167,7 +167,7 @@ index 2be65ea..18d26fe 100644
  // are determined by whether a given pointer is NULL or not, therefore
  // we have defined some helpers in an anonymous namespace to operate on
 diff --git a/public/include/remix/remix.h b/public/include/remix/remix.h
-index 9112d83..b4c8208 100644
+index 9112d83a..b4c82081 100644
 --- a/public/include/remix/remix.h
 +++ b/public/include/remix/remix.h
 @@ -728,7 +728,7 @@ namespace remix {

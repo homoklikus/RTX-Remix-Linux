@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Wed, 16 Dec 2026 21:52:39 +0100
-Subject: [PATCH 51/54] Linux: correct VK_STRUCTURE_TYPE_SET_PRESENT_CONFIG_NV
+Subject: [PATCH 51/58] Linux: correct VK_STRUCTURE_TYPE_SET_PRESENT_CONFIG_NV
  fallback (present metering)
 
 The structure type of VK_NV_present_metering is a beta enum value
@@ -17,7 +17,7 @@ validation layer (VUID-VkPresentInfoKHR-pNext-pNext).
  1 file changed, 7 insertions(+), 2 deletions(-)
 
 diff --git a/src/vulkan/vulkan_loader.h b/src/vulkan/vulkan_loader.h
-index 7a7c2de..20d5729 100644
+index 7a7c2ded..20d5729d 100644
 --- a/src/vulkan/vulkan_loader.h
 +++ b/src/vulkan/vulkan_loader.h
 @@ -36,8 +36,13 @@

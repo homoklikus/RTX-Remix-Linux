@@ -1,0 +1,123 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Thu, 17 Dec 2026 07:25:40 +0100
+Subject: [PATCH 58/58] Linux diagnostics: per-shader SPIR-V override and
+ running without VkPipelineCache
+
+RTX_DIAG_SHADER_OVERRIDE_DIR=<dir> replaces the embedded SPIR-V of a shader with
+<dir>/<name>.spv when present (compiler comparison one shader at a time without a
+rebuild); RTX_DIAG_SHADER_LOG=1 logs every created shader. DXVK_DIAG_NO_PIPELINE_CACHE=1
+creates pipelines without a VkPipelineCache (driver crash isolation). Both are off by
+default and not compiled on Windows (override) / no-ops unless set.
+---
+ src/dxvk/dxvk_pipecache.cpp                |  8 ++++++
+ src/dxvk/rtx_render/rtx_shader_manager.cpp | 30 ++++++++++++++++++++++
+ src/dxvk/rtx_render/rtx_shader_manager.h   | 20 +++++++++++++--
+ 3 files changed, 56 insertions(+), 2 deletions(-)
+
+diff --git a/src/dxvk/dxvk_pipecache.cpp b/src/dxvk/dxvk_pipecache.cpp
+index 0ea775bc..e7167aa8 100644
+--- a/src/dxvk/dxvk_pipecache.cpp
++++ b/src/dxvk/dxvk_pipecache.cpp
+@@ -11,6 +11,14 @@ namespace dxvk {
+     info.flags            = 0;
+     info.initialDataSize  = 0;
+     info.pInitialData     = nullptr;
++
++    // Diagnostics of the Linux port: DXVK_DIAG_NO_PIPELINE_CACHE=1 creates pipelines without a
++    // VkPipelineCache (VK_NULL_HANDLE is valid for vkCreate*Pipelines and vkDestroyPipelineCache).
++    if (env::getEnvVar("DXVK_DIAG_NO_PIPELINE_CACHE") == "1") {
++      m_handle = VK_NULL_HANDLE;
++      Logger::info("DxvkPipelineCache: disabled by DXVK_DIAG_NO_PIPELINE_CACHE");
++      return;
++    }
+     
+     if (m_vkd->vkCreatePipelineCache(m_vkd->device(),
+         &info, nullptr, &m_handle) != VK_SUCCESS)
+diff --git a/src/dxvk/rtx_render/rtx_shader_manager.cpp b/src/dxvk/rtx_render/rtx_shader_manager.cpp
+index 4a833e65..09f49978 100644
+--- a/src/dxvk/rtx_render/rtx_shader_manager.cpp
++++ b/src/dxvk/rtx_render/rtx_shader_manager.cpp
+@@ -20,6 +20,7 @@
+ * DEALINGS IN THE SOFTWARE.
+ */
+ #include <cassert>
++#include <cstdlib>
+ #include <algorithm>
+ #include <array>
+ #include <filesystem>
+@@ -93,6 +94,35 @@ namespace dxvk {
+     s_instance = nullptr;
+   }
+ 
++#ifndef _WIN32
++  SpirvCodeBuffer ShaderManager::diagOverrideCode(const char* name) {
++    static const char* const dir = std::getenv("RTX_DIAG_SHADER_OVERRIDE_DIR");
++    static const bool logNames = env::getEnvVar("RTX_DIAG_SHADER_LOG") == "1";
++
++    if (name == nullptr) {
++      return SpirvCodeBuffer();
++    }
++    if (logNames) {
++      Logger::info(str::format("[diag] shader: ", name));
++    }
++    if (dir == nullptr || *dir == '\0') {
++      return SpirvCodeBuffer();
++    }
++
++    const auto path = std::filesystem::path{ dir } / (std::string{ name } + ".spv");
++    std::ifstream file(path, std::ios::binary);
++    if (!file) {
++      return SpirvCodeBuffer();
++    }
++
++    SpirvCodeBuffer code(file);
++    if (code.size()) {
++      Logger::info(str::format("[diag] shader override: ", path.string()));
++    }
++    return code;
++  }
++#endif
++
+ #ifdef REMIX_SHADER_DEBUG_INFO_PATH
+   void ShaderManager::loadDebugSpirv(ShaderInfo& info) {
+     const auto filePath = std::filesystem::path{ WIDEN_MACRO_LITERAL(REMIX_SHADER_DEBUG_INFO_PATH) } / (std::string{ info.m_name } + ".spv");
+diff --git a/src/dxvk/rtx_render/rtx_shader_manager.h b/src/dxvk/rtx_render/rtx_shader_manager.h
+index 64980347..7e026412 100644
+--- a/src/dxvk/rtx_render/rtx_shader_manager.h
++++ b/src/dxvk/rtx_render/rtx_shader_manager.h
+@@ -381,16 +381,32 @@ namespace dxvk {
+         options.extraLayouts = m_extraLayouts;
+       }
+ 
++      const SpirvCodeBuffer* code = &info.m_staticCode;
++#ifndef _WIN32
++      // Diagnostics of the Linux port, off unless RTX_DIAG_SHADER_OVERRIDE_DIR is set.
++      const SpirvCodeBuffer overrideCode = diagOverrideCode(info.m_name);
++      if (overrideCode.size()) {
++        code = &overrideCode;
++      }
++#endif
++
+       Rc<DxvkShader> shader = new DxvkShader(info.m_shaderType,
+-        info.m_slots.size(), info.m_slots.data(), { info.m_interfaceInputs, info.m_interfaceOutputs, 0u, info.m_pushBufferSize }, info.m_staticCode,
++        info.m_slots.size(), info.m_slots.data(), { info.m_interfaceInputs, info.m_interfaceOutputs, 0u, info.m_pushBufferSize }, *code,
+         options, DxvkShaderConstData());
+ 
+       shader->setDebugName(info.m_name);
+-      shader->generateShaderKey(info.m_staticCode);
++      shader->generateShaderKey(*code);
+ 
+       return shader;
+     }
+ 
++#ifndef _WIN32
++    // RTX_DIAG_SHADER_OVERRIDE_DIR=<dir>: returns <dir>/<name>.spv when it exists (empty buffer otherwise),
++    // so single shaders can be swapped for the output of another compiler without rebuilding the runtime.
++    // RTX_DIAG_SHADER_LOG=1 logs the name of every shader created.
++    static SpirvCodeBuffer diagOverrideCode(const char* name);
++#endif
++
+ #ifdef REMIX_SHADER_DEBUG_INFO_PATH
+     // Replaces the embedded SPIR-V with the build's debug info version when that file exists.
+     // See the enable_shader_debug_info Meson option.

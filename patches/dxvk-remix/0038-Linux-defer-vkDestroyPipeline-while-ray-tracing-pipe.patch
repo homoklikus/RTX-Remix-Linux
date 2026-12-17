@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Wed, 16 Dec 2026 07:48:25 +0100
-Subject: [PATCH 38/54] Linux: defer vkDestroyPipeline while ray tracing
+Subject: [PATCH 38/58] Linux: defer vkDestroyPipeline while ray tracing
  pipelines are being created
 
 NVIDIA 620.70 (Linux) corrupts memory when pipelines are destroyed while other
@@ -26,7 +26,7 @@ Windows is unchanged.
  create mode 100644 src/dxvk/dxvk_pipeline_lifetime_linux.cpp
 
 diff --git a/src/dxvk/dxvk_compute.cpp b/src/dxvk/dxvk_compute.cpp
-index 67ff7be..8bca126 100644
+index 67ff7be7..8bca1268 100644
 --- a/src/dxvk/dxvk_compute.cpp
 +++ b/src/dxvk/dxvk_compute.cpp
 @@ -27,6 +27,7 @@
@@ -47,7 +47,7 @@ index 67ff7be..8bca126 100644
    
    
 diff --git a/src/dxvk/dxvk_graphics.cpp b/src/dxvk/dxvk_graphics.cpp
-index d95ae0d..d47cf77 100644
+index d95ae0dc..d47cf774 100644
 --- a/src/dxvk/dxvk_graphics.cpp
 +++ b/src/dxvk/dxvk_graphics.cpp
 @@ -5,6 +5,7 @@
@@ -69,7 +69,7 @@ index d95ae0d..d47cf77 100644
  
 diff --git a/src/dxvk/dxvk_pipeline_lifetime.h b/src/dxvk/dxvk_pipeline_lifetime.h
 new file mode 100644
-index 0000000..9efac1c
+index 00000000..9efac1ce
 --- /dev/null
 +++ b/src/dxvk/dxvk_pipeline_lifetime.h
 @@ -0,0 +1,65 @@
@@ -140,7 +140,7 @@ index 0000000..9efac1c
 +}
 diff --git a/src/dxvk/dxvk_pipeline_lifetime_linux.cpp b/src/dxvk/dxvk_pipeline_lifetime_linux.cpp
 new file mode 100644
-index 0000000..d3f9521
+index 00000000..d3f95219
 --- /dev/null
 +++ b/src/dxvk/dxvk_pipeline_lifetime_linux.cpp
 @@ -0,0 +1,96 @@
@@ -241,7 +241,7 @@ index 0000000..d3f9521
 +
 +}
 diff --git a/src/dxvk/dxvk_raytracing.cpp b/src/dxvk/dxvk_raytracing.cpp
-index 32fcc52..9dae04f 100644
+index 32fcc52c..9dae04fd 100644
 --- a/src/dxvk/dxvk_raytracing.cpp
 +++ b/src/dxvk/dxvk_raytracing.cpp
 @@ -1,4 +1,5 @@
@@ -270,7 +270,7 @@ index 32fcc52..9dae04f 100644
      assert(m_layout != nullptr);
  
 diff --git a/src/dxvk/rtx_render/rtx_nrd_context.cpp b/src/dxvk/rtx_render/rtx_nrd_context.cpp
-index 327eecd..4de0625 100644
+index 327eecd7..4de0625a 100644
 --- a/src/dxvk/rtx_render/rtx_nrd_context.cpp
 +++ b/src/dxvk/rtx_render/rtx_nrd_context.cpp
 @@ -20,6 +20,7 @@

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Tue, 15 Dec 2026 11:31:19 +0100
-Subject: [PATCH 24/54] stage V: GPU image sharing, full scene features, MDL
+Subject: [PATCH 24/58] stage V: GPU image sharing, full scene features, MDL
  materials and DDS reload fix
 
 ---
@@ -19,7 +19,7 @@ Subject: [PATCH 24/54] stage V: GPU image sharing, full scene features, MDL
  11 files changed, 2214 insertions(+), 79 deletions(-)
 
 diff --git a/src/dxvk/dxvk_adapter.cpp b/src/dxvk/dxvk_adapter.cpp
-index 3cac244..f2cac29 100644
+index 3cac2440..f2cac295 100644
 --- a/src/dxvk/dxvk_adapter.cpp
 +++ b/src/dxvk/dxvk_adapter.cpp
 @@ -398,6 +398,10 @@ namespace dxvk {
@@ -34,7 +34,7 @@ index 3cac244..f2cac29 100644
      };
  
 diff --git a/src/dxvk/dxvk_extensions.h b/src/dxvk/dxvk_extensions.h
-index acaf3c7..8850067 100644
+index acaf3c7d..8850067d 100644
 --- a/src/dxvk/dxvk_extensions.h
 +++ b/src/dxvk/dxvk_extensions.h
 @@ -357,8 +357,10 @@ namespace dxvk {
@@ -49,7 +49,7 @@ index acaf3c7..8850067 100644
      DxvkExt nvPresentMetering                 = { VK_NV_PRESENT_METERING_EXTENSION_NAME,                    DxvkExtMode::Optional };
      // NV-DXVK end
 diff --git a/src/dxvk/dxvk_image.cpp b/src/dxvk/dxvk_image.cpp
-index 1f1f52f..da02258 100644
+index 1f1f52f5..da022586 100644
 --- a/src/dxvk/dxvk_image.cpp
 +++ b/src/dxvk/dxvk_image.cpp
 @@ -201,10 +201,18 @@ namespace dxvk {
@@ -101,7 +101,7 @@ index 1f1f52f..da02258 100644
    DxvkImageView::DxvkImageView(
      const Rc<vk::DeviceFn>&         vkd,
 diff --git a/src/dxvk/dxvk_image.h b/src/dxvk/dxvk_image.h
-index e4371a1..d2a7d2d 100644
+index e4371a14..d2a7d2de 100644
 --- a/src/dxvk/dxvk_image.h
 +++ b/src/dxvk/dxvk_image.h
 @@ -389,6 +389,28 @@ namespace dxvk {
@@ -134,7 +134,7 @@ index e4371a1..d2a7d2d 100644
    private:
      
 diff --git a/src/dxvk/rtx_render/rtx_asset_data_manager.cpp b/src/dxvk/rtx_render/rtx_asset_data_manager.cpp
-index 053bdcd..3fd16fd 100644
+index 053bdcd1..3fd16fd5 100644
 --- a/src/dxvk/rtx_render/rtx_asset_data_manager.cpp
 +++ b/src/dxvk/rtx_render/rtx_asset_data_manager.cpp
 @@ -278,7 +278,7 @@ namespace dxvk {
@@ -207,7 +207,7 @@ index 053bdcd..3fd16fd 100644
          ::munmap(m_map, m_mapSize);
          ::close(m_fd);
 diff --git a/src/hdremix-linux/hdremixRenderDelegate.cpp b/src/hdremix-linux/hdremixRenderDelegate.cpp
-index f4dae5c..39e0ecc 100644
+index f4dae5c7..39e0ecc3 100644
 --- a/src/hdremix-linux/hdremixRenderDelegate.cpp
 +++ b/src/hdremix-linux/hdremixRenderDelegate.cpp
 @@ -1,10 +1,12 @@
@@ -1227,7 +1227,7 @@ index f4dae5c..39e0ecc 100644
      const TfToken& name) const {
      if (name == HdAovTokens->color) {
 diff --git a/src/hdremix-linux/hdremixRenderDelegate.h b/src/hdremix-linux/hdremixRenderDelegate.h
-index 3372be7..cc7a04f 100644
+index 3372be7a..cc7a04fd 100644
 --- a/src/hdremix-linux/hdremixRenderDelegate.h
 +++ b/src/hdremix-linux/hdremixRenderDelegate.h
 @@ -5,6 +5,8 @@
@@ -1286,7 +1286,7 @@ index 3372be7..cc7a04f 100644
      Runtime* runtime() const { return m_runtime.get(); }
  
 diff --git a/src/hdremix-linux/hdremixRuntime.cpp b/src/hdremix-linux/hdremixRuntime.cpp
-index 216d743..3348396 100644
+index 216d7439..3348396d 100644
 --- a/src/hdremix-linux/hdremixRuntime.cpp
 +++ b/src/hdremix-linux/hdremixRuntime.cpp
 @@ -1,10 +1,13 @@
@@ -2699,7 +2699,7 @@ index 216d743..3348396 100644
  
  bool Runtime::readWorldPosition(int x, int y,
 diff --git a/src/hdremix-linux/hdremixRuntime.h b/src/hdremix-linux/hdremixRuntime.h
-index 40710d1..23d04ab 100644
+index 40710d1e..23d04ab0 100644
 --- a/src/hdremix-linux/hdremixRuntime.h
 +++ b/src/hdremix-linux/hdremixRuntime.h
 @@ -47,6 +47,22 @@ public:
@@ -2786,7 +2786,7 @@ index 40710d1..23d04ab 100644
      std::map<std::string, RuntimeMesh> m_meshes;
      std::map<std::string, RuntimeLight> m_lights;
 diff --git a/src/hdremix-linux/hdremixTypes.h b/src/hdremix-linux/hdremixTypes.h
-index 766ab00..0b317d2 100644
+index 766ab004..0b317d25 100644
 --- a/src/hdremix-linux/hdremixTypes.h
 +++ b/src/hdremix-linux/hdremixTypes.h
 @@ -41,11 +41,69 @@ struct MaterialData {
@@ -2869,7 +2869,7 @@ index 766ab00..0b317d2 100644
  
  struct LightData {
 diff --git a/src/vulkan/vulkan_loader.h b/src/vulkan/vulkan_loader.h
-index f657194..a410e02 100644
+index f657194a..a410e02d 100644
 --- a/src/vulkan/vulkan_loader.h
 +++ b/src/vulkan/vulkan_loader.h
 @@ -496,6 +496,11 @@ namespace dxvk::vk {

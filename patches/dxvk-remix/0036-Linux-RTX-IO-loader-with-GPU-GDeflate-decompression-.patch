@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Wed, 16 Dec 2026 07:26:19 +0100
-Subject: [PATCH 36/54] Linux: RTX IO loader with GPU GDeflate decompression
+Subject: [PATCH 36/58] Linux: RTX IO loader with GPU GDeflate decompression
  (VK_NV_memory_decompression)
 
 rtx_io_linux.cpp implements the RtxIo interface of rtxio.dll for the native
@@ -35,7 +35,7 @@ Also fixes AsyncRunner_RTXIO member order (thread started before its state).
  create mode 100644 src/dxvk/rtx_render/rtx_io_linux.cpp
 
 diff --git a/src/dxvk/dxvk_adapter.cpp b/src/dxvk/dxvk_adapter.cpp
-index df9900e..377d436 100644
+index df9900e1..377d4362 100644
 --- a/src/dxvk/dxvk_adapter.cpp
 +++ b/src/dxvk/dxvk_adapter.cpp
 @@ -396,6 +396,7 @@ namespace dxvk {
@@ -85,7 +85,7 @@ index df9900e..377d436 100644
        m_deviceFeatures.extRobustness2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT;
        m_deviceFeatures.extRobustness2.pNext = std::exchange(m_deviceFeatures.core.pNext, &m_deviceFeatures.extRobustness2);
 diff --git a/src/dxvk/dxvk_device_info.h b/src/dxvk/dxvk_device_info.h
-index f64a3c4..d6dd91d 100644
+index f64a3c45..d6dd91d8 100644
 --- a/src/dxvk/dxvk_device_info.h
 +++ b/src/dxvk/dxvk_device_info.h
 @@ -48,6 +48,7 @@ namespace dxvk {
@@ -97,7 +97,7 @@ index f64a3c4..d6dd91d 100644
      VkPhysicalDeviceShaderDemoteToHelperInvocationFeaturesEXT extShaderDemoteToHelperInvocation;
      VkPhysicalDeviceTransformFeedbackFeaturesEXT              extTransformFeedback;
 diff --git a/src/dxvk/dxvk_extensions.h b/src/dxvk/dxvk_extensions.h
-index c533219..d3f03f7 100644
+index c533219d..d3f03f79 100644
 --- a/src/dxvk/dxvk_extensions.h
 +++ b/src/dxvk/dxvk_extensions.h
 @@ -350,6 +350,8 @@ namespace dxvk {
@@ -110,7 +110,7 @@ index c533219..d3f03f7 100644
  
      // NV-DXVK start: RTXIO
 diff --git a/src/dxvk/rtx_render/rtx_asset_data.h b/src/dxvk/rtx_render/rtx_asset_data.h
-index 9cbcb13..e61e844 100644
+index 9cbcb130..e61e8440 100644
 --- a/src/dxvk/rtx_render/rtx_asset_data.h
 +++ b/src/dxvk/rtx_render/rtx_asset_data.h
 @@ -135,6 +135,15 @@ namespace dxvk {
@@ -130,7 +130,7 @@ index 9cbcb13..e61e844 100644
       * \brief Release source media
       *
 diff --git a/src/dxvk/rtx_render/rtx_asset_data_manager.cpp b/src/dxvk/rtx_render/rtx_asset_data_manager.cpp
-index bac146f..e788778 100644
+index bac146fc..e788778d 100644
 --- a/src/dxvk/rtx_render/rtx_asset_data_manager.cpp
 +++ b/src/dxvk/rtx_render/rtx_asset_data_manager.cpp
 @@ -28,7 +28,7 @@
@@ -193,7 +193,7 @@ index bac146f..e788778 100644
        const uint32_t blobIdx = getBlobIndex(layer, 0, level);
  
 diff --git a/src/dxvk/rtx_render/rtx_geometry_initializer.cpp b/src/dxvk/rtx_render/rtx_geometry_initializer.cpp
-index 5a10820..84719e0 100644
+index 5a10820e..84719e0b 100644
 --- a/src/dxvk/rtx_render/rtx_geometry_initializer.cpp
 +++ b/src/dxvk/rtx_render/rtx_geometry_initializer.cpp
 @@ -76,6 +76,7 @@ namespace dxvk {
@@ -223,7 +223,7 @@ index 5a10820..84719e0 100644
  #endif
  
 diff --git a/src/dxvk/rtx_render/rtx_io.cpp b/src/dxvk/rtx_render/rtx_io.cpp
-index 596715f..7eb0aee 100644
+index 596715fa..7eb0aee1 100644
 --- a/src/dxvk/rtx_render/rtx_io.cpp
 +++ b/src/dxvk/rtx_render/rtx_io.cpp
 @@ -426,6 +426,10 @@ namespace dxvk {
@@ -238,7 +238,7 @@ index 596715f..7eb0aee 100644
      uint64_t currentTopPt = 0;
      if (auto result = rtxioGetTimelineValue(m_rtxio, RTXIO_PIPELINE_STAGE_TOP, &currentTopPt)) {
 diff --git a/src/dxvk/rtx_render/rtx_io.h b/src/dxvk/rtx_render/rtx_io.h
-index a0ba740..8c662a5 100644
+index a0ba740e..8c662a5c 100644
 --- a/src/dxvk/rtx_render/rtx_io.h
 +++ b/src/dxvk/rtx_render/rtx_io.h
 @@ -80,6 +80,11 @@ namespace dxvk {
@@ -328,7 +328,7 @@ index a0ba740..8c662a5 100644
  #else
 diff --git a/src/dxvk/rtx_render/rtx_io_linux.cpp b/src/dxvk/rtx_render/rtx_io_linux.cpp
 new file mode 100644
-index 0000000..6ab31ce
+index 00000000..6ab31ce6
 --- /dev/null
 +++ b/src/dxvk/rtx_render/rtx_io_linux.cpp
 @@ -0,0 +1,1260 @@
@@ -1593,7 +1593,7 @@ index 0000000..6ab31ce
 +
 +}
 diff --git a/src/dxvk/rtx_render/rtx_texture.cpp b/src/dxvk/rtx_render/rtx_texture.cpp
-index d34c0eb..a65d374 100644
+index d34c0ebe..a65d374d 100644
 --- a/src/dxvk/rtx_render/rtx_texture.cpp
 +++ b/src/dxvk/rtx_render/rtx_texture.cpp
 @@ -70,6 +70,7 @@ namespace dxvk {
@@ -1605,7 +1605,7 @@ index d34c0eb..a65d374 100644
          dst.startMip = n - mipLevels_begin;
          dst.count = isTail ? tailMipLevels : 1;
 diff --git a/src/dxvk/rtx_render/rtx_texture_manager.cpp b/src/dxvk/rtx_render/rtx_texture_manager.cpp
-index 32257e1..a739c09 100644
+index 32257e16..a739c09a 100644
 --- a/src/dxvk/rtx_render/rtx_texture_manager.cpp
 +++ b/src/dxvk/rtx_render/rtx_texture_manager.cpp
 @@ -624,9 +624,9 @@ namespace dxvk {
@@ -1653,7 +1653,7 @@ index 32257e1..a739c09 100644
  #endif
  
 diff --git a/src/vulkan/vulkan_loader.h b/src/vulkan/vulkan_loader.h
-index 54303f8..aecc628 100644
+index 54303f86..aecc6280 100644
 --- a/src/vulkan/vulkan_loader.h
 +++ b/src/vulkan/vulkan_loader.h
 @@ -386,6 +386,10 @@ namespace dxvk::vk {

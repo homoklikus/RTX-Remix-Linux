@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Mon, 14 Dec 2026 22:42:54 +0100
-Subject: [PATCH 12/54] Linux port: initialize raytracing pipeline compiled
+Subject: [PATCH 12/58] Linux port: initialize raytracing pipeline compiled
  flag
 
 ---
@@ -9,7 +9,7 @@ Subject: [PATCH 12/54] Linux port: initialize raytracing pipeline compiled
  1 file changed, 2 insertions(+), 1 deletion(-)
 
 diff --git a/src/dxvk/dxvk_raytracing.cpp b/src/dxvk/dxvk_raytracing.cpp
-index 9f0ec81..bc15aaa 100644
+index 9f0ec81f..bc15aaa1 100644
 --- a/src/dxvk/dxvk_raytracing.cpp
 +++ b/src/dxvk/dxvk_raytracing.cpp
 @@ -154,7 +154,8 @@ namespace dxvk {

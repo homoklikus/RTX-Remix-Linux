@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Mon, 14 Dec 2026 23:27:27 +0100
-Subject: [PATCH 20/54] Linux port: tie native shutdown state to DxvkDevice
+Subject: [PATCH 20/58] Linux port: tie native shutdown state to DxvkDevice
  lifetime
 
 ---
@@ -11,7 +11,7 @@ Subject: [PATCH 20/54] Linux port: tie native shutdown state to DxvkDevice
  3 files changed, 26 insertions(+), 22 deletions(-)
 
 diff --git a/src/dxvk/dxvk_device.h b/src/dxvk/dxvk_device.h
-index ac63e6b..d56e563 100644
+index ac63e6b7..d56e563c 100644
 --- a/src/dxvk/dxvk_device.h
 +++ b/src/dxvk/dxvk_device.h
 @@ -21,6 +21,8 @@
@@ -48,7 +48,7 @@ index ac63e6b..d56e563 100644
      
      void recycleCommandList(
 diff --git a/src/dxvk/dxvk_native_runtime.cpp b/src/dxvk/dxvk_native_runtime.cpp
-index 6530b3c..2a4fef4 100644
+index 6530b3c5..2a4fef44 100644
 --- a/src/dxvk/dxvk_native_runtime.cpp
 +++ b/src/dxvk/dxvk_native_runtime.cpp
 @@ -2,18 +2,10 @@
@@ -108,7 +108,7 @@ index 6530b3c..2a4fef4 100644
  
  }
 diff --git a/src/dxvk/dxvk_native_runtime.h b/src/dxvk/dxvk_native_runtime.h
-index 8337371..cf62d7c 100644
+index 8337371d..cf62d7cb 100644
 --- a/src/dxvk/dxvk_native_runtime.h
 +++ b/src/dxvk/dxvk_native_runtime.h
 @@ -35,7 +35,8 @@ namespace dxvk {

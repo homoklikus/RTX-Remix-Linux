@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Wed, 16 Dec 2026 07:25:53 +0100
-Subject: [PATCH 35/54] Linux: Aftermath GPU crash dumps through a library
+Subject: [PATCH 35/58] Linux: Aftermath GPU crash dumps through a library
  already present on the machine
 
 Official rtx-remix-aftermath headers (packman) with entry points renamed to
@@ -25,7 +25,7 @@ info is kept under a content hash.
  create mode 100644 src/util/util_aftermath_loader_linux.cpp
 
 diff --git a/include/platform/GFSDK_Aftermath_GpuCrashDump.h b/include/platform/GFSDK_Aftermath_GpuCrashDump.h
-index 88f83f8..93f0b8f 100644
+index 88f83f82..93f0b8fc 100644
 --- a/include/platform/GFSDK_Aftermath_GpuCrashDump.h
 +++ b/include/platform/GFSDK_Aftermath_GpuCrashDump.h
 @@ -1,12 +1,63 @@
@@ -104,7 +104,7 @@ index 88f83f8..93f0b8f 100644
  #endif // !_WIN32
 diff --git a/include/platform/GFSDK_Aftermath_GpuCrashDumpDecoding.h b/include/platform/GFSDK_Aftermath_GpuCrashDumpDecoding.h
 new file mode 100644
-index 0000000..dc609f5
+index 00000000..dc609f51
 --- /dev/null
 +++ b/include/platform/GFSDK_Aftermath_GpuCrashDumpDecoding.h
 @@ -0,0 +1,31 @@
@@ -140,7 +140,7 @@ index 0000000..dc609f5
 +#endif
 +#endif
 diff --git a/src/dxvk/dxvk_instance.cpp b/src/dxvk/dxvk_instance.cpp
-index 285f3cf..74b97a3 100644
+index 285f3cf7..74b97a33 100644
 --- a/src/dxvk/dxvk_instance.cpp
 +++ b/src/dxvk/dxvk_instance.cpp
 @@ -36,10 +36,16 @@
@@ -244,7 +244,7 @@ index 285f3cf..74b97a3 100644
  
      // NV-DXVK start: add information to crash reporting.
 diff --git a/src/util/util_aftermath_linux.cpp b/src/util/util_aftermath_linux.cpp
-index 58eea42..dae77ac 100644
+index 58eea429..dae77ac5 100644
 --- a/src/util/util_aftermath_linux.cpp
 +++ b/src/util/util_aftermath_linux.cpp
 @@ -3,6 +3,9 @@
@@ -265,7 +265,7 @@ index 58eea42..dae77ac 100644
 +#endif // !DXVK_AFTERMATH_LINUX
 diff --git a/src/util/util_aftermath_linux.h b/src/util/util_aftermath_linux.h
 new file mode 100644
-index 0000000..01ecd38
+index 00000000..01ecd382
 --- /dev/null
 +++ b/src/util/util_aftermath_linux.h
 @@ -0,0 +1,42 @@
@@ -313,7 +313,7 @@ index 0000000..01ecd38
 +}
 diff --git a/src/util/util_aftermath_loader_linux.cpp b/src/util/util_aftermath_loader_linux.cpp
 new file mode 100644
-index 0000000..7a984fe
+index 00000000..7a984fe2
 --- /dev/null
 +++ b/src/util/util_aftermath_loader_linux.cpp
 @@ -0,0 +1,373 @@

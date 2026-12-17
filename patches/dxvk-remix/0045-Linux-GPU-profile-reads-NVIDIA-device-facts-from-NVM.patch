@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Wed, 16 Dec 2026 12:23:21 +0100
-Subject: [PATCH 45/54] Linux: GPU profile reads NVIDIA device facts from NVML
+Subject: [PATCH 45/58] Linux: GPU profile reads NVIDIA device facts from NVML
 
 Matches the Vulkan adapter to an NVML device by UUID and logs architecture,
 CUDA core count, clocks, memory and PCIe link (crash report tags too); fills
@@ -11,7 +11,7 @@ the diagnostic core count that NVAPI provides on Windows.
  1 file changed, 106 insertions(+), 1 deletion(-)
 
 diff --git a/src/dxvk/rtx_render/rtx_gpu_profile_linux.cpp b/src/dxvk/rtx_render/rtx_gpu_profile_linux.cpp
-index c9856c0..dd8dd01 100644
+index c9856c04..dd8dd01b 100644
 --- a/src/dxvk/rtx_render/rtx_gpu_profile_linux.cpp
 +++ b/src/dxvk/rtx_render/rtx_gpu_profile_linux.cpp
 @@ -1,16 +1,119 @@

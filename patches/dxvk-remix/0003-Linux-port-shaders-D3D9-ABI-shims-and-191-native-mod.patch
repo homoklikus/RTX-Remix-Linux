@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: RTX Remix Linux port <port@localhost>
 Date: Mon, 14 Dec 2026 02:27:04 +0100
-Subject: [PATCH 03/54] Linux port: shaders, D3D9 ABI shims and 191 native
+Subject: [PATCH 03/58] Linux port: shaders, D3D9 ABI shims and 191 native
  modules
 
 - Generate RTX shaders with the exact NVIDIA Slang package (via Wine) and
@@ -109,7 +109,7 @@ Subject: [PATCH 03/54] Linux port: shaders, D3D9 ABI shims and 191 native
 
 diff --git a/include/platform/GFSDK_Aftermath_GpuCrashDump.h b/include/platform/GFSDK_Aftermath_GpuCrashDump.h
 new file mode 100644
-index 0000000..5ab15ef
+index 00000000..5ab15ef1
 --- /dev/null
 +++ b/include/platform/GFSDK_Aftermath_GpuCrashDump.h
 @@ -0,0 +1,32 @@
@@ -147,7 +147,7 @@ index 0000000..5ab15ef
 +#endif // !_WIN32
 diff --git a/include/platform/NvLowLatencyVk.h b/include/platform/NvLowLatencyVk.h
 new file mode 100644
-index 0000000..89f97e9
+index 00000000..89f97e9a
 --- /dev/null
 +++ b/include/platform/NvLowLatencyVk.h
 @@ -0,0 +1,8 @@
@@ -161,7 +161,7 @@ index 0000000..89f97e9
 +#endif // !_WIN32
 diff --git a/include/platform/Shlwapi.h b/include/platform/Shlwapi.h
 new file mode 100644
-index 0000000..ccf0343
+index 00000000..ccf03434
 --- /dev/null
 +++ b/include/platform/Shlwapi.h
 @@ -0,0 +1,8 @@
@@ -175,7 +175,7 @@ index 0000000..ccf0343
 +#endif
 diff --git a/include/platform/Windows.h b/include/platform/Windows.h
 new file mode 100644
-index 0000000..ce4929d
+index 00000000..ce4929dc
 --- /dev/null
 +++ b/include/platform/Windows.h
 @@ -0,0 +1,11 @@
@@ -192,7 +192,7 @@ index 0000000..ce4929d
 +#endif
 diff --git a/include/platform/Winternl.h b/include/platform/Winternl.h
 new file mode 100644
-index 0000000..2f4ea43
+index 00000000..2f4ea435
 --- /dev/null
 +++ b/include/platform/Winternl.h
 @@ -0,0 +1,10 @@
@@ -208,7 +208,7 @@ index 0000000..2f4ea43
 +#endif
 diff --git a/include/platform/d3dcommon.h b/include/platform/d3dcommon.h
 new file mode 100644
-index 0000000..60abdde
+index 00000000..60abddeb
 --- /dev/null
 +++ b/include/platform/d3dcommon.h
 @@ -0,0 +1,149 @@
@@ -363,7 +363,7 @@ index 0000000..60abdde
 +#endif // !_WIN32
 diff --git a/include/platform/d3dkmdt.h b/include/platform/d3dkmdt.h
 new file mode 100644
-index 0000000..fe8b437
+index 00000000..fe8b4373
 --- /dev/null
 +++ b/include/platform/d3dkmdt.h
 @@ -0,0 +1,7 @@
@@ -376,7 +376,7 @@ index 0000000..fe8b437
 +#endif
 diff --git a/include/platform/d3dkmthk.h b/include/platform/d3dkmthk.h
 new file mode 100644
-index 0000000..41cc256
+index 00000000..41cc2567
 --- /dev/null
 +++ b/include/platform/d3dkmthk.h
 @@ -0,0 +1,7 @@
@@ -389,7 +389,7 @@ index 0000000..41cc256
 +#endif
 diff --git a/include/platform/intrin.h b/include/platform/intrin.h
 new file mode 100644
-index 0000000..0a5e52b
+index 00000000..0a5e52b0
 --- /dev/null
 +++ b/include/platform/intrin.h
 @@ -0,0 +1,44 @@
@@ -439,7 +439,7 @@ index 0000000..0a5e52b
 +#endif // !_MSC_VER
 diff --git a/include/platform/ntstatus.h b/include/platform/ntstatus.h
 new file mode 100644
-index 0000000..406b819
+index 00000000..406b8192
 --- /dev/null
 +++ b/include/platform/ntstatus.h
 @@ -0,0 +1,13 @@
@@ -458,7 +458,7 @@ index 0000000..406b819
 +#endif
 diff --git a/include/platform/pclstats.h b/include/platform/pclstats.h
 new file mode 100644
-index 0000000..47098e1
+index 00000000..47098e1d
 --- /dev/null
 +++ b/include/platform/pclstats.h
 @@ -0,0 +1,10 @@
@@ -474,7 +474,7 @@ index 0000000..47098e1
 +#endif
 diff --git a/include/platform/shlwapi.h b/include/platform/shlwapi.h
 new file mode 100644
-index 0000000..ccf0343
+index 00000000..ccf03434
 --- /dev/null
 +++ b/include/platform/shlwapi.h
 @@ -0,0 +1,8 @@
@@ -488,7 +488,7 @@ index 0000000..ccf0343
 +#endif
 diff --git a/include/platform/windows.h b/include/platform/windows.h
 new file mode 100644
-index 0000000..ce4929d
+index 00000000..ce4929dc
 --- /dev/null
 +++ b/include/platform/windows.h
 @@ -0,0 +1,11 @@
@@ -504,7 +504,7 @@ index 0000000..ce4929d
 +#include "util/platform/win32_compat.h"
 +#endif
 diff --git a/public/include/remix/remix_c.h b/public/include/remix/remix_c.h
-index 7812374..d62d618 100644
+index 7812374f..d62d618e 100644
 --- a/public/include/remix/remix_c.h
 +++ b/public/include/remix/remix_c.h
 @@ -26,14 +26,22 @@
@@ -541,7 +541,7 @@ index 7812374..d62d618 100644
      const wchar_t*      remixD3D9DllPath,
      remixapi_Interface* out_remixInterface,
 diff --git a/scripts-common/compile_shaders.py b/scripts-common/compile_shaders.py
-index 0c5e24c..c2a32fb 100644
+index 0c5e24c3..c2a32fba 100644
 --- a/scripts-common/compile_shaders.py
 +++ b/scripts-common/compile_shaders.py
 @@ -6,6 +6,7 @@ import re
@@ -617,7 +617,7 @@ index 0c5e24c..c2a32fb 100644
  
 diff --git a/src/d3d9/d3d9_enums_linux.h b/src/d3d9/d3d9_enums_linux.h
 new file mode 100644
-index 0000000..e757154
+index 00000000..e7571545
 --- /dev/null
 +++ b/src/d3d9/d3d9_enums_linux.h
 @@ -0,0 +1,1959 @@
@@ -2582,7 +2582,7 @@ index 0000000..e757154
 +#endif // !_WIN32
 diff --git a/src/d3d9/d3d9_extra_linux.h b/src/d3d9/d3d9_extra_linux.h
 new file mode 100644
-index 0000000..9563179
+index 00000000..9563179c
 --- /dev/null
 +++ b/src/d3d9/d3d9_extra_linux.h
 @@ -0,0 +1,220 @@
@@ -2808,7 +2808,7 @@ index 0000000..9563179
 +#endif // !_WIN32
 diff --git a/src/d3d9/d3d9_interfaces_linux.h b/src/d3d9/d3d9_interfaces_linux.h
 new file mode 100644
-index 0000000..bb482b2
+index 00000000..bb482b2c
 --- /dev/null
 +++ b/src/d3d9/d3d9_interfaces_linux.h
 @@ -0,0 +1,527 @@
@@ -3340,7 +3340,7 @@ index 0000000..bb482b2
 +
 +#endif // !_WIN32
 diff --git a/src/d3d9/d3d9_linux_types.h b/src/d3d9/d3d9_linux_types.h
-index a481a3f..6340461 100644
+index a481a3fb..63404616 100644
 --- a/src/d3d9/d3d9_linux_types.h
 +++ b/src/d3d9/d3d9_linux_types.h
 @@ -1,7 +1,10 @@
@@ -3539,7 +3539,7 @@ index a481a3f..6340461 100644
  
  #endif // !_WIN32
 diff --git a/src/dxvk/dxvk_adapter.cpp b/src/dxvk/dxvk_adapter.cpp
-index ff0977d..559131a 100644
+index ff0977d9..559131a1 100644
 --- a/src/dxvk/dxvk_adapter.cpp
 +++ b/src/dxvk/dxvk_adapter.cpp
 @@ -675,7 +675,12 @@ namespace dxvk {
@@ -3556,7 +3556,7 @@ index ff0977d..559131a 100644
        if (driverVersion < minDriverVersion) {
          const auto currentDriverVersionString = getDriverVersionString(driverVersion);
 diff --git a/src/dxvk/dxvk_context.cpp b/src/dxvk/dxvk_context.cpp
-index 3111041..feb339a 100644
+index 3111041b..feb339a4 100644
 --- a/src/dxvk/dxvk_context.cpp
 +++ b/src/dxvk/dxvk_context.cpp
 @@ -25,7 +25,8 @@
@@ -3570,7 +3570,7 @@ index 3111041..feb339a 100644
  
  namespace dxvk {
 diff --git a/src/dxvk/dxvk_instance.cpp b/src/dxvk/dxvk_instance.cpp
-index 444531b..3c09432 100644
+index 444531b7..3c094324 100644
 --- a/src/dxvk/dxvk_instance.cpp
 +++ b/src/dxvk/dxvk_instance.cpp
 @@ -36,7 +36,9 @@
@@ -3681,7 +3681,7 @@ index 444531b..3c09432 100644
  
      // NV-DXVK start: add information to crash reporting.
 diff --git a/src/dxvk/dxvk_state_cache.cpp b/src/dxvk/dxvk_state_cache.cpp
-index 6b19874..efa6919 100644
+index 6b19874d..efa69199 100644
 --- a/src/dxvk/dxvk_state_cache.cpp
 +++ b/src/dxvk/dxvk_state_cache.cpp
 @@ -1117,7 +1117,7 @@ namespace dxvk {
@@ -3706,7 +3706,7 @@ index 6b19874..efa6919 100644
  
  
 diff --git a/src/dxvk/dxvk_state_cache.h b/src/dxvk/dxvk_state_cache.h
-index 73c0751..41d2fcb 100644
+index 73c07514..41d2fcb3 100644
 --- a/src/dxvk/dxvk_state_cache.h
 +++ b/src/dxvk/dxvk_state_cache.h
 @@ -251,7 +251,12 @@ namespace dxvk {
@@ -3724,7 +3724,7 @@ index 73c0751..41d2fcb 100644
      std::string getCacheDir() const;
  
 diff --git a/src/dxvk/rtx_render/graph/components/keyboard_input.h b/src/dxvk/rtx_render/graph/components/keyboard_input.h
-index 7637c18..5f3b2d5 100644
+index 7637c188..5f3b2d5e 100644
 --- a/src/dxvk/rtx_render/graph/components/keyboard_input.h
 +++ b/src/dxvk/rtx_render/graph/components/keyboard_input.h
 @@ -23,7 +23,7 @@
@@ -3737,7 +3737,7 @@ index 7637c18..5f3b2d5 100644
  #include "../../../util/config/config.h"
  
 diff --git a/src/dxvk/rtx_render/rtx.h b/src/dxvk/rtx_render/rtx.h
-index ec4ef10..6203eb1 100644
+index ec4ef105..6203eb17 100644
 --- a/src/dxvk/rtx_render/rtx.h
 +++ b/src/dxvk/rtx_render/rtx.h
 @@ -21,7 +21,11 @@
@@ -3753,7 +3753,7 @@ index ec4ef10..6203eb1 100644
  
  #include "../../util/util_macro.h"
 diff --git a/src/dxvk/rtx_render/rtx_accel_manager.cpp b/src/dxvk/rtx_render/rtx_accel_manager.cpp
-index 4c192fb..77d2776 100644
+index 4c192fbe..77d2776a 100644
 --- a/src/dxvk/rtx_render/rtx_accel_manager.cpp
 +++ b/src/dxvk/rtx_render/rtx_accel_manager.cpp
 @@ -2135,7 +2135,7 @@ namespace dxvk {
@@ -3766,7 +3766,7 @@ index 4c192fb..77d2776 100644
        if (prefixSumBuffer == nullptr || info.size > prefixSumBuffer->info().size) {
          prefixSumBuffer = m_device->createBuffer(info, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, DxvkMemoryStats::Category::RTXAccelerationStructure, "Prefixsum Buffer");
 diff --git a/src/dxvk/rtx_render/rtx_asset_replacer.cpp b/src/dxvk/rtx_render/rtx_asset_replacer.cpp
-index 5fd2883..955eec7 100644
+index 5fd2883e..955eec7d 100644
 --- a/src/dxvk/rtx_render/rtx_asset_replacer.cpp
 +++ b/src/dxvk/rtx_render/rtx_asset_replacer.cpp
 @@ -219,12 +219,16 @@ void AssetReplacer::updateSecretReplacements() {
@@ -3791,7 +3791,7 @@ index 5fd2883..955eec7 100644
  }
  
 diff --git a/src/dxvk/rtx_render/rtx_asset_replacer.h b/src/dxvk/rtx_render/rtx_asset_replacer.h
-index 35f6169..a75d249 100644
+index 35f6169e..a75d249a 100644
 --- a/src/dxvk/rtx_render/rtx_asset_replacer.h
 +++ b/src/dxvk/rtx_render/rtx_asset_replacer.h
 @@ -547,7 +547,8 @@ namespace dxvk {
@@ -3805,7 +3805,7 @@ index 35f6169..a75d249 100644
        auto [it, inserted] = cache.try_emplace(hash);
        if (inserted || !it->second) {
 diff --git a/src/dxvk/rtx_render/rtx_camera_manager.h b/src/dxvk/rtx_render/rtx_camera_manager.h
-index bc61e77..b289393 100644
+index bc61e77e..b289393f 100644
 --- a/src/dxvk/rtx_render/rtx_camera_manager.h
 +++ b/src/dxvk/rtx_render/rtx_camera_manager.h
 @@ -65,7 +65,8 @@ namespace dxvk {
@@ -3819,7 +3819,7 @@ index bc61e77..b289393 100644
        // Default Unknown to Main camera object
        // since cameras can get rejected but rtx pipeline can
 diff --git a/src/dxvk/rtx_render/rtx_composite.cpp b/src/dxvk/rtx_render/rtx_composite.cpp
-index bb89536..5b4ac0d 100644
+index bb89536f..5b4ac0d8 100644
 --- a/src/dxvk/rtx_render/rtx_composite.cpp
 +++ b/src/dxvk/rtx_render/rtx_composite.cpp
 @@ -408,7 +408,7 @@ namespace dxvk {
@@ -3832,7 +3832,7 @@ index bb89536..5b4ac0d 100644
        // compositeArgs.fogEnd = fog.end * RtxOptions::sceneScale();
        // compositeArgs.fogScale = fog.scale * RtxOptions::sceneScale();
 diff --git a/src/dxvk/rtx_render/rtx_dlfg.cpp b/src/dxvk/rtx_render/rtx_dlfg.cpp
-index e1065eb..0b614aa 100644
+index e1065eb2..0b614aab 100644
 --- a/src/dxvk/rtx_render/rtx_dlfg.cpp
 +++ b/src/dxvk/rtx_render/rtx_dlfg.cpp
 @@ -24,6 +24,25 @@
@@ -3889,7 +3889,7 @@ index e1065eb..0b614aa 100644
                }
  
 diff --git a/src/dxvk/rtx_render/rtx_env.cpp b/src/dxvk/rtx_render/rtx_env.cpp
-index eea8539..84c52d2 100644
+index eea8539b..84c52d2c 100644
 --- a/src/dxvk/rtx_render/rtx_env.cpp
 +++ b/src/dxvk/rtx_render/rtx_env.cpp
 @@ -22,7 +22,11 @@
@@ -3921,7 +3921,7 @@ index eea8539..84c52d2 100644
    }
  
 diff --git a/src/dxvk/rtx_render/rtx_file_watch.h b/src/dxvk/rtx_render/rtx_file_watch.h
-index 404877a..405127c 100644
+index 404877a6..405127ce 100644
 --- a/src/dxvk/rtx_render/rtx_file_watch.h
 +++ b/src/dxvk/rtx_render/rtx_file_watch.h
 @@ -22,6 +22,7 @@
@@ -3933,7 +3933,7 @@ index 404877a..405127c 100644
  #include <mutex>
  
 diff --git a/src/dxvk/rtx_render/rtx_game_capturer.cpp b/src/dxvk/rtx_render/rtx_game_capturer.cpp
-index 78032f8..0beb597 100644
+index 78032f84..0beb5973 100644
 --- a/src/dxvk/rtx_render/rtx_game_capturer.cpp
 +++ b/src/dxvk/rtx_render/rtx_game_capturer.cpp
 @@ -996,7 +996,7 @@ namespace dxvk {
@@ -3946,7 +3946,7 @@ index 78032f8..0beb597 100644
                                                    pxr::VtArray<T>& newBuffer,
                                                    const float currentFrameNum,
 diff --git a/src/dxvk/rtx_render/rtx_gpu_crash_recorder.cpp b/src/dxvk/rtx_render/rtx_gpu_crash_recorder.cpp
-index 7e7a548..9148e8a 100644
+index 7e7a5480..9148e8ad 100644
 --- a/src/dxvk/rtx_render/rtx_gpu_crash_recorder.cpp
 +++ b/src/dxvk/rtx_render/rtx_gpu_crash_recorder.cpp
 @@ -942,7 +942,15 @@ void RtxGpuCrashRecorder::dump(const char* reason) const {
@@ -3978,7 +3978,7 @@ index 7e7a548..9148e8a 100644
    const bool binaryFileOpened = binaryFile.is_open();
    if (!binaryFileOpened) {
 diff --git a/src/dxvk/rtx_render/rtx_gpu_resident_scene.h b/src/dxvk/rtx_render/rtx_gpu_resident_scene.h
-index db3d103..3c61ad6 100644
+index db3d1032..3c61ad6a 100644
 --- a/src/dxvk/rtx_render/rtx_gpu_resident_scene.h
 +++ b/src/dxvk/rtx_render/rtx_gpu_resident_scene.h
 @@ -28,7 +28,7 @@
@@ -3991,7 +3991,7 @@ index db3d103..3c61ad6 100644
  namespace dxvk {
  
 diff --git a/src/dxvk/rtx_render/rtx_gui_widgets.h b/src/dxvk/rtx_render/rtx_gui_widgets.h
-index f695fab..0fdc014 100644
+index f695fab7..0fdc014a 100644
 --- a/src/dxvk/rtx_render/rtx_gui_widgets.h
 +++ b/src/dxvk/rtx_render/rtx_gui_widgets.h
 @@ -21,12 +21,12 @@
@@ -4014,7 +4014,7 @@ index f695fab..0fdc014 100644
  #include <utility>
  
 diff --git a/src/dxvk/rtx_render/rtx_hashing.cpp b/src/dxvk/rtx_render/rtx_hashing.cpp
-index 23f6e69..3d4f1a3 100644
+index 23f6e692..3d4f1a37 100644
 --- a/src/dxvk/rtx_render/rtx_hashing.cpp
 +++ b/src/dxvk/rtx_render/rtx_hashing.cpp
 @@ -190,13 +190,13 @@ namespace dxvk {
@@ -4034,7 +4034,7 @@ index 23f6e69..3d4f1a3 100644
          if (i == dataForLegacyHash)
            h0 = h1;
 diff --git a/src/dxvk/rtx_render/rtx_imgui.h b/src/dxvk/rtx_render/rtx_imgui.h
-index 3bbb985..7708ac2 100644
+index 3bbb9859..7708ac2b 100644
 --- a/src/dxvk/rtx_render/rtx_imgui.h
 +++ b/src/dxvk/rtx_render/rtx_imgui.h
 @@ -21,12 +21,12 @@
@@ -4068,7 +4068,7 @@ index 3bbb985..7708ac2 100644
  
        int comboIdx = it != m_keyToComboIdx.end() ? it->second : 0;
 diff --git a/src/dxvk/rtx_render/rtx_initializer.cpp b/src/dxvk/rtx_render/rtx_initializer.cpp
-index 2203fe7..d36f777 100644
+index 2203fe74..d36f7777 100644
 --- a/src/dxvk/rtx_render/rtx_initializer.cpp
 +++ b/src/dxvk/rtx_render/rtx_initializer.cpp
 @@ -69,12 +69,13 @@ namespace dxvk {
@@ -4087,7 +4087,7 @@ index 2203fe7..d36f777 100644
  #endif
  
 diff --git a/src/dxvk/rtx_render/rtx_lights.cpp b/src/dxvk/rtx_render/rtx_lights.cpp
-index 160e2ad..f6c86e3 100644
+index 160e2ad9..f6c86e3b 100644
 --- a/src/dxvk/rtx_render/rtx_lights.cpp
 +++ b/src/dxvk/rtx_render/rtx_lights.cpp
 @@ -1029,7 +1029,13 @@ void RtLight::copyFrom(const RtLight& light) {
@@ -4105,7 +4105,7 @@ index 160e2ad..f6c86e3 100644
    CheckRtLightSize<sizeof(RtLight)> _rtLightSizeTest;
  }
 diff --git a/src/dxvk/rtx_render/rtx_lights.h b/src/dxvk/rtx_render/rtx_lights.h
-index 58aeb08..d4cd6ab 100644
+index 58aeb082..d4cd6ab0 100644
 --- a/src/dxvk/rtx_render/rtx_lights.h
 +++ b/src/dxvk/rtx_render/rtx_lights.h
 @@ -687,19 +687,14 @@ private:
@@ -4137,7 +4137,7 @@ index 58aeb08..d4cd6ab 100644
    void copyFrom(const RtLight& light);
  };
 diff --git a/src/dxvk/rtx_render/rtx_neural_radiance_cache.cpp b/src/dxvk/rtx_render/rtx_neural_radiance_cache.cpp
-index fce9b48..6d318fd 100644
+index fce9b484..6d318fda 100644
 --- a/src/dxvk/rtx_render/rtx_neural_radiance_cache.cpp
 +++ b/src/dxvk/rtx_render/rtx_neural_radiance_cache.cpp
 @@ -36,7 +36,7 @@
@@ -4150,7 +4150,7 @@ index fce9b48..6d318fd 100644
  #include "rtx_debug_view.h"
  
 diff --git a/src/dxvk/rtx_render/rtx_ngx_wrapper.cpp b/src/dxvk/rtx_render/rtx_ngx_wrapper.cpp
-index f0d4b29..48c9005 100644
+index f0d4b29e..48c9005d 100644
 --- a/src/dxvk/rtx_render/rtx_ngx_wrapper.cpp
 +++ b/src/dxvk/rtx_render/rtx_ngx_wrapper.cpp
 @@ -51,8 +51,12 @@
@@ -4167,7 +4167,7 @@ index f0d4b29..48c9005 100644
  #include "rtx_resources.h"
  #include "rtx_semaphore.h"
 diff --git a/src/dxvk/rtx_render/rtx_ngx_wrapper.h b/src/dxvk/rtx_render/rtx_ngx_wrapper.h
-index af6e572..4264d52 100644
+index af6e5720..4264d524 100644
 --- a/src/dxvk/rtx_render/rtx_ngx_wrapper.h
 +++ b/src/dxvk/rtx_render/rtx_ngx_wrapper.h
 @@ -29,13 +29,24 @@
@@ -4196,7 +4196,7 @@ index af6e572..4264d52 100644
  #include "../util/rc/util_rc_ptr.h"
  #include "../util/util_export_macros.h"
 diff --git a/src/dxvk/rtx_render/rtx_nrc_context.h b/src/dxvk/rtx_render/rtx_nrc_context.h
-index aab0a93..87e54b5 100644
+index aab0a931..87e54b5d 100644
 --- a/src/dxvk/rtx_render/rtx_nrc_context.h
 +++ b/src/dxvk/rtx_render/rtx_nrc_context.h
 @@ -26,7 +26,7 @@
@@ -4209,7 +4209,7 @@ index aab0a93..87e54b5 100644
  namespace dxvk {
    struct NrcCtxOptions {
 diff --git a/src/dxvk/rtx_render/rtx_nrd_context.cpp b/src/dxvk/rtx_render/rtx_nrd_context.cpp
-index ff091c7..f4a375b 100644
+index ff091c7f..f4a375b6 100644
 --- a/src/dxvk/rtx_render/rtx_nrd_context.cpp
 +++ b/src/dxvk/rtx_render/rtx_nrd_context.cpp
 @@ -57,6 +57,7 @@ namespace nrd {
@@ -4248,7 +4248,7 @@ index ff091c7..f4a375b 100644
      // Note: Ensure the denoising range is at least 1 ulp less than the miss linear view Z value, otherwise it will not
      // function properly.
 diff --git a/src/dxvk/rtx_render/rtx_nrd_settings.cpp b/src/dxvk/rtx_render/rtx_nrd_settings.cpp
-index 41ab8a0..6a7d859 100644
+index 41ab8a0f..6a7d859a 100644
 --- a/src/dxvk/rtx_render/rtx_nrd_settings.cpp
 +++ b/src/dxvk/rtx_render/rtx_nrd_settings.cpp
 @@ -405,8 +405,10 @@ namespace dxvk {
@@ -4263,7 +4263,7 @@ index 41ab8a0..6a7d859 100644
  
          if (resetHistoryOnSettingsChange && memcmp(&m_reblurSettings, &prevReblurSettingsState, sizeof(m_reblurSettings)) != 0)
 diff --git a/src/dxvk/rtx_render/rtx_option.h b/src/dxvk/rtx_render/rtx_option.h
-index 2c37a6e..c4946ff 100644
+index 2c37a6eb..c4946ff8 100644
 --- a/src/dxvk/rtx_render/rtx_option.h
 +++ b/src/dxvk/rtx_render/rtx_option.h
 @@ -440,7 +440,7 @@ namespace dxvk {
@@ -4337,7 +4337,7 @@ index 2c37a6e..c4946ff 100644
        std::lock_guard<std::mutex> lock(RtxOptionImpl::getUpdateMutex());
        return getMinMaxValueHelper(maxValue);
 diff --git a/src/dxvk/rtx_render/rtx_option_blocking_popup.h b/src/dxvk/rtx_render/rtx_option_blocking_popup.h
-index 8d1da49..8bf5045 100644
+index 8d1da49e..8bf50454 100644
 --- a/src/dxvk/rtx_render/rtx_option_blocking_popup.h
 +++ b/src/dxvk/rtx_render/rtx_option_blocking_popup.h
 @@ -22,7 +22,7 @@
@@ -4350,7 +4350,7 @@ index 8d1da49..8bf5045 100644
  #include <functional>
  #include <optional>
 diff --git a/src/dxvk/rtx_render/rtx_option_layer.cpp b/src/dxvk/rtx_render/rtx_option_layer.cpp
-index d837f36..fe04863 100644
+index d837f364..fe04863c 100644
 --- a/src/dxvk/rtx_render/rtx_option_layer.cpp
 +++ b/src/dxvk/rtx_render/rtx_option_layer.cpp
 @@ -21,6 +21,7 @@
@@ -4362,7 +4362,7 @@ index d837f36..fe04863 100644
  #include "../util/util_env.h"
  #include "../util/log/log.h"
 diff --git a/src/dxvk/rtx_render/rtx_option_layer_gui.h b/src/dxvk/rtx_render/rtx_option_layer_gui.h
-index bc0f15b..0a612dc 100644
+index bc0f15ba..0a612dcf 100644
 --- a/src/dxvk/rtx_render/rtx_option_layer_gui.h
 +++ b/src/dxvk/rtx_render/rtx_option_layer_gui.h
 @@ -45,7 +45,7 @@ namespace dxvk {
@@ -4375,7 +4375,7 @@ index bc0f15b..0a612dc 100644
      // Convenience: display all options in a layer with optional filtering
      // Shows unsaved status for layers with config files
 diff --git a/src/dxvk/rtx_render/rtx_particle_system.cpp b/src/dxvk/rtx_render/rtx_particle_system.cpp
-index 3abb2f8..041d87a 100644
+index 3abb2f82..041d87ab 100644
 --- a/src/dxvk/rtx_render/rtx_particle_system.cpp
 +++ b/src/dxvk/rtx_render/rtx_particle_system.cpp
 @@ -1200,7 +1200,7 @@ namespace dxvk {
@@ -4388,7 +4388,7 @@ index 3abb2f8..041d87a 100644
      // NOTE: This material data hash is stable within a run, but since hash depends on VK handles, it is not reliable across runs.
      // Game and API systems get distinct rendering identities; m_lookupHash separately retains the original material.
 diff --git a/src/dxvk/rtx_render/rtx_pathtracer_gbuffer.cpp b/src/dxvk/rtx_render/rtx_pathtracer_gbuffer.cpp
-index 0236e23..b1bd270 100644
+index 0236e231..b1bd2707 100644
 --- a/src/dxvk/rtx_render/rtx_pathtracer_gbuffer.cpp
 +++ b/src/dxvk/rtx_render/rtx_pathtracer_gbuffer.cpp
 @@ -43,18 +43,18 @@
@@ -4454,7 +4454,7 @@ index 0236e23..b1bd270 100644
  #include "dxvk_scoped_annotation.h"
  #include "rtx_context.h"
 diff --git a/src/dxvk/rtx_render/rtx_pathtracer_integrate_indirect.cpp b/src/dxvk/rtx_render/rtx_pathtracer_integrate_indirect.cpp
-index f47798e..5d70ff4 100644
+index f47798e5..5d70ff43 100644
 --- a/src/dxvk/rtx_render/rtx_pathtracer_integrate_indirect.cpp
 +++ b/src/dxvk/rtx_render/rtx_pathtracer_integrate_indirect.cpp
 @@ -78,21 +78,21 @@
@@ -4518,7 +4518,7 @@ index f47798e..5d70ff4 100644
  #include <rtx_shaders/integrate_indirect_neeCache_material_opaque_translucent_closestHit_wboit.h>
  #include <rtx_shaders/integrate_indirect_neeCache_pom_material_rayportal_closestHit_wboit.h>
 diff --git a/src/dxvk/rtx_render/rtx_point_instancer_system.cpp b/src/dxvk/rtx_render/rtx_point_instancer_system.cpp
-index 1d70695..1d21c6d 100644
+index 1d706956..1d21c6d9 100644
 --- a/src/dxvk/rtx_render/rtx_point_instancer_system.cpp
 +++ b/src/dxvk/rtx_render/rtx_point_instancer_system.cpp
 @@ -130,7 +130,7 @@ namespace dxvk {
@@ -4531,7 +4531,7 @@ index 1d70695..1d21c6d 100644
        constants.totalInstanceCount = count;
        constants.baseSurfaceIndex  = batch.baseSurfaceIndex;
 diff --git a/src/dxvk/rtx_render/rtx_postFx.cpp b/src/dxvk/rtx_render/rtx_postFx.cpp
-index cdf0402..f68ea7f 100644
+index cdf0402a..f68ea7fc 100644
 --- a/src/dxvk/rtx_render/rtx_postFx.cpp
 +++ b/src/dxvk/rtx_render/rtx_postFx.cpp
 @@ -19,6 +19,9 @@
@@ -4566,7 +4566,7 @@ index cdf0402..f68ea7f 100644
        // if pow of 2, return itself
        if ((v & (v - 1)) == 0) {
 diff --git a/src/dxvk/rtx_render/rtx_remix_api.cpp b/src/dxvk/rtx_render/rtx_remix_api.cpp
-index 08b6f05..9514d4a 100644
+index 08b6f054..9514d4ac 100644
 --- a/src/dxvk/rtx_render/rtx_remix_api.cpp
 +++ b/src/dxvk/rtx_render/rtx_remix_api.cpp
 @@ -130,11 +130,11 @@ namespace {
@@ -4587,7 +4587,7 @@ index 08b6f05..9514d4a 100644
      }
    }
 diff --git a/src/dxvk/rtx_render/rtx_semaphore.cpp b/src/dxvk/rtx_render/rtx_semaphore.cpp
-index eb459e0..55218d3 100644
+index eb459e0c..55218d37 100644
 --- a/src/dxvk/rtx_render/rtx_semaphore.cpp
 +++ b/src/dxvk/rtx_render/rtx_semaphore.cpp
 @@ -82,6 +82,7 @@ namespace dxvk {
@@ -4610,7 +4610,7 @@ index eb459e0..55218d3 100644
  
  
 diff --git a/src/dxvk/rtx_render/rtx_texture_manager.cpp b/src/dxvk/rtx_render/rtx_texture_manager.cpp
-index c24812f..f0347c2 100644
+index c24812fd..f0347c2e 100644
 --- a/src/dxvk/rtx_render/rtx_texture_manager.cpp
 +++ b/src/dxvk/rtx_render/rtx_texture_manager.cpp
 @@ -942,7 +942,9 @@ namespace dxvk {
@@ -4671,7 +4671,7 @@ index c24812f..f0347c2 100644
    }
  
 diff --git a/src/dxvk/rtx_render/rtx_types.h b/src/dxvk/rtx_render/rtx_types.h
-index 2464c71..98c6abd 100644
+index 2464c71c..98c6abde 100644
 --- a/src/dxvk/rtx_render/rtx_types.h
 +++ b/src/dxvk/rtx_render/rtx_types.h
 @@ -44,6 +44,7 @@ using remixapi_TextureHandle = struct remixapi_TextureHandle_T*;
@@ -4683,7 +4683,7 @@ index 2464c71..98c6abd 100644
  class RtInstance;
  class DxvkOpacityMicromap;
 diff --git a/src/dxvk/rtx_render/rtx_water_sim.cpp b/src/dxvk/rtx_render/rtx_water_sim.cpp
-index 806bf79..019b98a 100644
+index 806bf793..019b98ac 100644
 --- a/src/dxvk/rtx_render/rtx_water_sim.cpp
 +++ b/src/dxvk/rtx_render/rtx_water_sim.cpp
 @@ -330,7 +330,8 @@ namespace dxvk {
@@ -4697,7 +4697,7 @@ index 806bf79..019b98a 100644
      double longHeightVariance = 0.0;
      std::vector<std::complex<float>> h0(n * n);
 diff --git a/src/dxvk/shaders/rtx/external/NRC.slangh b/src/dxvk/shaders/rtx/external/NRC.slangh
-index a9df811..b139a67 100644
+index a9df8119..b139a671 100644
 --- a/src/dxvk/shaders/rtx/external/NRC.slangh
 +++ b/src/dxvk/shaders/rtx/external/NRC.slangh
 @@ -35,7 +35,7 @@
@@ -4710,7 +4710,7 @@ index a9df811..b139a67 100644
  // Evaluates an expression only when NRC is enabled and returns its output
  // Returns true when NRC is disabled
 diff --git a/src/dxvk/shaders/rtx/pass/nrc/nrc_resolve.comp.slang b/src/dxvk/shaders/rtx/pass/nrc/nrc_resolve.comp.slang
-index 8baaef9..3d0742c 100644
+index 8baaef9e..3d0742c1 100644
 --- a/src/dxvk/shaders/rtx/pass/nrc/nrc_resolve.comp.slang
 +++ b/src/dxvk/shaders/rtx/pass/nrc/nrc_resolve.comp.slang
 @@ -25,7 +25,7 @@
@@ -4723,7 +4723,7 @@ index 8baaef9..3d0742c 100644
  #include "rtx/concept/ray/ray_helper.slangh"
  #include "rtx/pass/raytrace_args.h"
 diff --git a/src/dxvk/shaders/rtx/pass/particles/particle_system_common.h b/src/dxvk/shaders/rtx/pass/particles/particle_system_common.h
-index d585156..585d05b 100644
+index d585156a..585d05bc 100644
 --- a/src/dxvk/shaders/rtx/pass/particles/particle_system_common.h
 +++ b/src/dxvk/shaders/rtx/pass/particles/particle_system_common.h
 @@ -161,7 +161,7 @@ struct RtxParticleSystemDesc : GpuParticleSystemDesc {
@@ -4736,7 +4736,7 @@ index d585156..585d05b 100644
      minTimeToLive = 0.0f;
      maxTimeToLive = 0.0f;
 diff --git a/src/lssusd/game_exporter_paths.h b/src/lssusd/game_exporter_paths.h
-index ff2c661..0011dbd 100644
+index ff2c661f..0011dbd1 100644
 --- a/src/lssusd/game_exporter_paths.h
 +++ b/src/lssusd/game_exporter_paths.h
 @@ -21,6 +21,7 @@
@@ -4748,7 +4748,7 @@ index ff2c661..0011dbd 100644
  
  namespace lss {
 diff --git a/src/util/com/com_linux.h b/src/util/com/com_linux.h
-index 03fedf7..83b0667 100644
+index 03fedf73..83b0667a 100644
 --- a/src/util/com/com_linux.h
 +++ b/src/util/com/com_linux.h
 @@ -13,6 +13,7 @@
@@ -4807,7 +4807,7 @@ index 03fedf7..83b0667 100644
  
  #endif // !_WIN32
 diff --git a/src/util/platform/win32_compat.h b/src/util/platform/win32_compat.h
-index 2d6903c..ac79430 100644
+index 2d6903c1..ac794309 100644
 --- a/src/util/platform/win32_compat.h
 +++ b/src/util/platform/win32_compat.h
 @@ -11,12 +11,21 @@
@@ -5086,7 +5086,7 @@ index 2d6903c..ac79430 100644
  #if defined(__x86_64__) || defined(__i386__)
  static inline unsigned short __popcnt16(unsigned short value) { return static_cast<unsigned short>(__builtin_popcount(value)); }
 diff --git a/src/util/util_env.cpp b/src/util/util_env.cpp
-index 911d4ba..0a2215c 100644
+index 911d4ba6..0a2215cd 100644
 --- a/src/util/util_env.cpp
 +++ b/src/util/util_env.cpp
 @@ -44,9 +44,8 @@
@@ -5101,7 +5101,7 @@ index 911d4ba..0a2215c 100644
    std::string getEnvVar(const char* name) {
      // NV-DXVK start: Read values longer than MAX_PATH, such as lists of config paths
 diff --git a/src/util/util_gdi.h b/src/util/util_gdi.h
-index 58724b1..dadbe5f 100644
+index 58724b15..dadbe5ff 100644
 --- a/src/util/util_gdi.h
 +++ b/src/util/util_gdi.h
 @@ -1,5 +1,6 @@
@@ -5120,7 +5120,7 @@ index 58724b1..dadbe5f 100644
 +}
 +#endif // _WIN32
 diff --git a/src/util/util_keybind.h b/src/util/util_keybind.h
-index b17b72f..e23c17a 100644
+index b17b72fd..e23c17a9 100644
 --- a/src/util/util_keybind.h
 +++ b/src/util/util_keybind.h
 @@ -30,6 +30,7 @@
@@ -5132,7 +5132,7 @@ index b17b72f..e23c17a 100644
  #include <sstream>
  #include <string>
 diff --git a/src/vulkan/vulkan_loader.h b/src/vulkan/vulkan_loader.h
-index 1331896..f657194 100644
+index 13318961..f657194a 100644
 --- a/src/vulkan/vulkan_loader.h
 +++ b/src/vulkan/vulkan_loader.h
 @@ -35,6 +35,10 @@

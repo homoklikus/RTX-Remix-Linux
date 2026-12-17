@@ -1,0 +1,182 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Thu, 17 Dec 2026 07:00:58 +0100
+Subject: [PATCH 56/58] Independent NRC (Linux): verification trace
+ (RTX_NRC_LINUX_TRACE)
+
+Per frame: training loss, queries, training records, iterations; every 8 frames the
+L2 norm, a checksum and the mean absolute change of the network parameters read
+back from the GPU. Diagnostics only (copies to host-visible buffers).
+---
+ src/dxvk/rtx_render/rtx_nrc_linux.cpp | 111 +++++++++++++++++++++++++-
+ 1 file changed, 109 insertions(+), 2 deletions(-)
+
+diff --git a/src/dxvk/rtx_render/rtx_nrc_linux.cpp b/src/dxvk/rtx_render/rtx_nrc_linux.cpp
+index a27d8ce0..883124b6 100644
+--- a/src/dxvk/rtx_render/rtx_nrc_linux.cpp
++++ b/src/dxvk/rtx_render/rtx_nrc_linux.cpp
+@@ -44,6 +44,7 @@
+ #include <cstdint>
+ #include <cstddef>
+ #include <cstdlib>
++#include <cstdio>
+ #include <cstring>
+ #include <mutex>
+ #include <string>
+@@ -312,6 +313,19 @@ namespace {
+         std::memset(m_statsReadback.mapped, 0, size_t(m_statsReadback.size));
+       }
+ 
++      if (const char* trace = std::getenv("RTX_NRC_LINUX_TRACE"); trace && trace[0]) {
++        if (!createBuffer(m_traceCounters, kTraceRing * 4 * sizeof(uint32_t), true) ||
++            !createBuffer(m_traceParams, 2 * paramBytes, true))
++          return Status::OutOfMemory;
++        std::memset(m_traceCounters.mapped, 0, size_t(m_traceCounters.size));
++        m_traceFile = std::fopen(trace, "w");
++        if (m_traceFile) {
++          std::fprintf(m_traceFile, "frame\tloss\tloss_samples\tqueries\ttraining_records\titerations\t"
++                                    "param_frame\tparam_l2\tparam_checksum\tparam_mean_abs_change\n");
++          logMessage(LogLevel::Info, std::string("verification trace written to ") + trace);
++        }
++      }
++
+       logMessage(LogLevel::Info, "created: hash grid " + std::to_string(kHashLevels) + " levels x 2^" +
+         std::to_string(kHashLog2Size) + " entries, MLP 64x3 hidden, " +
+         std::to_string((paramBytes * 5 + (1 << 20) - 1) >> 20) + " MiB of network state");
+@@ -452,9 +466,16 @@ namespace {
+           m_vk.vkCmdCopyBuffer(cmd, counter.resource, m_statsReadback.buffer, 1, &copy);
+           barrier(cmd, true);
+         }
++        if (m_traceFile) {
++          const vulkan::BufferInfo& counter = m_buffers[BufferIdx::Counter];
++          const uint32_t slot = uint32_t(m_frameIndex % kTraceRing);
++          VkBufferCopy copy { counter.allocatedOffset, slot * 4 * sizeof(uint32_t), 2 * sizeof(uint32_t) };
++          m_vk.vkCmdCopyBuffer(cmd, counter.resource, m_traceCounters.buffer, 1, &copy);
++          barrier(cmd, true);
++        }
+       }
+ 
+-      const bool computeLoss = lossOut != nullptr;
++      const bool computeLoss = lossOut != nullptr || m_traceFile != nullptr;
+       if (computeLoss) {
+         m_vk.vkCmdFillBuffer(cmd, m_netState.buffer, offsetof(NetState, lossSum), 2 * sizeof(uint32_t), 0);
+         barrier(cmd);
+@@ -484,7 +505,7 @@ namespace {
+         }
+       }
+ 
+-      if (computeLoss) {
++      if (computeLoss && lossOut) {
+         const uint32_t slot = uint32_t(m_frameIndex % kLossRing);
+         VkBufferCopy copy { offsetof(NetState, lossSum), slot * 2 * sizeof(uint32_t), 2 * sizeof(uint32_t) };
+         m_vk.vkCmdCopyBuffer(cmd, m_netState.buffer, m_lossReadback.buffer, 1, &copy);
+@@ -496,9 +517,73 @@ namespace {
+         std::memcpy(&sum, &data[0], sizeof(float));
+         *lossOut = data[1] ? sum / float(data[1]) : 0.f;
+       }
++      if (m_traceFile)
++        traceFrame(cmd, doQuery);
+       return Status::OK;
+     }
+ 
++    void traceFrame(VkCommandBuffer cmd, bool hasCounters) {
++      const uint32_t slot = uint32_t(m_frameIndex % kTraceRing);
++      uint32_t* ring = static_cast<uint32_t*>(m_traceCounters.mapped);
++      if (!hasCounters) {
++        ring[slot * 4 + 0] = 0;
++        ring[slot * 4 + 1] = 0;
++      }
++      VkBufferCopy lossCopy { offsetof(NetState, lossSum), slot * 4 * sizeof(uint32_t) + 2 * sizeof(uint32_t), 2 * sizeof(uint32_t) };
++      m_vk.vkCmdCopyBuffer(cmd, m_netState.buffer, m_traceCounters.buffer, 1, &lossCopy);
++      m_traceIterations[slot] = m_frame.trainTheCache ? std::clamp(m_frame.numTrainingIterations, 0u, 16u) : 0u;
++      m_traceFrame[slot] = m_frameIndex;
++      m_traceValid[slot] = true;
++      // Parameter snapshot every kTraceParamPeriod frames, read back half a period later.
++      const VkDeviceSize paramBytes = VkDeviceSize(m_paramCount) * sizeof(float);
++      if (m_frameIndex % kTraceParamPeriod == 0) {
++        const uint32_t ps = uint32_t((m_frameIndex / kTraceParamPeriod) % 2);
++        VkBufferCopy pc { 0, ps * VkDeviceSize(kMaxParams) * sizeof(float), paramBytes };
++        m_vk.vkCmdCopyBuffer(cmd, m_params.buffer, m_traceParams.buffer, 1, &pc);
++        m_traceParamFrame[ps] = m_frameIndex;
++        m_traceParamPending[ps] = true;
++      }
++      barrier(cmd, true);
++      if (m_frameIndex % kTraceParamPeriod == kTraceParamPeriod / 2) {
++        const uint32_t ps = uint32_t((m_frameIndex / kTraceParamPeriod) % 2);
++        if (m_traceParamPending[ps]) {
++          const float* p = reinterpret_cast<const float*>(static_cast<const uint8_t*>(m_traceParams.mapped) +
++                                                          ps * VkDeviceSize(kMaxParams) * sizeof(float));
++          double l2 = 0.0, delta = 0.0;
++          uint64_t h = 1469598103934665603ull;
++          const bool hasPrev = m_tracePrevParams.size() == m_paramCount;
++          for (uint32_t i = 0; i < m_paramCount; ++i) {
++            l2 += double(p[i]) * double(p[i]);
++            if (hasPrev)
++              delta += std::abs(double(p[i]) - double(m_tracePrevParams[i]));
++            uint32_t bits;
++            std::memcpy(&bits, &p[i], 4);
++            h = (h ^ bits) * 1099511628211ull;
++          }
++          m_tracePrevParams.assign(p, p + m_paramCount);
++          m_traceLastL2 = std::sqrt(l2);
++          m_traceLastDelta = hasPrev ? delta / double(m_paramCount) : -1.0;
++          m_traceLastChecksum = h;
++          m_traceLastParamFrame = m_traceParamFrame[ps];
++          m_traceParamPending[ps] = false;
++        }
++      }
++      // Oldest ring slot: written kTraceRing frames ago.
++      const uint32_t rs = uint32_t((m_frameIndex + 1) % kTraceRing);
++      if (m_traceValid[rs] && m_traceFrame[rs] + kTraceRing - 1 == m_frameIndex) {
++        float lossSum;
++        std::memcpy(&lossSum, &ring[rs * 4 + 2], sizeof(float));
++        const uint32_t lossCount = ring[rs * 4 + 3];
++        std::fprintf(m_traceFile, "%llu\t%.8g\t%u\t%u\t%u\t%u\t%llu\t%.8g\t%016llx\t%.8g\n",
++          (unsigned long long) m_traceFrame[rs], lossCount ? lossSum / float(lossCount) : 0.f, lossCount,
++          ring[rs * 4 + 0], ring[rs * 4 + 1], m_traceIterations[rs],
++          (unsigned long long) m_traceLastParamFrame, m_traceLastL2, (unsigned long long) m_traceLastChecksum,
++          m_traceLastDelta);
++        std::fflush(m_traceFile);
++        m_traceValid[rs] = false;
++      }
++    }
++
+     Status resolve(VkCommandBuffer cmd, VkImageView output) {
+       if (!m_configured || output == VK_NULL_HANDLE)
+         return Status::WrongParameter;
+@@ -583,6 +668,23 @@ namespace {
+     OwnedBuffer m_statsReadback;
+     uint32_t m_profFrames = 0;
+ 
++    // Verification trace (RTX_NRC_LINUX_TRACE=<file>): per frame the training loss, the number
++    // of queries and training records, the training iterations; every kTraceParamPeriod frames
++    // the L2 norm, a checksum and the mean absolute change of the network parameters, read back
++    // from the GPU. Diagnostics only: adds copies to host-visible buffers, changes no result.
++    static constexpr uint32_t kTraceRing = 8;
++    static constexpr uint32_t kTraceParamPeriod = 8;
++    FILE* m_traceFile = nullptr;
++    OwnedBuffer m_traceCounters, m_traceParams;
++    std::array<uint64_t, kTraceRing> m_traceFrame {};
++    std::array<uint32_t, kTraceRing> m_traceIterations {};
++    std::array<bool, kTraceRing> m_traceValid {};
++    uint64_t m_traceParamFrame[2] {};
++    bool m_traceParamPending[2] {};
++    std::vector<float> m_tracePrevParams;
++    double m_traceLastDelta = -1.0, m_traceLastL2 = -1.0;
++    uint64_t m_traceLastChecksum = 0, m_traceLastParamFrame = 0;
++
+     void profileBegin(VkCommandBuffer cmd) {
+       if (!m_queryPool)
+         return;
+@@ -898,6 +1000,11 @@ namespace {
+       if (m_queryPool)
+         m_vk.vkDestroyQueryPool(m_device, m_queryPool, nullptr);
+       destroyBuffer(m_statsReadback);
++      destroyBuffer(m_traceCounters);
++      destroyBuffer(m_traceParams);
++      if (m_traceFile)
++        std::fclose(m_traceFile);
++      m_traceFile = nullptr;
+     }
+   };
+ 

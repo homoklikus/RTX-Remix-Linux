@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Tue, 15 Dec 2026 08:24:14 +0100
-Subject: [PATCH 23/54] Linux: add native HdRemix Hydra delegate and RTX
+Subject: [PATCH 23/58] Linux: add native HdRemix Hydra delegate and RTX
  runtime API
 
 ---
@@ -23,7 +23,7 @@ Subject: [PATCH 23/54] Linux: add native HdRemix Hydra delegate and RTX
 
 diff --git a/src/hdremix-linux/hdremixPlugin.cpp b/src/hdremix-linux/hdremixPlugin.cpp
 new file mode 100644
-index 0000000..683433b
+index 00000000..683433b4
 --- /dev/null
 +++ b/src/hdremix-linux/hdremixPlugin.cpp
 @@ -0,0 +1,156 @@
@@ -185,7 +185,7 @@ index 0000000..683433b
 +} // extern "C"
 diff --git a/src/hdremix-linux/hdremixRenderDelegate.cpp b/src/hdremix-linux/hdremixRenderDelegate.cpp
 new file mode 100644
-index 0000000..f4dae5c
+index 00000000..f4dae5c7
 --- /dev/null
 +++ b/src/hdremix-linux/hdremixRenderDelegate.cpp
 @@ -0,0 +1,1293 @@
@@ -1484,7 +1484,7 @@ index 0000000..f4dae5c
 +PXR_NAMESPACE_CLOSE_SCOPE
 diff --git a/src/hdremix-linux/hdremixRenderDelegate.h b/src/hdremix-linux/hdremixRenderDelegate.h
 new file mode 100644
-index 0000000..3372be7
+index 00000000..3372be7a
 --- /dev/null
 +++ b/src/hdremix-linux/hdremixRenderDelegate.h
 @@ -0,0 +1,195 @@
@@ -1685,7 +1685,7 @@ index 0000000..3372be7
 +PXR_NAMESPACE_CLOSE_SCOPE
 diff --git a/src/hdremix-linux/hdremixRuntime.cpp b/src/hdremix-linux/hdremixRuntime.cpp
 new file mode 100644
-index 0000000..216d743
+index 00000000..216d7439
 --- /dev/null
 +++ b/src/hdremix-linux/hdremixRuntime.cpp
 @@ -0,0 +1,1285 @@
@@ -2976,7 +2976,7 @@ index 0000000..216d743
 +} // namespace hdremix_linux
 diff --git a/src/hdremix-linux/hdremixRuntime.h b/src/hdremix-linux/hdremixRuntime.h
 new file mode 100644
-index 0000000..40710d1
+index 00000000..40710d1e
 --- /dev/null
 +++ b/src/hdremix-linux/hdremixRuntime.h
 @@ -0,0 +1,125 @@
@@ -3107,7 +3107,7 @@ index 0000000..40710d1
 +} // namespace hdremix_linux
 diff --git a/src/hdremix-linux/hdremixTypes.h b/src/hdremix-linux/hdremixTypes.h
 new file mode 100644
-index 0000000..766ab00
+index 00000000..766ab004
 --- /dev/null
 +++ b/src/hdremix-linux/hdremixTypes.h
 @@ -0,0 +1,166 @@
@@ -3279,7 +3279,7 @@ index 0000000..766ab00
 +} // namespace hdremix_linux
 diff --git a/src/hdremix-linux/plugInfo.json b/src/hdremix-linux/plugInfo.json
 new file mode 100644
-index 0000000..e8eeb26
+index 00000000..e8eeb261
 --- /dev/null
 +++ b/src/hdremix-linux/plugInfo.json
 @@ -0,0 +1,25 @@

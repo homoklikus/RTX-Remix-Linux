@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Tue, 15 Dec 2026 13:31:06 +0100
-Subject: [PATCH 25/54] stage VI: native Linux NRD/NGX, WSI, filewatch wakeup
+Subject: [PATCH 25/58] stage VI: native Linux NRD/NGX, WSI, filewatch wakeup
  and shutdown fixes
 
 ---
@@ -21,7 +21,7 @@ Subject: [PATCH 25/54] stage VI: native Linux NRD/NGX, WSI, filewatch wakeup
  create mode 100644 src/vulkan/vulkan_window_linux.h
 
 diff --git a/src/dxvk/dxvk_extensions.h b/src/dxvk/dxvk_extensions.h
-index 8850067..d7dd675 100644
+index 8850067d..d7dd6758 100644
 --- a/src/dxvk/dxvk_extensions.h
 +++ b/src/dxvk/dxvk_extensions.h
 @@ -386,6 +386,11 @@ namespace dxvk {
@@ -37,7 +37,7 @@ index 8850067..d7dd675 100644
    
  }
 diff --git a/src/dxvk/dxvk_instance.cpp b/src/dxvk/dxvk_instance.cpp
-index f825087..8f61bdf 100644
+index f825087e..8f61bdfa 100644
 --- a/src/dxvk/dxvk_instance.cpp
 +++ b/src/dxvk/dxvk_instance.cpp
 @@ -743,6 +743,10 @@ namespace dxvk {
@@ -52,7 +52,7 @@ index f825087..8f61bdf 100644
  
      // Hide VK_EXT_debug_utils behind an environment variable. This extension
 diff --git a/src/dxvk/rtx_render/rtx_file_watch_linux.cpp b/src/dxvk/rtx_render/rtx_file_watch_linux.cpp
-index 996e6df..e6d146a 100644
+index 996e6df2..e6d146a8 100644
 --- a/src/dxvk/rtx_render/rtx_file_watch_linux.cpp
 +++ b/src/dxvk/rtx_render/rtx_file_watch_linux.cpp
 @@ -26,6 +26,7 @@
@@ -154,7 +154,7 @@ index 996e6df..e6d146a 100644
  }
  
 diff --git a/src/dxvk/rtx_render/rtx_ngx_wrapper.h b/src/dxvk/rtx_render/rtx_ngx_wrapper.h
-index 4264d52..89f8561 100644
+index 4264d524..89f8561e 100644
 --- a/src/dxvk/rtx_render/rtx_ngx_wrapper.h
 +++ b/src/dxvk/rtx_render/rtx_ngx_wrapper.h
 @@ -25,6 +25,7 @@
@@ -181,7 +181,7 @@ index 4264d52..89f8561 100644
  
    class NGXFeatureContext {
 diff --git a/src/dxvk/rtx_render/rtx_ngx_wrapper_linux.cpp b/src/dxvk/rtx_render/rtx_ngx_wrapper_linux.cpp
-index 3848516..032f78e 100644
+index 3848516a..032f78ea 100644
 --- a/src/dxvk/rtx_render/rtx_ngx_wrapper_linux.cpp
 +++ b/src/dxvk/rtx_render/rtx_ngx_wrapper_linux.cpp
 @@ -1,184 +1,1128 @@
@@ -1447,7 +1447,7 @@ index 3848516..032f78e 100644
 +
 +#undef NGX_CALL
 diff --git a/src/dxvk/rtx_render/rtx_nrd_context.cpp b/src/dxvk/rtx_render/rtx_nrd_context.cpp
-index f4a375b..327eecd 100644
+index f4a375b6..327eecd7 100644
 --- a/src/dxvk/rtx_render/rtx_nrd_context.cpp
 +++ b/src/dxvk/rtx_render/rtx_nrd_context.cpp
 @@ -31,6 +31,12 @@
@@ -1583,7 +1583,7 @@ index f4a375b..327eecd 100644
    }
  
 diff --git a/src/dxvk/rtx_render/rtx_ray_reconstruction.cpp b/src/dxvk/rtx_render/rtx_ray_reconstruction.cpp
-index 93fd99b..2150e52 100644
+index 93fd99bb..2150e528 100644
 --- a/src/dxvk/rtx_render/rtx_ray_reconstruction.cpp
 +++ b/src/dxvk/rtx_render/rtx_ray_reconstruction.cpp
 @@ -130,8 +130,21 @@ namespace dxvk {
@@ -1636,7 +1636,7 @@ index 93fd99b..2150e52 100644
    }
  } // namespace dxvk
 diff --git a/src/hdremix-linux/hdremixRuntime.cpp b/src/hdremix-linux/hdremixRuntime.cpp
-index 3348396..fa205a8 100644
+index 3348396d..fa205a88 100644
 --- a/src/hdremix-linux/hdremixRuntime.cpp
 +++ b/src/hdremix-linux/hdremixRuntime.cpp
 @@ -674,14 +674,19 @@ void Runtime::decideTransferMode() {
@@ -1720,7 +1720,7 @@ index 3348396..fa205a8 100644
      }
      std::lock_guard<std::mutex> lock(m_apiMutex);
 diff --git a/src/hdremix-linux/hdremixRuntime.h b/src/hdremix-linux/hdremixRuntime.h
-index 23d04ab..92153f7 100644
+index 23d04ab0..92153f7d 100644
 --- a/src/hdremix-linux/hdremixRuntime.h
 +++ b/src/hdremix-linux/hdremixRuntime.h
 @@ -42,6 +42,7 @@ public:
@@ -1740,7 +1740,7 @@ index 23d04ab..92153f7 100644
      bool m_gpuTextureActive = false;
      bool m_gpuFailureLogged = false;
 diff --git a/src/vulkan/vulkan_loader.h b/src/vulkan/vulkan_loader.h
-index a410e02..575c90a 100644
+index a410e02d..575c90a8 100644
 --- a/src/vulkan/vulkan_loader.h
 +++ b/src/vulkan/vulkan_loader.h
 @@ -27,8 +27,9 @@
@@ -1756,7 +1756,7 @@ index a410e02..575c90a 100644
  #define VK_USE_PLATFORM_XCB_KHR 1
  #endif
 diff --git a/src/vulkan/vulkan_presenter_linux.cpp b/src/vulkan/vulkan_presenter_linux.cpp
-index 76ea9ce..098ce02 100644
+index 76ea9ced..098ce021 100644
 --- a/src/vulkan/vulkan_presenter_linux.cpp
 +++ b/src/vulkan/vulkan_presenter_linux.cpp
 @@ -1,65 +1,471 @@
@@ -2279,7 +2279,7 @@ index 76ea9ce..098ce02 100644
 +} // namespace dxvk::vk
 diff --git a/src/vulkan/vulkan_window_linux.h b/src/vulkan/vulkan_window_linux.h
 new file mode 100644
-index 0000000..d408832
+index 00000000..d4088324
 --- /dev/null
 +++ b/src/vulkan/vulkan_window_linux.h
 @@ -0,0 +1,22 @@

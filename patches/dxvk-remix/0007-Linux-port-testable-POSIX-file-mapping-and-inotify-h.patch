@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Mon, 14 Dec 2026 14:15:48 +0100
-Subject: [PATCH 07/54] Linux port: testable POSIX file mapping and inotify
+Subject: [PATCH 07/58] Linux port: testable POSIX file mapping and inotify
  helpers
 
 - util_posix_file: MappedFile RAII wrapper (open/fstat/mmap/munmap) with
@@ -24,7 +24,7 @@ runtime.
 
 diff --git a/src/util/util_inotify_watcher.cpp b/src/util/util_inotify_watcher.cpp
 new file mode 100644
-index 0000000..3c8d168
+index 00000000..3c8d1687
 --- /dev/null
 +++ b/src/util/util_inotify_watcher.cpp
 @@ -0,0 +1,190 @@
@@ -220,7 +220,7 @@ index 0000000..3c8d168
 +}
 diff --git a/src/util/util_inotify_watcher.h b/src/util/util_inotify_watcher.h
 new file mode 100644
-index 0000000..8bcf87c
+index 00000000..8bcf87ca
 --- /dev/null
 +++ b/src/util/util_inotify_watcher.h
 @@ -0,0 +1,107 @@
@@ -333,7 +333,7 @@ index 0000000..8bcf87c
 +}
 diff --git a/src/util/util_posix_file.cpp b/src/util/util_posix_file.cpp
 new file mode 100644
-index 0000000..3ed435b
+index 00000000..3ed435b1
 --- /dev/null
 +++ b/src/util/util_posix_file.cpp
 @@ -0,0 +1,112 @@
@@ -451,7 +451,7 @@ index 0000000..3ed435b
 +}
 diff --git a/src/util/util_posix_file.h b/src/util/util_posix_file.h
 new file mode 100644
-index 0000000..667e292
+index 00000000..667e292e
 --- /dev/null
 +++ b/src/util/util_posix_file.h
 @@ -0,0 +1,66 @@

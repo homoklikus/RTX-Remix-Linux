@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Wed, 16 Dec 2026 11:51:49 +0100
-Subject: [PATCH 41/54] Linux: independent temporal upscaler in the XeSS slot
+Subject: [PATCH 41/58] Linux: independent temporal upscaler in the XeSS slot
 
 Intel XeSS ships Windows binaries only and forbids reverse engineering. On
 Linux rtx.upscalerType = XeSS now runs an own compute upscaler
@@ -25,7 +25,7 @@ rtx_xess_unavailable.cpp.
  create mode 100644 src/dxvk/rtx_render/tue_linux/tue_linux_upscale.comp
 
 diff --git a/src/dxvk/imgui/dxvk_imgui.cpp b/src/dxvk/imgui/dxvk_imgui.cpp
-index e373988..fdb196b 100644
+index e3739885..fdb196bb 100644
 --- a/src/dxvk/imgui/dxvk_imgui.cpp
 +++ b/src/dxvk/imgui/dxvk_imgui.cpp
 @@ -280,13 +280,22 @@ namespace dxvk {
@@ -71,7 +71,7 @@ index e373988..fdb196b 100644
          {XeSSPreset::UltraPerf, "Ultra Performance"},
          {XeSSPreset::Performance, "Performance"},
 diff --git a/src/dxvk/rtx_render/rtx_xess.h b/src/dxvk/rtx_render/rtx_xess.h
-index 7abb134..39a6b77 100644
+index 7abb134d..39a6b779 100644
 --- a/src/dxvk/rtx_render/rtx_xess.h
 +++ b/src/dxvk/rtx_render/rtx_xess.h
 @@ -122,6 +122,15 @@ namespace dxvk {
@@ -92,7 +92,7 @@ index 7abb134..39a6b77 100644
      // Constructor with device
 diff --git a/src/dxvk/rtx_render/rtx_xess_linux.cpp b/src/dxvk/rtx_render/rtx_xess_linux.cpp
 new file mode 100644
-index 0000000..5229f21
+index 00000000..5229f21a
 --- /dev/null
 +++ b/src/dxvk/rtx_render/rtx_xess_linux.cpp
 @@ -0,0 +1,283 @@
@@ -381,7 +381,7 @@ index 0000000..5229f21
 +}
 diff --git a/src/dxvk/rtx_render/rtx_xess_unavailable.cpp b/src/dxvk/rtx_render/rtx_xess_unavailable.cpp
 deleted file mode 100644
-index a752a0a..0000000
+index a752a0aa..00000000
 --- a/src/dxvk/rtx_render/rtx_xess_unavailable.cpp
 +++ /dev/null
 @@ -1,64 +0,0 @@
@@ -451,7 +451,7 @@ index a752a0a..0000000
 -}
 diff --git a/src/dxvk/rtx_render/tue_linux/tue_linux_bindings.h b/src/dxvk/rtx_render/tue_linux/tue_linux_bindings.h
 new file mode 100644
-index 0000000..fdeb313
+index 00000000..fdeb3131
 --- /dev/null
 +++ b/src/dxvk/rtx_render/tue_linux/tue_linux_bindings.h
 @@ -0,0 +1,17 @@
@@ -474,7 +474,7 @@ index 0000000..fdeb313
 +#endif
 diff --git a/src/dxvk/rtx_render/tue_linux/tue_linux_upscale.comp b/src/dxvk/rtx_render/tue_linux/tue_linux_upscale.comp
 new file mode 100644
-index 0000000..f47e916
+index 00000000..f47e9169
 --- /dev/null
 +++ b/src/dxvk/rtx_render/tue_linux/tue_linux_upscale.comp
 @@ -0,0 +1,206 @@

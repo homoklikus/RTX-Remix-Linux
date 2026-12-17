@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Wed, 16 Dec 2026 12:33:20 +0100
-Subject: [PATCH 46/54] HdRemix Linux: per-vertex displayColor and inotify
+Subject: [PATCH 46/58] HdRemix Linux: per-vertex displayColor and inotify
  texture hot reload
 
 - displayColor with vertex/varying/faceVarying/uniform interpolation is
@@ -20,7 +20,7 @@ Subject: [PATCH 46/54] HdRemix Linux: per-vertex displayColor and inotify
  4 files changed, 184 insertions(+), 2 deletions(-)
 
 diff --git a/src/hdremix-linux/hdremixRenderDelegate.cpp b/src/hdremix-linux/hdremixRenderDelegate.cpp
-index cbb47ab..0f5c0d1 100644
+index cbb47abb..0f5c0d12 100644
 --- a/src/hdremix-linux/hdremixRenderDelegate.cpp
 +++ b/src/hdremix-linux/hdremixRenderDelegate.cpp
 @@ -1786,6 +1786,21 @@ void HdRemixMesh::Sync(HdSceneDelegate* delegate, HdRenderParam* renderParam,
@@ -64,7 +64,7 @@ index cbb47ab..0f5c0d1 100644
              mesh->vertices.push_back(vertex);
              return index;
 diff --git a/src/hdremix-linux/hdremixRuntime.cpp b/src/hdremix-linux/hdremixRuntime.cpp
-index 229ff89..7671c9e 100644
+index 229ff890..7671c9e3 100644
 --- a/src/hdremix-linux/hdremixRuntime.cpp
 +++ b/src/hdremix-linux/hdremixRuntime.cpp
 @@ -17,6 +17,8 @@
@@ -281,7 +281,7 @@ index 229ff89..7671c9e 100644
  
          const auto& transforms = data->transforms;
 diff --git a/src/hdremix-linux/hdremixRuntime.h b/src/hdremix-linux/hdremixRuntime.h
-index f0a0c33..245034d 100644
+index f0a0c333..245034d2 100644
 --- a/src/hdremix-linux/hdremixRuntime.h
 +++ b/src/hdremix-linux/hdremixRuntime.h
 @@ -1,4 +1,6 @@
@@ -327,7 +327,7 @@ index f0a0c33..245034d 100644
      std::map<std::string, RuntimeLight> m_lights;
  };
 diff --git a/src/hdremix-linux/hdremixTypes.h b/src/hdremix-linux/hdremixTypes.h
-index 31ed3b5..8d6e795 100644
+index 31ed3b5d..8d6e795a 100644
 --- a/src/hdremix-linux/hdremixTypes.h
 +++ b/src/hdremix-linux/hdremixTypes.h
 @@ -140,6 +140,10 @@ struct MeshData {

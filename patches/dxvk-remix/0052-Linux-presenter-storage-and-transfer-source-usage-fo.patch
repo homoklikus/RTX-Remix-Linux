@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Wed, 16 Dec 2026 21:52:39 +0100
-Subject: [PATCH 52/54] Linux presenter: storage and transfer-source usage for
+Subject: [PATCH 52/58] Linux presenter: storage and transfer-source usage for
  swapchain images
 
 DLSS Frame Generation writes the generated frames into the swapchain images
@@ -15,7 +15,7 @@ supports them.
  1 file changed, 12 insertions(+)
 
 diff --git a/src/vulkan/vulkan_presenter_linux.cpp b/src/vulkan/vulkan_presenter_linux.cpp
-index 80d8e23..773efce 100644
+index 80d8e235..773efcef 100644
 --- a/src/vulkan/vulkan_presenter_linux.cpp
 +++ b/src/vulkan/vulkan_presenter_linux.cpp
 @@ -221,6 +221,18 @@ namespace dxvk::vk {

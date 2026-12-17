@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: RTX Remix Linux port <port@localhost>
 Date: Mon, 14 Dec 2026 09:39:19 +0100
-Subject: [PATCH 04/54] Linux port: linkable runtime, VkDevice and Linux
+Subject: [PATCH 04/58] Linux port: linkable runtime, VkDevice and Linux
  subsystem backends
 
 - Add DXSO/SPIR-V/UI/font embedding to the native build; 215 modules compile.
@@ -43,7 +43,7 @@ Subject: [PATCH 04/54] Linux port: linkable runtime, VkDevice and Linux
 
 diff --git a/include/platform/dxvk_nvapi.h b/include/platform/dxvk_nvapi.h
 new file mode 100644
-index 0000000..ac39848
+index 00000000..ac39848d
 --- /dev/null
 +++ b/include/platform/dxvk_nvapi.h
 @@ -0,0 +1,799 @@
@@ -847,7 +847,7 @@ index 0000000..ac39848
 +
 +#endif // !_WIN32
 diff --git a/src/d3d9/d3d9_rtx.cpp b/src/d3d9/d3d9_rtx.cpp
-index c9a30a1..a9fe000 100644
+index c9a30a13..a9fe0000 100644
 --- a/src/d3d9/d3d9_rtx.cpp
 +++ b/src/d3d9/d3d9_rtx.cpp
 @@ -171,7 +171,7 @@ namespace dxvk {
@@ -860,7 +860,7 @@ index c9a30a1..a9fe000 100644
      auto BoundShaderHas = [&](const D3D9CommonShader* shader, DxsoUsage usage, bool inOut)-> bool {
        if (shader == nullptr)
 diff --git a/src/dxso/dxso_compiler.cpp b/src/dxso/dxso_compiler.cpp
-index f381826..2c10777 100644
+index f381826a..2c107775 100644
 --- a/src/dxso/dxso_compiler.cpp
 +++ b/src/dxso/dxso_compiler.cpp
 @@ -572,7 +572,7 @@ namespace dxvk {
@@ -882,7 +882,7 @@ index f381826..2c10777 100644
        m_vs.vertexOutBuf = uav;
  
 diff --git a/src/dxvk/imgui/dxvk_imgui.cpp b/src/dxvk/imgui/dxvk_imgui.cpp
-index bb433cc..e373988 100644
+index bb433cc9..e3739885 100644
 --- a/src/dxvk/imgui/dxvk_imgui.cpp
 +++ b/src/dxvk/imgui/dxvk_imgui.cpp
 @@ -30,7 +30,6 @@
@@ -924,7 +924,7 @@ index bb433cc..e373988 100644
  
    void ImGUI::onOpenMenus() {
 diff --git a/src/dxvk/imgui/dxvk_imgui_extensions.cpp b/src/dxvk/imgui/dxvk_imgui_extensions.cpp
-index 8ce494d..659d1dc 100644
+index 8ce494d1..659d1dc2 100644
 --- a/src/dxvk/imgui/dxvk_imgui_extensions.cpp
 +++ b/src/dxvk/imgui/dxvk_imgui_extensions.cpp
 @@ -2,7 +2,7 @@
@@ -937,7 +937,7 @@ index 8ce494d..659d1dc 100644
        va_list args;
        va_start(args, fmt);
 diff --git a/src/dxvk/imgui/dxvk_imgui_splash.cpp b/src/dxvk/imgui/dxvk_imgui_splash.cpp
-index 8491918..f523298 100644
+index 84919187..f5232984 100644
 --- a/src/dxvk/imgui/dxvk_imgui_splash.cpp
 +++ b/src/dxvk/imgui/dxvk_imgui_splash.cpp
 @@ -63,7 +63,7 @@ namespace dxvk {
@@ -950,7 +950,7 @@ index 8491918..f523298 100644
        ImGui::SetNextWindowPos(ImVec2(0, 0), ImGuiCond_Always, ImVec2(0.0f, 0.0f));
  
 diff --git a/src/dxvk/imgui/implot_items.cpp b/src/dxvk/imgui/implot_items.cpp
-index f38186c..831ad8d 100644
+index f38186c7..831ad8d5 100644
 --- a/src/dxvk/imgui/implot_items.cpp
 +++ b/src/dxvk/imgui/implot_items.cpp
 @@ -23,6 +23,7 @@
@@ -962,7 +962,7 @@ index f38186c..831ad8d 100644
  #include "implot_internal.h"
  
 diff --git a/src/dxvk/rtx_render/rtx_gpu_profile.cpp b/src/dxvk/rtx_render/rtx_gpu_profile.cpp
-index 9477790..e107ef5 100644
+index 94777900..e107ef57 100644
 --- a/src/dxvk/rtx_render/rtx_gpu_profile.cpp
 +++ b/src/dxvk/rtx_render/rtx_gpu_profile.cpp
 @@ -25,7 +25,7 @@
@@ -976,7 +976,7 @@ index 9477790..e107ef5 100644
  #include "rtx_dlss.h"
 diff --git a/src/dxvk/rtx_render/rtx_gpu_profile_linux.cpp b/src/dxvk/rtx_render/rtx_gpu_profile_linux.cpp
 new file mode 100644
-index 0000000..8893ee2
+index 00000000..8893ee20
 --- /dev/null
 +++ b/src/dxvk/rtx_render/rtx_gpu_profile_linux.cpp
 @@ -0,0 +1,75 @@
@@ -1056,7 +1056,7 @@ index 0000000..8893ee2
 +
 +}
 diff --git a/src/dxvk/rtx_render/rtx_overlay_window.h b/src/dxvk/rtx_render/rtx_overlay_window.h
-index a982225..724d5b2 100644
+index a982225a..724d5b25 100644
 --- a/src/dxvk/rtx_render/rtx_overlay_window.h
 +++ b/src/dxvk/rtx_render/rtx_overlay_window.h
 @@ -44,11 +44,13 @@ namespace dxvk {
@@ -1075,7 +1075,7 @@ index a982225..724d5b2 100644
    private:
 diff --git a/src/dxvk/rtx_render/rtx_reflex_linux.cpp b/src/dxvk/rtx_render/rtx_reflex_linux.cpp
 new file mode 100644
-index 0000000..4ea1c42
+index 00000000..4ea1c424
 --- /dev/null
 +++ b/src/dxvk/rtx_render/rtx_reflex_linux.cpp
 @@ -0,0 +1,41 @@
@@ -1122,7 +1122,7 @@ index 0000000..4ea1c42
 +}
 diff --git a/src/dxvk/rtx_render/rtx_system_info_linux.cpp b/src/dxvk/rtx_render/rtx_system_info_linux.cpp
 new file mode 100644
-index 0000000..85dcf1c
+index 00000000..85dcf1cf
 --- /dev/null
 +++ b/src/dxvk/rtx_render/rtx_system_info_linux.cpp
 @@ -0,0 +1,61 @@
@@ -1189,7 +1189,7 @@ index 0000000..85dcf1c
 +}
 diff --git a/src/dxvk/rtx_render/rtx_visible_set_exporter_linux.cpp b/src/dxvk/rtx_render/rtx_visible_set_exporter_linux.cpp
 new file mode 100644
-index 0000000..60ee6d9
+index 00000000..60ee6d94
 --- /dev/null
 +++ b/src/dxvk/rtx_render/rtx_visible_set_exporter_linux.cpp
 @@ -0,0 +1,24 @@
@@ -1218,7 +1218,7 @@ index 0000000..60ee6d9
 +
 +}
 diff --git a/src/util/com/com_linux.h b/src/util/com/com_linux.h
-index 83b0667..5efd435 100644
+index 83b0667a..5efd4351 100644
 --- a/src/util/com/com_linux.h
 +++ b/src/util/com/com_linux.h
 @@ -30,6 +30,22 @@ using LPGUID = GUID*;
@@ -1245,7 +1245,7 @@ index 83b0667..5efd435 100644
    virtual HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppvObject) = 0;
    virtual ULONG STDMETHODCALLTYPE AddRef() = 0;
 diff --git a/src/util/log/log.cpp b/src/util/log/log.cpp
-index 4ce938e..fe4a64b 100644
+index 4ce938e8..fe4a64ba 100644
 --- a/src/util/log/log.cpp
 +++ b/src/util/log/log.cpp
 @@ -28,12 +28,7 @@
@@ -1263,7 +1263,7 @@ index 4ce938e..fe4a64b 100644
  #include "../util_env.h"
 diff --git a/src/util/platform/util_monitor_linux.cpp b/src/util/platform/util_monitor_linux.cpp
 new file mode 100644
-index 0000000..2d8ef8c
+index 00000000..2d8ef8cf
 --- /dev/null
 +++ b/src/util/platform/util_monitor_linux.cpp
 @@ -0,0 +1,40 @@
@@ -1308,7 +1308,7 @@ index 0000000..2d8ef8c
 +
 +}
 diff --git a/src/util/platform/win32_compat.h b/src/util/platform/win32_compat.h
-index ac79430..2127737 100644
+index ac794309..21277374 100644
 --- a/src/util/platform/win32_compat.h
 +++ b/src/util/platform/win32_compat.h
 @@ -12,6 +12,7 @@
@@ -1382,7 +1382,7 @@ index ac79430..2127737 100644
  }
 diff --git a/src/util/util_messagechannel_linux.cpp b/src/util/util_messagechannel_linux.cpp
 new file mode 100644
-index 0000000..92ea632
+index 00000000..92ea632d
 --- /dev/null
 +++ b/src/util/util_messagechannel_linux.cpp
 @@ -0,0 +1,29 @@
@@ -1417,7 +1417,7 @@ index 0000000..92ea632
 +}
 diff --git a/src/util/util_sentry_linux.cpp b/src/util/util_sentry_linux.cpp
 new file mode 100644
-index 0000000..6ebe65a
+index 00000000..6ebe65a1
 --- /dev/null
 +++ b/src/util/util_sentry_linux.cpp
 @@ -0,0 +1,42 @@

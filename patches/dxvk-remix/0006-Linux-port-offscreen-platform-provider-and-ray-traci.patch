@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Mon, 14 Dec 2026 14:12:46 +0100
-Subject: [PATCH 06/54] Linux port: offscreen platform provider and ray tracing
+Subject: [PATCH 06/58] Linux port: offscreen platform provider and ray tracing
  device extensions
 
 - DxvkPlatformExts: Linux offscreen provider replaces Win32 WSI, so the
@@ -38,7 +38,7 @@ Subject: [PATCH 06/54] Linux port: offscreen platform provider and ray tracing
  create mode 100644 src/vulkan/vulkan_presenter_linux.cpp
 
 diff --git a/src/d3d9/d3d9_linux_types.h b/src/d3d9/d3d9_linux_types.h
-index 6340461..6336a9a 100644
+index 63404616..6336a9ab 100644
 --- a/src/d3d9/d3d9_linux_types.h
 +++ b/src/d3d9/d3d9_linux_types.h
 @@ -182,6 +182,10 @@ struct D3DKMT_DESTROYDCFROMMEMORY {
@@ -53,7 +53,7 @@ index 6340461..6336a9a 100644
  #define D3DERR_INVALIDCALL 0x8876086Cu
  #define D3DERR_NOTFOUND 0x8876086Au
 diff --git a/src/dxvk/dxvk_adapter.cpp b/src/dxvk/dxvk_adapter.cpp
-index 559131a..c8be739 100644
+index 559131a1..c8be7394 100644
 --- a/src/dxvk/dxvk_adapter.cpp
 +++ b/src/dxvk/dxvk_adapter.cpp
 @@ -351,7 +351,9 @@ namespace dxvk {
@@ -86,7 +86,7 @@ index 559131a..c8be739 100644
      // Only enable Cuda interop extensions in 64-bit builds in
      // order to avoid potential driver or address space issues.
 diff --git a/src/dxvk/dxvk_extensions.cpp b/src/dxvk/dxvk_extensions.cpp
-index 6cb4c32..f566195 100644
+index 6cb4c325..f566195f 100644
 --- a/src/dxvk/dxvk_extensions.cpp
 +++ b/src/dxvk/dxvk_extensions.cpp
 @@ -38,6 +38,12 @@ namespace dxvk {
@@ -103,7 +103,7 @@ index 6cb4c32..f566195 100644
          continue;
        
 diff --git a/src/dxvk/dxvk_instance.cpp b/src/dxvk/dxvk_instance.cpp
-index 3c09432..f825087 100644
+index 3c094324..f825087e 100644
 --- a/src/dxvk/dxvk_instance.cpp
 +++ b/src/dxvk/dxvk_instance.cpp
 @@ -519,8 +519,10 @@ namespace dxvk {
@@ -119,7 +119,7 @@ index 3c09432..f825087 100644
  #ifdef WITH_RTXIO
 diff --git a/src/dxvk/platform/dxvk_linux_exts.cpp b/src/dxvk/platform/dxvk_linux_exts.cpp
 new file mode 100644
-index 0000000..d4c237a
+index 00000000..d4c237a7
 --- /dev/null
 +++ b/src/dxvk/platform/dxvk_linux_exts.cpp
 @@ -0,0 +1,31 @@
@@ -155,7 +155,7 @@ index 0000000..d4c237a
 +
 +}
 diff --git a/src/dxvk/rtx_render/rtx_generation_array.h b/src/dxvk/rtx_render/rtx_generation_array.h
-index fccb298..5f4eb45 100644
+index fccb2985..5f4eb451 100644
 --- a/src/dxvk/rtx_render/rtx_generation_array.h
 +++ b/src/dxvk/rtx_render/rtx_generation_array.h
 @@ -88,7 +88,7 @@ namespace dxvk {
@@ -178,7 +178,7 @@ index fccb298..5f4eb45 100644
        m_values[id.m_arrayIndex] = T {};
 diff --git a/src/dxvk/rtx_render/rtx_nrc_unavailable.cpp b/src/dxvk/rtx_render/rtx_nrc_unavailable.cpp
 new file mode 100644
-index 0000000..9adac04
+index 00000000..9adac04c
 --- /dev/null
 +++ b/src/dxvk/rtx_render/rtx_nrc_unavailable.cpp
 @@ -0,0 +1,80 @@
@@ -264,7 +264,7 @@ index 0000000..9adac04
 +}
 diff --git a/src/dxvk/rtx_render/rtx_small_linux_backends.cpp b/src/dxvk/rtx_render/rtx_small_linux_backends.cpp
 new file mode 100644
-index 0000000..553c064
+index 00000000..553c0641
 --- /dev/null
 +++ b/src/dxvk/rtx_render/rtx_small_linux_backends.cpp
 @@ -0,0 +1,31 @@
@@ -301,7 +301,7 @@ index 0000000..553c064
 +}
 diff --git a/src/dxvk/rtx_render/rtx_xess_unavailable.cpp b/src/dxvk/rtx_render/rtx_xess_unavailable.cpp
 new file mode 100644
-index 0000000..7215798
+index 00000000..72157986
 --- /dev/null
 +++ b/src/dxvk/rtx_render/rtx_xess_unavailable.cpp
 @@ -0,0 +1,64 @@
@@ -371,7 +371,7 @@ index 0000000..7215798
 +}
 diff --git a/src/util/platform/logger_instance_linux.cpp b/src/util/platform/logger_instance_linux.cpp
 new file mode 100644
-index 0000000..279112e
+index 00000000..279112ef
 --- /dev/null
 +++ b/src/util/platform/logger_instance_linux.cpp
 @@ -0,0 +1,10 @@
@@ -387,7 +387,7 @@ index 0000000..279112e
 +}
 diff --git a/src/vulkan/vulkan_presenter_linux.cpp b/src/vulkan/vulkan_presenter_linux.cpp
 new file mode 100644
-index 0000000..76ea9ce
+index 00000000..76ea9ced
 --- /dev/null
 +++ b/src/vulkan/vulkan_presenter_linux.cpp
 @@ -0,0 +1,65 @@

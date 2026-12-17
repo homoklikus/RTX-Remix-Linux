@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Wed, 16 Dec 2026 12:17:58 +0100
-Subject: [PATCH 43/54] Linux: local crash reports with sentry-native (no
+Subject: [PATCH 43/58] Linux: local crash reports with sentry-native (no
  network)
 
 util_sentry_linux.cpp now uses the native Sentry SDK (0.15.3, breakpad
@@ -18,7 +18,7 @@ charge. Native runtime initialisation enables it once per process.
  2 files changed, 407 insertions(+), 16 deletions(-)
 
 diff --git a/src/dxvk/dxvk_native_runtime.cpp b/src/dxvk/dxvk_native_runtime.cpp
-index 3ee7a5a..6d02805 100644
+index 3ee7a5aa..6d028052 100644
 --- a/src/dxvk/dxvk_native_runtime.cpp
 +++ b/src/dxvk/dxvk_native_runtime.cpp
 @@ -3,10 +3,34 @@
@@ -65,7 +65,7 @@ index 3ee7a5a..6d02805 100644
    }
  
 diff --git a/src/util/util_sentry_linux.cpp b/src/util/util_sentry_linux.cpp
-index 1a9cb25..f7818f3 100644
+index 1a9cb25a..f7818f34 100644
 --- a/src/util/util_sentry_linux.cpp
 +++ b/src/util/util_sentry_linux.cpp
 @@ -1,42 +1,408 @@

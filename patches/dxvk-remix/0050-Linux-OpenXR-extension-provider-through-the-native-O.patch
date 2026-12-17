@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Wed, 16 Dec 2026 13:17:33 +0100
-Subject: [PATCH 50/54] Linux: OpenXR extension provider through the native
+Subject: [PATCH 50/58] Linux: OpenXR extension provider through the native
  OpenXR loader
 
 Equivalent of the Windows wineopenxr path: when an OpenXR runtime is
@@ -18,7 +18,7 @@ rendering path on either platform; this covers extension negotiation only.
  create mode 100644 src/dxvk/dxvk_openxr_linux.cpp
 
 diff --git a/src/dxvk/dxvk_instance.cpp b/src/dxvk/dxvk_instance.cpp
-index 74b97a3..352c7c8 100644
+index 74b97a33..352c7c86 100644
 --- a/src/dxvk/dxvk_instance.cpp
 +++ b/src/dxvk/dxvk_instance.cpp
 @@ -538,6 +538,9 @@ namespace dxvk {
@@ -33,7 +33,7 @@ index 74b97a3..352c7c8 100644
      // NV-DXVK start: RTXIO
 diff --git a/src/dxvk/dxvk_openxr_linux.cpp b/src/dxvk/dxvk_openxr_linux.cpp
 new file mode 100644
-index 0000000..5c00486
+index 00000000..5c00486e
 --- /dev/null
 +++ b/src/dxvk/dxvk_openxr_linux.cpp
 @@ -0,0 +1,287 @@

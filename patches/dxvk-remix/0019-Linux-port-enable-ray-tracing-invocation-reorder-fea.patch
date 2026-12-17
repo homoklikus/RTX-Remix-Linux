@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Mon, 14 Dec 2026 23:27:14 +0100
-Subject: [PATCH 19/54] Linux port: enable ray tracing invocation reorder
+Subject: [PATCH 19/58] Linux port: enable ray tracing invocation reorder
  feature via DxvkDeviceFeatures (upstream patch 0008)
 
 ---
@@ -10,7 +10,7 @@ Subject: [PATCH 19/54] Linux port: enable ray tracing invocation reorder
  2 files changed, 17 insertions(+), 28 deletions(-)
 
 diff --git a/src/dxvk/dxvk_adapter.cpp b/src/dxvk/dxvk_adapter.cpp
-index 02fd5fb..3cac244 100644
+index 02fd5fb3..3cac2440 100644
 --- a/src/dxvk/dxvk_adapter.cpp
 +++ b/src/dxvk/dxvk_adapter.cpp
 @@ -508,6 +508,9 @@ namespace dxvk {
@@ -90,7 +90,7 @@ index 02fd5fb..3cac244 100644
    }
  
 diff --git a/src/dxvk/dxvk_device_info.h b/src/dxvk/dxvk_device_info.h
-index 5f9f381..85dac8b 100644
+index 5f9f381b..85dac8b5 100644
 --- a/src/dxvk/dxvk_device_info.h
 +++ b/src/dxvk/dxvk_device_info.h
 @@ -61,6 +61,10 @@ namespace dxvk {

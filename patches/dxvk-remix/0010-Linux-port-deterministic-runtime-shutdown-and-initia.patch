@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Mon, 14 Dec 2026 18:15:19 +0100
-Subject: [PATCH 10/54] Linux port: deterministic runtime shutdown and
+Subject: [PATCH 10/58] Linux port: deterministic runtime shutdown and
  initialized shader counter
 
 Two bugs blocked rendering and shutdown:
@@ -28,7 +28,7 @@ Two bugs blocked rendering and shutdown:
 
 diff --git a/src/dxvk/dxvk_native_runtime.cpp b/src/dxvk/dxvk_native_runtime.cpp
 new file mode 100644
-index 0000000..04f4e05
+index 00000000..04f4e057
 --- /dev/null
 +++ b/src/dxvk/dxvk_native_runtime.cpp
 @@ -0,0 +1,35 @@
@@ -69,7 +69,7 @@ index 0000000..04f4e05
 +}
 diff --git a/src/dxvk/dxvk_native_runtime.h b/src/dxvk/dxvk_native_runtime.h
 new file mode 100644
-index 0000000..ea95584
+index 00000000..ea955845
 --- /dev/null
 +++ b/src/dxvk/dxvk_native_runtime.h
 @@ -0,0 +1,30 @@
@@ -104,7 +104,7 @@ index 0000000..ea95584
 +
 +}
 diff --git a/src/dxvk/dxvk_state_cache.h b/src/dxvk/dxvk_state_cache.h
-index 41d2fcb..2100a47 100644
+index 41d2fcb3..2100a472 100644
 --- a/src/dxvk/dxvk_state_cache.h
 +++ b/src/dxvk/dxvk_state_cache.h
 @@ -185,7 +185,11 @@ namespace dxvk {
@@ -121,7 +121,7 @@ index 41d2fcb..2100a47 100644
      std::vector<dxvk::thread>         m_workerThreads;
  
 diff --git a/src/dxvk/meson.build b/src/dxvk/meson.build
-index b18e415..f74424a 100644
+index b18e4154..f74424a2 100644
 --- a/src/dxvk/meson.build
 +++ b/src/dxvk/meson.build
 @@ -81,6 +81,8 @@ dxvk_src = files([

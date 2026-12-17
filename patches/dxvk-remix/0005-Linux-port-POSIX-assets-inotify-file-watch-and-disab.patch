@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: RTX Remix Linux port <port@localhost>
 Date: Mon, 14 Dec 2026 11:47:38 +0100
-Subject: [PATCH 05/54] Linux port: POSIX assets, inotify file watch and
+Subject: [PATCH 05/58] Linux port: POSIX assets, inotify file watch and
  disabled NVIDIA layers
 
 - AssetDataManager: POSIX open/fstat/mmap/munmap with size checks and error
@@ -26,7 +26,7 @@ Subject: [PATCH 05/54] Linux port: POSIX assets, inotify file watch and
 
 diff --git a/src/dxvk/imgui/dxvk_imgui_linux.cpp b/src/dxvk/imgui/dxvk_imgui_linux.cpp
 new file mode 100644
-index 0000000..7927bc6
+index 00000000..7927bc63
 --- /dev/null
 +++ b/src/dxvk/imgui/dxvk_imgui_linux.cpp
 @@ -0,0 +1,38 @@
@@ -69,7 +69,7 @@ index 0000000..7927bc6
 +
 +}
 diff --git a/src/dxvk/rtx_render/rtx_asset_data_manager.cpp b/src/dxvk/rtx_render/rtx_asset_data_manager.cpp
-index c083dd8..95841fe 100644
+index c083dd81..95841fe1 100644
 --- a/src/dxvk/rtx_render/rtx_asset_data_manager.cpp
 +++ b/src/dxvk/rtx_render/rtx_asset_data_manager.cpp
 @@ -31,7 +31,15 @@
@@ -187,7 +187,7 @@ index c083dd8..95841fe 100644
      }
 diff --git a/src/dxvk/rtx_render/rtx_file_watch_linux.cpp b/src/dxvk/rtx_render/rtx_file_watch_linux.cpp
 new file mode 100644
-index 0000000..996e6df
+index 00000000..996e6df2
 --- /dev/null
 +++ b/src/dxvk/rtx_render/rtx_file_watch_linux.cpp
 @@ -0,0 +1,301 @@
@@ -494,7 +494,7 @@ index 0000000..996e6df
 +} // namespace dxvk
 diff --git a/src/dxvk/rtx_render/rtx_ngx_wrapper_linux.cpp b/src/dxvk/rtx_render/rtx_ngx_wrapper_linux.cpp
 new file mode 100644
-index 0000000..3848516
+index 00000000..3848516a
 --- /dev/null
 +++ b/src/dxvk/rtx_render/rtx_ngx_wrapper_linux.cpp
 @@ -0,0 +1,184 @@
@@ -683,7 +683,7 @@ index 0000000..3848516
 +
 +}
 diff --git a/src/util/platform/win32_compat.h b/src/util/platform/win32_compat.h
-index 2127737..37d0b1c 100644
+index 21277374..37d0b1c6 100644
 --- a/src/util/platform/win32_compat.h
 +++ b/src/util/platform/win32_compat.h
 @@ -14,6 +14,7 @@
@@ -732,7 +732,7 @@ index 2127737..37d0b1c 100644
  }
 diff --git a/src/util/util_aftermath_linux.cpp b/src/util/util_aftermath_linux.cpp
 new file mode 100644
-index 0000000..53e7a86
+index 00000000..53e7a864
 --- /dev/null
 +++ b/src/util/util_aftermath_linux.cpp
 @@ -0,0 +1,21 @@

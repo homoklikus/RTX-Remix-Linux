@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Thu, 17 Dec 2026 07:00:58 +0100
+Subject: [PATCH 57/58] Independent NRC (Linux): train at least one iteration
+ per frame while training is enabled
+
+NeuralRadianceCache::calculateNumTrainingIterations() subtracts half an iteration's
+worth of records and yields 0 iterations below 8192 records per frame. The trace
+showed the cache trained only in the first 7 frames and froze its weights afterwards
+(2,900 records per frame in the offscreen scene), so it no longer followed scene
+changes. The training pass samples records with replacement (pads short batches),
+so at least one iteration is run.
+---
+ src/dxvk/rtx_render/rtx_nrc_linux.cpp | 17 +++++++++++++++--
+ 1 file changed, 15 insertions(+), 2 deletions(-)
+
+diff --git a/src/dxvk/rtx_render/rtx_nrc_linux.cpp b/src/dxvk/rtx_render/rtx_nrc_linux.cpp
+index 883124b6..691b7a1c 100644
+--- a/src/dxvk/rtx_render/rtx_nrc_linux.cpp
++++ b/src/dxvk/rtx_render/rtx_nrc_linux.cpp
+@@ -439,6 +439,19 @@ namespace {
+       return Status::OK;
+     }
+ 
++    // Training iterations of this frame. The runtime derives the count from the smoothed
++    // number of training records and subtracts half an iteration's worth of records
++    // (NeuralRadianceCache::calculateNumTrainingIterations), which gives 0 iterations
++    // whenever fewer than 8192 records are produced (small frames, scenes where most training
++    // paths leave the scene after one vertex). With 0 iterations the cache stops learning after
++    // the first calibration frames and no longer follows scene changes (measured with
++    // RTX_NRC_LINUX_TRACE: weights frozen from frame 7). The training pass samples records with
++    // replacement, i.e. it pads short batches like the runtime's comment expects from the SDK,
++    // so this implementation trains at least one iteration per frame while training is enabled.
++    uint32_t trainingIterations() const {
++      return std::clamp(std::max(m_frame.numTrainingIterations, 1u), 1u, 16u);
++    }
++
+     Status queryAndTrain(VkCommandBuffer cmd, float* lossOut, bool doQuery) {
+       if (!m_configured)
+         return Status::WrongParameter;
+@@ -482,7 +495,7 @@ namespace {
+       }
+ 
+       if (m_frame.trainTheCache) {
+-        const uint32_t iterations = std::clamp(m_frame.numTrainingIterations, 0u, 16u);
++        const uint32_t iterations = trainingIterations();
+         m_profIterCount[m_frameIndex % kProfileSlots] = iterations;
+         for (uint32_t it = 0; it < iterations; ++it) {
+           m_vk.vkCmdFillBuffer(cmd, m_grads.buffer, 0, VkDeviceSize(m_paramCount) * sizeof(float), 0);
+@@ -531,7 +544,7 @@ namespace {
+       }
+       VkBufferCopy lossCopy { offsetof(NetState, lossSum), slot * 4 * sizeof(uint32_t) + 2 * sizeof(uint32_t), 2 * sizeof(uint32_t) };
+       m_vk.vkCmdCopyBuffer(cmd, m_netState.buffer, m_traceCounters.buffer, 1, &lossCopy);
+-      m_traceIterations[slot] = m_frame.trainTheCache ? std::clamp(m_frame.numTrainingIterations, 0u, 16u) : 0u;
++      m_traceIterations[slot] = m_frame.trainTheCache ? trainingIterations() : 0u;
+       m_traceFrame[slot] = m_frameIndex;
+       m_traceValid[slot] = true;
+       // Parameter snapshot every kTraceParamPeriod frames, read back half a period later.

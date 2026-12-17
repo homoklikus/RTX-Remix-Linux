@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Wed, 16 Dec 2026 12:43:25 +0100
-Subject: [PATCH 47/54] Linux: VK_EXT_device_fault diagnostics after device
+Subject: [PATCH 47/58] Linux: VK_EXT_device_fault diagnostics after device
  loss
 
 Enables deviceFault when supported (vendor binary dumps stay off), and on
@@ -18,7 +18,7 @@ GPU faults are not induced on the test machine.
  5 files changed, 56 insertions(+)
 
 diff --git a/src/dxvk/dxvk_adapter.cpp b/src/dxvk/dxvk_adapter.cpp
-index bcedf7a..65b3d35 100644
+index bcedf7aa..65b3d358 100644
 --- a/src/dxvk/dxvk_adapter.cpp
 +++ b/src/dxvk/dxvk_adapter.cpp
 @@ -371,6 +371,7 @@ namespace dxvk {
@@ -66,7 +66,7 @@ index bcedf7a..65b3d35 100644
        "\n  robustBufferAccess2                    : ", features.extRobustness2.robustBufferAccess2 ? "1" : "0",
        "\n  robustImageAccess2                     : ", features.extRobustness2.robustImageAccess2 ? "1" : "0",
 diff --git a/src/dxvk/dxvk_device_info.h b/src/dxvk/dxvk_device_info.h
-index d6dd91d..3b5040b 100644
+index d6dd91d8..3b5040b9 100644
 --- a/src/dxvk/dxvk_device_info.h
 +++ b/src/dxvk/dxvk_device_info.h
 @@ -47,6 +47,7 @@ namespace dxvk {
@@ -78,7 +78,7 @@ index d6dd91d..3b5040b 100644
      VkPhysicalDeviceMemoryDecompressionFeaturesNV             nvMemoryDecompression;
      VkPhysicalDeviceRobustness2FeaturesEXT                    extRobustness2;
 diff --git a/src/dxvk/dxvk_extensions.h b/src/dxvk/dxvk_extensions.h
-index d3f03f7..e43bcef 100644
+index d3f03f79..e43bcef9 100644
 --- a/src/dxvk/dxvk_extensions.h
 +++ b/src/dxvk/dxvk_extensions.h
 @@ -310,6 +310,7 @@ namespace dxvk {
@@ -90,7 +90,7 @@ index d3f03f7..e43bcef 100644
      DxvkExt extShaderDemoteToHelperInvocation = { VK_EXT_SHADER_DEMOTE_TO_HELPER_INVOCATION_EXTENSION_NAME, DxvkExtMode::Optional };
      DxvkExt extShaderStencilExport            = { VK_EXT_SHADER_STENCIL_EXPORT_EXTENSION_NAME,              DxvkExtMode::Optional };
 diff --git a/src/dxvk/dxvk_queue.cpp b/src/dxvk/dxvk_queue.cpp
-index ad03ebe..15a7d69 100644
+index ad03ebe9..15a7d69b 100644
 --- a/src/dxvk/dxvk_queue.cpp
 +++ b/src/dxvk/dxvk_queue.cpp
 @@ -402,6 +402,39 @@ namespace dxvk {
@@ -142,7 +142,7 @@ index ad03ebe..15a7d69 100644
      // Capture/upload the GPU crash (no-op if Sentry is inactive) before tearing down.
      sentry::processPendingGpuCrashReports(memoryExhausted);
 diff --git a/src/vulkan/vulkan_loader.h b/src/vulkan/vulkan_loader.h
-index aecc628..7a7c2de 100644
+index aecc6280..7a7c2ded 100644
 --- a/src/vulkan/vulkan_loader.h
 +++ b/src/vulkan/vulkan_loader.h
 @@ -339,6 +339,10 @@ namespace dxvk::vk {

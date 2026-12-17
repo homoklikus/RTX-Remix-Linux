@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Wed, 16 Dec 2026 00:14:20 +0100
-Subject: [PATCH 30/54] HdRemix (Linux): Remix material parameters, skinning
+Subject: [PATCH 30/58] HdRemix (Linux): Remix material parameters, skinning
  and capture state
 
 - hdremixMaterialParams: full AperturePBR_Opacity/_Translucent/_Portal
@@ -36,7 +36,7 @@ Subject: [PATCH 30/54] HdRemix (Linux): Remix material parameters, skinning
 
 diff --git a/src/hdremix-linux/hdremixMaterialParams.cpp b/src/hdremix-linux/hdremixMaterialParams.cpp
 new file mode 100644
-index 0000000..9ad4f51
+index 00000000..9ad4f510
 --- /dev/null
 +++ b/src/hdremix-linux/hdremixMaterialParams.cpp
 @@ -0,0 +1,385 @@
@@ -427,7 +427,7 @@ index 0000000..9ad4f51
 +} // namespace hdremix_linux
 diff --git a/src/hdremix-linux/hdremixMaterialParams.h b/src/hdremix-linux/hdremixMaterialParams.h
 new file mode 100644
-index 0000000..17b6ebd
+index 00000000..17b6ebd6
 --- /dev/null
 +++ b/src/hdremix-linux/hdremixMaterialParams.h
 @@ -0,0 +1,79 @@
@@ -511,7 +511,7 @@ index 0000000..17b6ebd
 +
 +} // namespace hdremix_linux
 diff --git a/src/hdremix-linux/hdremixRenderDelegate.cpp b/src/hdremix-linux/hdremixRenderDelegate.cpp
-index 39e0ecc..a0860c3 100644
+index 39e0ecc3..a0860c32 100644
 --- a/src/hdremix-linux/hdremixRenderDelegate.cpp
 +++ b/src/hdremix-linux/hdremixRenderDelegate.cpp
 @@ -5,6 +5,7 @@
@@ -964,7 +964,7 @@ index 39e0ecc..a0860c3 100644
      return CreateBprim(typeId, SdfPath::EmptyPath());
  }
 diff --git a/src/hdremix-linux/hdremixRenderDelegate.h b/src/hdremix-linux/hdremixRenderDelegate.h
-index cc7a04f..b5685ad 100644
+index cc7a04fd..b5685ad1 100644
 --- a/src/hdremix-linux/hdremixRenderDelegate.h
 +++ b/src/hdremix-linux/hdremixRenderDelegate.h
 @@ -152,6 +152,7 @@ public:
@@ -976,7 +976,7 @@ index cc7a04f..b5685ad 100644
      pxr::HdResourceRegistrySharedPtr GetResourceRegistry() const override;
      pxr::HdRenderPassSharedPtr CreateRenderPass(
 diff --git a/src/hdremix-linux/hdremixRuntime.cpp b/src/hdremix-linux/hdremixRuntime.cpp
-index fa205a8..3366119 100644
+index fa205a88..33661192 100644
 --- a/src/hdremix-linux/hdremixRuntime.cpp
 +++ b/src/hdremix-linux/hdremixRuntime.cpp
 @@ -1245,6 +1245,12 @@ void Runtime::shutdown() {
@@ -1174,7 +1174,7 @@ index fa205a8..3366119 100644
              }
              return true;
 diff --git a/src/hdremix-linux/hdremixRuntime.h b/src/hdremix-linux/hdremixRuntime.h
-index 92153f7..a79e4c5 100644
+index 92153f7d..a79e4c55 100644
 --- a/src/hdremix-linux/hdremixRuntime.h
 +++ b/src/hdremix-linux/hdremixRuntime.h
 @@ -103,10 +103,15 @@ private:
@@ -1204,7 +1204,7 @@ index 92153f7..a79e4c5 100644
      // Image transfer mode: GPU external-memory interop or CPU readback fallback.
      bool m_transferDecisionMade = false;
 diff --git a/src/hdremix-linux/hdremixTypes.h b/src/hdremix-linux/hdremixTypes.h
-index 0b317d2..31ed3b5 100644
+index 0b317d25..31ed3b5d 100644
 --- a/src/hdremix-linux/hdremixTypes.h
 +++ b/src/hdremix-linux/hdremixTypes.h
 @@ -1,6 +1,9 @@
@@ -1258,7 +1258,7 @@ index 0b317d2..31ed3b5 100644
  struct LightData {
 diff --git a/src/hdremix-linux/sdrMdl/plugInfo.json b/src/hdremix-linux/sdrMdl/plugInfo.json
 new file mode 100644
-index 0000000..7d876e6
+index 00000000..7d876e68
 --- /dev/null
 +++ b/src/hdremix-linux/sdrMdl/plugInfo.json
 @@ -0,0 +1,19 @@
@@ -1283,7 +1283,7 @@ index 0000000..7d876e6
 +}
 diff --git a/src/hdremix-linux/sdrMdl/sdrMdlParser.cpp b/src/hdremix-linux/sdrMdl/sdrMdlParser.cpp
 new file mode 100644
-index 0000000..0028fee
+index 00000000..0028fee9
 --- /dev/null
 +++ b/src/hdremix-linux/sdrMdl/sdrMdlParser.cpp
 @@ -0,0 +1,97 @@
