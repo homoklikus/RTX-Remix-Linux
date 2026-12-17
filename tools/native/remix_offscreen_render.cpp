@@ -631,6 +631,52 @@ bool createLights(Scene& scene, remixapi_TextureHandle skyTexture, bool alternat
   return true;
 }
 
+// OFFSCREEN_SCENE=manylights|interior (NRC study, stage 5): additional sphere lights.
+// manylights: OFFSCREEN_LIGHT_COUNT (default 64) small coloured sphere lights in a grid above the
+//             ground, no sun and no sky (many-light direct and indirect lighting at night);
+// interior:   four sphere lights under the ceiling of a closed room (the box mesh scaled to a
+//             room around the camera, drawn double-sided), no sun and no sky; light reaches most
+//             surfaces only after one or more bounces.
+std::vector<remixapi_LightHandle> createSceneLights(Scene& scene, const std::string& kind, int count) {
+  std::vector<remixapi_LightHandle> lights;
+  auto add = [&](float x, float y, float z, float radius, float r, float g, float b, uint64_t hash) {
+    remixapi_LightInfoSphereEXT sphere = {};
+    sphere.sType = REMIXAPI_STRUCT_TYPE_LIGHT_INFO_SPHERE_EXT;
+    sphere.position = makeFloat3D(x, y, z);
+    sphere.radius = radius;
+    sphere.shaping_hasvalue = 0;
+    sphere.volumetricRadianceScale = 1.f;
+    remixapi_LightInfo info = {};
+    info.sType = REMIXAPI_STRUCT_TYPE_LIGHT_INFO;
+    info.pNext = &sphere;
+    info.hash = hash;
+    info.radiance = makeFloat3D(r, g, b);
+    remixapi_LightHandle handle = nullptr;
+    if (scene.api.CreateLight(&info, &handle) == REMIXAPI_ERROR_CODE_SUCCESS && handle) {
+      lights.push_back(handle);
+    }
+  };
+  if (kind == "manylights") {
+    const int side = std::max(1, int(std::ceil(std::sqrt(double(count)))));
+    for (int i = 0; i < count; ++i) {
+      const int ix = i % side, iz = i / side;
+      const float x = -6.f + 12.f * (ix + 0.5f) / side;
+      const float z = -6.f + 12.f * (iz + 0.5f) / side;
+      const float hue = float(i) / float(count);
+      const float r = 0.5f + 0.5f * std::cos(6.2831853f * hue);
+      const float g = 0.5f + 0.5f * std::cos(6.2831853f * (hue - 0.333f));
+      const float b = 0.5f + 0.5f * std::cos(6.2831853f * (hue - 0.667f));
+      add(x, 0.35f + 0.25f * float((i * 7) % 5), z, 0.06f, 60.f * r, 60.f * g, 60.f * b, 0x11170000ull + uint64_t(i));
+    }
+  } else if (kind == "interior") {
+    add(-4.f, 9.f, -4.f, 0.4f, 40.f, 36.f, 30.f, 0x1A7E0001ull);
+    add(4.f, 9.f, -4.f, 0.4f, 40.f, 36.f, 30.f, 0x1A7E0002ull);
+    add(-4.f, 9.f, 4.f, 0.4f, 40.f, 36.f, 30.f, 0x1A7E0003ull);
+    add(4.f, 9.f, 4.f, 0.4f, 40.f, 36.f, 30.f, 0x1A7E0004ull);
+  }
+  return lights;
+}
+
 }
 
 // Reads the offscreen target back and writes it as PNG (used for extra frames).
@@ -902,6 +948,13 @@ int main(int argc, char** argv) {
     }
     // OFFSCREEN_GEOMETRY_MOVE_FRAME=K: from frame K on, the box is moved by 1.5 m (geometry change).
     const int geometryMoveFrame = std::getenv("OFFSCREEN_GEOMETRY_MOVE_FRAME") ? std::atoi(std::getenv("OFFSCREEN_GEOMETRY_MOVE_FRAME")) : -1;
+    const std::string sceneKind = std::getenv("OFFSCREEN_SCENE") ? std::getenv("OFFSCREEN_SCENE") : "";
+    const int sceneLightCount = std::getenv("OFFSCREEN_LIGHT_COUNT") ? std::max(1, std::atoi(std::getenv("OFFSCREEN_LIGHT_COUNT"))) : 64;
+    const std::vector<remixapi_LightHandle> sceneLights = createSceneLights(scene, sceneKind, sceneLightCount);
+    const bool skyAndSun = sceneKind != "manylights" && sceneKind != "interior";
+    if (!sceneKind.empty()) {
+      std::printf("scene %s: %zu extra lights, sun and sky %s\n", sceneKind.c_str(), sceneLights.size(), skyAndSun ? "on" : "off");
+    }
 
     // Docelowy obraz w formacie zgodnym z backbufferem D3D9.
     dxvk::DxvkImageCreateInfo imageInfo = {};
@@ -1000,8 +1053,13 @@ int main(int argc, char** argv) {
       }
 
       const bool lightSwitched = lightSwitchFrame >= 0 && int(frame) >= lightSwitchFrame;
-      scene.api.DrawLightInstance(lightSwitched ? switchedSun : scene.sun);
-      scene.api.DrawLightInstance(lightSwitched ? switchedDome : scene.dome);
+      if (skyAndSun) {
+        scene.api.DrawLightInstance(lightSwitched ? switchedSun : scene.sun);
+        scene.api.DrawLightInstance(lightSwitched ? switchedDome : scene.dome);
+      }
+      for (remixapi_LightHandle l : sceneLights) {
+        scene.api.DrawLightInstance(l);
+      }
 
       const bool geometryMoved = geometryMoveFrame >= 0 && int(frame) >= geometryMoveFrame;
       const remixapi_Transform groundTransform = makeTransform(0.f, 0.f, 0.f);
@@ -1026,6 +1084,10 @@ int main(int argc, char** argv) {
       draw(sphere, sphereTransform, false);
       draw(box, boxTransform, false);
       draw(small, smallTransform, false);
+      if (sceneKind == "interior") {
+        // room 16 m x 16 m x 11 m around the camera: the box mesh (1.6 m) scaled by 10
+        draw(box, makeTransform(0.f, 5.5f, 0.f, 10.f), true);
+      }
 
       // Ostatnia klatka: zrzut obrazow diagnostycznych RTX (albedo, normalne).
       if (frame + 1 == frameCount) {
