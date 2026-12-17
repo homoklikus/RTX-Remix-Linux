@@ -182,7 +182,7 @@ wnioskować. NRC poprawia wynik względem IS o ok. 0,3 dB i jest na poziomie SHa
   1/300 wobec 0/300 nie jest istotna statystycznie, więc te pętle ani nie potwierdzają, ani nie
   wykluczają wpływu równoległej kompilacji, NGX czy innych ICD. Do rozstrzygnięcia potrzeba
   rzędu 2 000 uruchomień na konfigurację (ok. 7 h każda).
-- Ocena: sygnatura wystąpiła 17.12 łącznie 8 razy, w trzech stanach aplikacji (równoległe
+- Ocena: sygnatura wystąpiła 17.12 łącznie 7 razy, w trzech stanach aplikacji (równoległe
   tworzenie potoków, pojedynczy potok, inicjalizacja NGX bez wywołań Vulkan z aplikacji), w tym
   przy aktywnej walidacji bez żadnego błędu. Wewnętrzny błąd sterownika jest najbardziej
   prawdopodobną przyczyną, ale bez reproduktora poza Remix i bez symboli sterownika nie jest to
