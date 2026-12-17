@@ -17,6 +17,11 @@
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 source "$ROOT/tools/env.sh"
+if ! rtx_import_session_env; then
+  echo "FAIL ENV: no graphical session (DISPLAY/WAYLAND_DISPLAY) - the GUI test cannot run" >&2
+  exit 3
+fi
+echo "session: DISPLAY=${DISPLAY:-} WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-} XAUTHORITY=${XAUTHORITY:+set}"
 OUT="${1:-${RTX_TEST_RUN_DIR:+$RTX_TEST_RUN_DIR/toolkit-nrc}}"
 OUT="${OUT:-$RTX_REMIX_DATA_DIR/tmp/toolkit-nrc/run-$(date +%Y%m%d-%H%M%S)}"
 mkdir -p "$OUT"

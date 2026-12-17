@@ -55,3 +55,27 @@ export CARB_LOG_LEVEL="${CARB_LOG_LEVEL:-warn}"
 if [[ -x "$RTX_REMIX_TOOLKIT_DIR/repo.sh" ]]; then
     export PATH="$RTX_REMIX_TOOLKIT_DIR:$PATH"
 fi
+
+# rtx_import_session_env: graphical session variables for GUI tests started outside the session
+# (job runners, cron, ssh). After suspend/resume a runner may lose them; Kit then has no
+# window and crashes in ImGui (stage 5 regression). Fills XDG_RUNTIME_DIR, WAYLAND_DISPLAY,
+# DISPLAY and XAUTHORITY only where empty; returns 1 when there is still no display.
+rtx_import_session_env() {
+    local uid; uid="$(id -u)"
+    export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$uid}"
+    if [[ -z "${WAYLAND_DISPLAY:-}" && -S "$XDG_RUNTIME_DIR/wayland-0" ]]; then
+        export WAYLAND_DISPLAY=wayland-0
+    fi
+    if [[ -z "${DISPLAY:-}" ]]; then
+        local xw; xw="$(pgrep -u "$uid" -a Xwayland 2>/dev/null | grep -oE ' :[0-9]+' | head -1 | tr -d ' ')"
+        [[ -n "$xw" ]] && export DISPLAY="$xw"
+    fi
+    if [[ -z "${XAUTHORITY:-}" ]]; then
+        local xa; xa="$(find "$XDG_RUNTIME_DIR" -maxdepth 1 -name 'xauth_*' 2>/dev/null | head -1)"
+        [[ -n "$xa" ]] && export XAUTHORITY="$xa"
+    fi
+    if [[ -z "${DBUS_SESSION_BUS_ADDRESS:-}" && -S "$XDG_RUNTIME_DIR/bus" ]]; then
+        export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+    fi
+    [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]]
+}

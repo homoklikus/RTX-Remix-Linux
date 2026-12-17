@@ -35,5 +35,5 @@ journalctl -k -b --no-pager 2>/dev/null | grep -iE "nvidia|nvrm|microcode|BAR|re
 env | grep -vE "TOKEN|SECRET|PASSWORD|KEY|COOKIE" | sort > "$OUT/environment.txt"
 ldd "$FROZEN"/bin/* > "$OUT/ldd.txt" 2>&1
 dpkg -l | awk '/^ii/ {print $2, $3}' > "$OUT/packages.txt"
-ls -la --time-style=full-iso /usr/share/vulkan/icd.d /usr/share/vulkan/implicit_layer.d /etc/vulkan 2>&1 > "$OUT/vulkan-layers.txt"
+ls -la --time-style=full-iso /usr/share/vulkan/icd.d /usr/share/vulkan/implicit_layer.d /etc/vulkan > "$OUT/vulkan-layers.txt" 2>&1
 echo "SNAPSHOT_DONE $OUT"

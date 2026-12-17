@@ -5,6 +5,7 @@
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 source "$ROOT/tools/env.sh"
+rtx_import_session_env || echo "WARNING: no graphical session; GUI steps will fail with FAIL ENV"
 OUT="${1:-$RTX_REMIX_DATA_DIR/tmp/full-regression-$(date +%Y%m%d-%H%M)}"
 mkdir -p "$OUT/unit-tests"
 # Every test writes below this directory; nothing earlier is deleted.
