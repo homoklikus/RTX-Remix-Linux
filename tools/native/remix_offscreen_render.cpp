@@ -886,6 +886,23 @@ int main(int argc, char** argv) {
       return 7;
     }
 
+    // OFFSCREEN_LIGHT_SWITCH_FRAME=K: from frame K on, the other lighting set (sun direction,
+    // colour and dome radiance) is drawn instead, to test how caches adapt to a light change.
+    const int lightSwitchFrame = std::getenv("OFFSCREEN_LIGHT_SWITCH_FRAME") ? std::atoi(std::getenv("OFFSCREEN_LIGHT_SWITCH_FRAME")) : -1;
+    remixapi_LightHandle firstSun = scene.sun, firstDome = scene.dome;
+    remixapi_LightHandle switchedSun = nullptr, switchedDome = nullptr;
+    if (lightSwitchFrame >= 0) {
+      if (!createLights(scene, skyTexture, !alternateLighting)) {
+        return 7;
+      }
+      switchedSun = scene.sun;
+      switchedDome = scene.dome;
+      scene.sun = firstSun;
+      scene.dome = firstDome;
+    }
+    // OFFSCREEN_GEOMETRY_MOVE_FRAME=K: from frame K on, the box is moved by 1.5 m (geometry change).
+    const int geometryMoveFrame = std::getenv("OFFSCREEN_GEOMETRY_MOVE_FRAME") ? std::atoi(std::getenv("OFFSCREEN_GEOMETRY_MOVE_FRAME")) : -1;
+
     // Docelowy obraz w formacie zgodnym z backbufferem D3D9.
     dxvk::DxvkImageCreateInfo imageInfo = {};
     imageInfo.type = VK_IMAGE_TYPE_2D;
@@ -969,12 +986,14 @@ int main(int argc, char** argv) {
         return 8;
       }
 
-      scene.api.DrawLightInstance(scene.sun);
-      scene.api.DrawLightInstance(scene.dome);
+      const bool lightSwitched = lightSwitchFrame >= 0 && int(frame) >= lightSwitchFrame;
+      scene.api.DrawLightInstance(lightSwitched ? switchedSun : scene.sun);
+      scene.api.DrawLightInstance(lightSwitched ? switchedDome : scene.dome);
 
+      const bool geometryMoved = geometryMoveFrame >= 0 && int(frame) >= geometryMoveFrame;
       const remixapi_Transform groundTransform = makeTransform(0.f, 0.f, 0.f);
       const remixapi_Transform sphereTransform = makeTransform(0.f, 1.f, 0.f);
-      const remixapi_Transform boxTransform = makeTransform(2.6f, 0.8f, 0.6f, 1.f);
+      const remixapi_Transform boxTransform = makeTransform(2.6f, 0.8f, geometryMoved ? -0.9f : 0.6f, 1.f);
       const remixapi_Transform smallTransform = makeTransform(-2.2f, 0.45f, 1.4f);
 
       remixapi_InstanceInfo instanceInfo = {};
@@ -1008,6 +1027,18 @@ int main(int argc, char** argv) {
       if (const char* saveLast = std::getenv("OFFSCREEN_SAVE_LAST")) {
         const uint32_t n = uint32_t(std::max(0, std::atoi(saveLast)));
         if (n > 0 && frame + n >= frameCount && frame + 1 < frameCount) {
+          std::string path(outputPath);
+          const size_t dot = path.rfind(".png");
+          char suffix[32];
+          std::snprintf(suffix, sizeof(suffix), "_f%04u.png", frame + 1);
+          path = (dot == std::string::npos ? path : path.substr(0, dot)) + suffix;
+          saveTarget(device, context, target, width, height, path.c_str());
+        }
+      }
+      // OFFSCREEN_SAVE_EVERY=N: also save every N-th frame (convergence curves).
+      if (const char* saveEvery = std::getenv("OFFSCREEN_SAVE_EVERY")) {
+        const uint32_t n = uint32_t(std::max(0, std::atoi(saveEvery)));
+        if (n > 0 && (frame + 1) % n == 0 && frame + 1 < frameCount) {
           std::string path(outputPath);
           const size_t dot = path.rfind(".png");
           char suffix[32];
