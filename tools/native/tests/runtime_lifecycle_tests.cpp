@@ -21,9 +21,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstdint>
+#include <cctype>
 #include <cstring>
 #include <dirent.h>
 #include <fstream>
+#include <malloc.h>
+#include <map>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -80,9 +84,75 @@ long readVmRssKb() {
   return -1;
 }
 
+// LIFECYCLE_MEMORY_DETAIL=1: besides VmRSS, every sample prints where the resident memory is
+// (/proc/self/smaps summed per mapping class), what glibc malloc holds (mallinfo2: in use, free
+// inside the arenas, mmap-ed blocks) and the number of mappings. LIFECYCLE_MALLOC_TRIM=1 also calls
+// malloc_trim(0) and prints VmRSS after it, which separates freed-but-retained heap
+// (fragmentation, arena caching) from memory that is still allocated.
+bool envFlag(const char* name) {
+  const char* v = std::getenv(name);
+  return v != nullptr && std::strcmp(v, "1") == 0;
+}
+
+std::string mappingClass(const std::string& path) {
+  if (path.empty()) return "anon";
+  if (path == "[heap]") return "heap";
+  if (path.rfind("[stack", 0) == 0) return "stack";
+  if (path.rfind("[", 0) == 0) return "special";
+  if (path.rfind("/dev/nvidia", 0) == 0) return "dev_nvidia";
+  if (path.rfind("/dev/dri", 0) == 0) return "dev_dri";
+  if (path.rfind("/memfd:", 0) == 0) return "memfd";
+  if (path.find("libnvidia") != std::string::npos || path.find("libcuda") != std::string::npos ||
+      path.find("libnvoptix") != std::string::npos) return "lib_nvidia";
+  if (path.find(".so") != std::string::npos) return "lib_other";
+  if (path.find("(deleted)") != std::string::npos) return "deleted_file";
+  return "file";
+}
+
+void logMemoryDetail(const char* tag, int cycle) {
+  std::ifstream smaps("/proc/self/smaps");
+  std::map<std::string, long> rssByClass, privDirtyByClass;
+  std::string line, cls;
+  long mappings = 0;
+  while (std::getline(smaps, line)) {
+    // A mapping header line starts with an address range "start-end perms ...".
+    const size_t dash = line.find('-');
+    if (dash != std::string::npos && dash > 0 && dash < 17 && std::isxdigit(static_cast<unsigned char>(line[0])) &&
+        line.find(':') > dash + 1) {
+      std::istringstream h(line);
+      std::string range, perms, offset, dev, inode, path;
+      h >> range >> perms >> offset >> dev >> inode;
+      std::getline(h, path);
+      const size_t first = path.find_first_not_of(' ');
+      path = first == std::string::npos ? std::string() : path.substr(first);
+      cls = mappingClass(path);
+      ++mappings;
+      continue;
+    }
+    long kb = 0;
+    if (std::sscanf(line.c_str(), "Rss: %ld kB", &kb) == 1) rssByClass[cls] += kb;
+    else if (std::sscanf(line.c_str(), "Private_Dirty: %ld kB", &kb) == 1) privDirtyByClass[cls] += kb;
+  }
+  const struct mallinfo2 mi = mallinfo2();
+  std::printf("MEMORY %s cycle=%d mappings=%ld malloc_arena_kb=%zu malloc_inuse_kb=%zu malloc_free_kb=%zu malloc_mmap_kb=%zu",
+              tag, cycle, mappings, mi.arena / 1024, mi.uordblks / 1024, mi.fordblks / 1024, mi.hblkhd / 1024);
+  for (const auto& [k, v] : rssByClass) {
+    std::printf(" rss_%s_kb=%ld privdirty_%s_kb=%ld", k.c_str(), v, k.c_str(), privDirtyByClass[k]);
+  }
+  std::printf("\n");
+  if (envFlag("LIFECYCLE_MALLOC_TRIM")) {
+    const long before = readVmRssKb();
+    malloc_trim(0);
+    std::printf("TRIM %s cycle=%d rss_before_kb=%ld rss_after_kb=%ld\n", tag, cycle, before, readVmRssKb());
+  }
+}
+
 void logResourceSample(const char* tag, int cycle) {
   std::printf("RESOURCE %s cycle=%d rss_kb=%ld fds=%d\n",
               tag, cycle, readVmRssKb(), countOpenFds());
+  if (envFlag("LIFECYCLE_MEMORY_DETAIL")) {
+    logMemoryDetail(tag, cycle);
+  }
   std::fflush(stdout);
 }
 
