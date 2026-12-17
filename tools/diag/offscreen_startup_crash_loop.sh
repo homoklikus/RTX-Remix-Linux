@@ -16,6 +16,7 @@
 #                  without VK_KHR_deferred_host_operations
 #   serial         one compiler thread, no deferred operations and no NGX (all serialized)
 # Usage: tools/diag/offscreen_startup_crash_loop.sh <out> <runs> [configs...]
+# Env LOOP_WIDTH, LOOP_HEIGHT, LOOP_FRAMES (default 320, 180, 2).
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 OUT="$1"; RUNS="$2"; shift 2
@@ -55,7 +56,7 @@ for cfg in "${CONFIGS[@]}"; do
     t0=$SECONDS; rc=0
     (cd "$w" && env "${envs[@]}" RTX_INTEGRATE_INDIRECT_MODE=1 LD_LIBRARY_PATH="$PYPLUG:$USDLIB" \
        "$ROOT/tools/native/run_with_backtrace.sh" 180 "$w/bt" "$w/stdout.log" -- \
-       "$BIN" 320 180 2 "$w/out.png" domyslna domyslne) || rc=$?
+       "$BIN" "${LOOP_WIDTH:-320}" "${LOOP_HEIGHT:-180}" "${LOOP_FRAMES:-2}" "$w/out.png" domyslna domyslne) || rc=$?
     frame="-"
     if [[ "$rc" != 0 ]]; then
       frame=$(grep -hm1 -oE "lib[a-z_-]+\.so[.0-9]* *\+ *0x[0-9a-f]+" "$w"/bt* 2>/dev/null | tr -d ' ' | head -1)
