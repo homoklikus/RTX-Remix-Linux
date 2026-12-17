@@ -9,6 +9,12 @@
 #   noupscaler     no DLSS: NGX not used (rtx.upscalerType = 0)
 #   onecompiler    dxvk.numCompilerThreads = 1
 #   validation     Khronos validation layer incl. synchronization validation and thread safety
+#   nvidiaonly     VK_DRIVER_FILES=nvidia_icd.json: only the NVIDIA ICD is loaded (no RADV,
+#                  llvmpipe, Intel, nouveau driver instances in the process)
+#   nopipecache    DXVK_DIAG_NO_PIPELINE_CACHE=1: pipelines created without VkPipelineCache
+#   nodeferred     rtx.pipeline.useDeferredOperations = False: ray tracing pipelines compiled
+#                  without VK_KHR_deferred_host_operations
+#   serial         one compiler thread, no deferred operations and no NGX (all serialized)
 # Usage: tools/diag/offscreen_startup_crash_loop.sh <out> <runs> [configs...]
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
@@ -30,6 +36,11 @@ for cfg in "${CONFIGS[@]}"; do
     nodiskcache) envs+=(__GL_SHADER_DISK_CACHE=0) ;;
     noupscaler) conf=("rtx.graphicsPreset = 4" "rtx.upscalerType = 0") ;;
     onecompiler) conf=("dxvk.numCompilerThreads = 1") ;;
+    nvidiaonly) envs+=(VK_DRIVER_FILES=/usr/share/vulkan/icd.d/nvidia_icd.json) ;;
+    nopipecache) envs+=(DXVK_DIAG_NO_PIPELINE_CACHE=1) ;;
+    nodeferred) conf=("rtx.pipeline.useDeferredOperations = False") ;;
+    serial) conf=("dxvk.numCompilerThreads = 1" "rtx.pipeline.useDeferredOperations = False"
+                  "rtx.graphicsPreset = 4" "rtx.upscalerType = 0") ;;
     validation)
       envs+=(VK_LAYER_PATH="$ROOT/.data/vulkan-validation" DXVK_ENABLE_VALIDATION_LAYERS=1
              VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
