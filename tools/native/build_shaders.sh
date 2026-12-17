@@ -29,7 +29,9 @@ SRC="$_ROOT/sources/dxvk-remix"
 OUT="${NATIVE_SHADERS_DIR:-$_ROOT/.data/native/dxvk-shaders}"
 
 # SLANGC=<native slangc> (np. z tools/native/build_slang_native.sh) pomija Wine.
-if [[ -z "${SLANGC:-}" && ! -x "$_ROOT/.data/tools/slang-pkg/slangc.exe" ]]; then
+# Wine runs the .exe without the executable bit (packman extracts it as 0664), so only
+# its presence is checked.
+if [[ -z "${SLANGC:-}" && ! -f "$_ROOT/.data/tools/slang-pkg/slangc.exe" ]]; then
   echo "Brak kompilatora Slang: .data/tools/slang-pkg/slangc.exe" >&2
   echo "Pobierz: bash $SRC/scripts-common/packman/packman install -l ... rtx-remix-slang slang-2025.10.4-39-g496fab196-win64-remix" >&2
   exit 1
