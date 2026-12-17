@@ -166,7 +166,8 @@ A start-up that only renders 2 frames does not reach the phase in which the cras
 rate of about 1 % per start-up, 300 runs per configuration cannot separate the configurations
 statistically: 1 of 300 against 0 of 300 is not significant. The serialised and NVIDIA-ICD-only
 results therefore neither confirm nor exclude these ingredients. Across all runs on 17 Dec the
-signature appeared 8 times, in three application states: concurrent pipeline creation, a single
+signature appeared 7 times (cores 353778, 239247, 273460, 303570, 399084, 716734,
+758292), in three application states: concurrent pipeline creation, a single
 pipeline creation, and NGX initialisation with no application thread in Vulkan.
 
 ## What was ruled out on the application side
