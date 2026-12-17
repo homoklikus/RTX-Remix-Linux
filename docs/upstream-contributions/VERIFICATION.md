@@ -119,3 +119,19 @@ KDE Plasma Wayland + XWayland, native Vulkan runtime built from
 | Native NGX/DLSS | Official SDK + Linux feature libs v310.9.16; SR/RR available and distinct images; FG library loads but presentation not integrated (frames_generated=0); DLSS-NR/Reflex/NRC/RTXIO/Aftermath/XeSS unavailable with concrete reasons in UI/report. |
 | Toolkit AI/GPU status | `tools/tests/ai_settings_test.py` PASS (GPU detection, statuses, settings persistence, runtime mapping, PL/EN, panel, bridge). l10n audit: 0 missing Toolkit strings, 98.2% total. |
 | Regression | POSIX 155/155; offscreen 20/20 identical + validation 0 errors; HdRemix plugin PASS; Toolkit integration/scene/backends/ComfyUI/REST/MCP/USDG assets PASS (one transient Kit startup crash in libnvidia-glcore on first integration launch, clean rerun PASS; scene alpha thresholds recalibrated for native NRD/DLSS output). |
+
+## Stage 5 verification (2026-12-17)
+
+Current upstream checked: `origin/main = 0c86b585` (2026-12-17). Every patch was run
+through `git apply --check` (and `--check -R`, `--3way`) in a clean worktree.
+
+| Item | Status in this environment |
+| --- | --- |
+| `0014` / issue-19 (RTXDI reprojection confidence read/write race) | Port commit `b63add38` (`sources/dxvk-remix`). Executed on Linux: 20 offscreen renders per configuration with a fixed frame time, before and after the fix. The `m_reprojectionConfidence` raw buffer is bit-identical across runs after the fix (it varied before). The NRD orbit run went from 8.2 % to 1.7 % varying pixels and from 0.0108 to 0.0021 per-pixel std. RR configurations were already deterministic and are unchanged. Patch applies to `0c86b585`. Windows: not built; uses only existing `copyImage`/binding APIs. Draft; awaiting review. |
+| `0005` (texture manager async runners) | **Superseded upstream** by `d4181f42` (2026-12-15, `RtxTextureManager::onDestroy()` deletes both runners). Should not be submitted. |
+| `0003` (`enable_rtxio=false`) | Still needed. Does not apply to `0c86b585` because `~RtxTextureManager` became `onDestroy()` in `d4181f42` (context conflict). Must be refreshed before any submission. |
+| `0004` (FileWatch / AssetDataManager order) | Applies. Upstream `b5376509` (2026-12-16) changed the `FileWatch` thread lifecycle. The destruction-order defect must be re-verified on the new code before submission. |
+| `0001`, `0002`, `0006`–`0013` | Apply unchanged to `0c86b585`; the defects are still present. |
+| issue-14 (NRDContext destructor) | Still present in `0c86b585` (destructor unchanged since `a3379f90`). |
+| NRC training-iteration heuristic | `calculateNumTrainingIterations()` (upstream, `e1b727c9`) returns 0 below 8192 smoothed records. Only the independent Linux NRC library was changed (minimum 1 iteration, `1a75aa33`). Not proposed as an upstream patch: at typical resolutions there are enough records and the effect on Windows has not been measured. |
+| Not yet attributed | `libnvidia-eglcore`/`glcore` start-up crashes, the `ld.so` `.fini_array` crash with `libNRD.so`, and the in-process Monado shutdown crash. These are documented in `docs/audyt-bledow-upstream.md` §7.3–7.4 and are **not** claimed to be driver bugs. |
