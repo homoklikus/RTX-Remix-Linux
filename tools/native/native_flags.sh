@@ -16,7 +16,13 @@
 _NATIVE_FLAGS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 USD_CONFIG_INC="$_NATIVE_FLAGS_DIR/usd-config"
 NATIVE_ARCH="${NATIVE_ARCH:-x86-64-v2}"
-NATIVE_ARCH_FLAGS=(-march="$NATIVE_ARCH" -mtune=generic)
+# -ffp-contract=off: no fused multiply-add contraction of separate * and +. With FMA
+# (x86-64-v3, native, AVX-512) GCC contracts by default and the CPU-side math
+# (matrices, transforms, light data) rounds differently, which changed the offscreen
+# render by up to 7/255 against the stage-3 references (built with -mavx512f). Without
+# contraction the result no longer depends on NATIVE_ARCH (verified bit-identical for
+# AVX-512 and x86-64-v2 builds) and matches the MSVC default (/fp:precise, no contraction).
+NATIVE_ARCH_FLAGS=(-march="$NATIVE_ARCH" -mtune=generic -ffp-contract=off)
 NATIVE_PORT_WARN_FLAGS=(-Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Wno-sign-compare)
 # Informacja debugowa jest wydzielana do pliku .debug (objcopy) po linkowaniu.
 NATIVE_SPLIT_DEBUG="${NATIVE_SPLIT_DEBUG:-1}"
