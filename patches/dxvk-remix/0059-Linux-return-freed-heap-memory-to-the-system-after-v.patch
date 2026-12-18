@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Fri, 18 Dec 2026 00:50:03 +0100
+Subject: [PATCH 59/62] Linux: return freed heap memory to the system after
+ vkDestroyDevice (malloc_trim)
+
+Repeated device lifecycles kept 140-300 MB of freed memory in glibc thread arenas,
+left by the driver's pipeline compiler threads. malloc_trim(0) after vkDestroyDevice
+returns it (lifecycle test: RSS 1024 -> 729 MB after 100 cycles). Allocated memory is
+not affected; the driver's own retention (~0.3-1.7 MB per device) remains.
+---
+ src/vulkan/vulkan_loader.cpp | 13 ++++++++++++-
+ 1 file changed, 12 insertions(+), 1 deletion(-)
+
+diff --git a/src/vulkan/vulkan_loader.cpp b/src/vulkan/vulkan_loader.cpp
+index faa5155f..b7c5c352 100644
+--- a/src/vulkan/vulkan_loader.cpp
++++ b/src/vulkan/vulkan_loader.cpp
+@@ -1,5 +1,9 @@
+ #include "vulkan_loader.h"
+ 
++#ifndef _WIN32
++#include <malloc.h>
++#endif
++
+ namespace dxvk::vk {
+ 
+   static const PFN_vkGetInstanceProcAddr GetInstanceProcAddr = vkGetInstanceProcAddr;
+@@ -44,8 +48,15 @@ namespace dxvk::vk {
+   DeviceFn::DeviceFn(bool owned, VkInstance instance, VkDevice device)
+   : DeviceLoader(owned, instance, device) { }
+   DeviceFn::~DeviceFn() {
+-    if (m_owned)
++    if (m_owned) {
+       this->vkDestroyDevice(m_device, nullptr);
++#ifndef _WIN32
++      // Linux port: the driver's pipeline compiler threads leave hundreds of MB of freed memory
++      // in glibc's per-thread arenas; return it to the system once the device is gone
++      // (docs/pamiec-cyklu-zycia-etap5.md). Memory that is still allocated is not affected.
++      malloc_trim(0);
++#endif
++    }
+   }
+   
+ }
+\ No newline at end of file

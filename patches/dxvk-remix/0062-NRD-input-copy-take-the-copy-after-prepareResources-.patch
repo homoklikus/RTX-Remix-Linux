@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Fri, 18 Dec 2026 12:14:14 +0100
+Subject: [PATCH 62/62] NRD input copy: take the copy after prepareResources (a
+ resolution change there destroyed it; null image in updateAdaptiveScaling)
+
+---
+ src/dxvk/rtx_render/rtx_nrd_context.cpp | 19 +++++++++++--------
+ 1 file changed, 11 insertions(+), 8 deletions(-)
+
+diff --git a/src/dxvk/rtx_render/rtx_nrd_context.cpp b/src/dxvk/rtx_render/rtx_nrd_context.cpp
+index 2a0acb68..a6b01b48 100644
+--- a/src/dxvk/rtx_render/rtx_nrd_context.cpp
++++ b/src/dxvk/rtx_render/rtx_nrd_context.cpp
+@@ -737,8 +737,18 @@ namespace dxvk {
+     // specular one of the direct-light denoiser) while writing the output in the same dispatch,
+     // so the result depends on GPU thread scheduling. RTX_NRD_COPY_INPUT=1 gives NRD a copy of
+     // each aliased input taken before the dispatches.
+-    static const bool copyInput = env::getEnvVar("RTX_NRD_COPY_INPUT") == "1";
+     DxvkDenoise::Input inputs = inputsArg;
++
++    m_settings.m_resetHistory |= inputs.reset;
++
++    ScopedGpuProfileZone(ctx, "NRD");
++    static_cast<RtxContext*>(ctx.ptr())->setFramePassStage(RtxFramePassStage::NRD);
++
++    prepareResources(ctx, rtOutput);
++
++    // After prepareResources: a resolution change there calls destroyResources(), which also
++    // releases the input copies.
++    static const bool copyInput = env::getEnvVar("RTX_NRD_COPY_INPUT") == "1";
+     if (copyInput && m_settings.m_denoiserDesc.denoiser != nrd::Denoiser::REFERENCE) {
+       const Resources::Resource* src[2] = { inputsArg.diffuse_hitT, inputsArg.specular_hitT };
+       const Resources::Resource* dst[2] = { outputs.diffuse_hitT, outputs.specular_hitT };
+@@ -759,13 +769,6 @@ namespace dxvk {
+       }
+     }
+ 
+-    m_settings.m_resetHistory |= inputs.reset;
+-
+-    ScopedGpuProfileZone(ctx, "NRD");
+-    static_cast<RtxContext*>(ctx.ptr())->setFramePassStage(RtxFramePassStage::NRD);
+-
+-    prepareResources(ctx, rtOutput);
+-
+     updateNRDSettings(sceneManager, inputs, rtOutput);
+ 
+     std::vector<Rc<DxvkImageView>> pInputs, pOutputs;

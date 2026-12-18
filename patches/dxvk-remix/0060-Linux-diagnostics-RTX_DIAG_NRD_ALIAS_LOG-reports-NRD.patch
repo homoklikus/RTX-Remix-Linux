@@ -1,0 +1,74 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Fri, 18 Dec 2026 00:51:45 +0100
+Subject: [PATCH 60/62] Linux diagnostics: RTX_DIAG_NRD_ALIAS_LOG reports NRD
+ dispatches that read and write one image
+
+---
+ src/dxvk/rtx_render/rtx_nrd_context.cpp | 32 +++++++++++++++++++++++++
+ 1 file changed, 32 insertions(+)
+
+diff --git a/src/dxvk/rtx_render/rtx_nrd_context.cpp b/src/dxvk/rtx_render/rtx_nrd_context.cpp
+index 4de0625a..9e8a04d4 100644
+--- a/src/dxvk/rtx_render/rtx_nrd_context.cpp
++++ b/src/dxvk/rtx_render/rtx_nrd_context.cpp
+@@ -20,6 +20,8 @@
+ * DEALINGS IN THE SOFTWARE.
+ */
+ #include "rtx_nrd_context.h"
++#include <mutex>
++#include <set>
+ #include "../dxvk_pipeline_lifetime.h"
+ #include "dxvk_device.h"
+ #include "dxvk_scoped_annotation.h"
+@@ -851,6 +853,13 @@ namespace dxvk {
+             cbSlice.buffer()->info().access);
+         }
+ 
++        // Linux diagnostics (RTX_DIAG_NRD_ALIAS_LOG=1): report every dispatch that binds one image
++        // both for reading (sampled) and writing (storage). Remix passes the same texture as NRD's
++        // IN_*_RADIANCE_HITDIST and OUT_*_RADIANCE_HITDIST; a pass that reads neighbouring texels
++        // of an input while writing the output in the same dispatch is a read/write race.
++        static const bool aliasLog = env::getEnvVar("RTX_DIAG_NRD_ALIAS_LOG") == "1";
++        std::vector<std::pair<const DxvkImage*, std::pair<bool, int>>> boundImages;
++
+         // Gather needed resource infos for the pipeline
+         for (size_t i = 0; i < dispatchDesc.resourcesNum; i++) {
+ 
+@@ -863,6 +872,9 @@ namespace dxvk {
+           const Resources::Resource* texture = getTexture(resource, inputs, outputs);
+ 
+           const bool bStorage = resource.descriptorType == nrd::DescriptorType::STORAGE_TEXTURE;
++          if (aliasLog) {
++            boundImages.push_back({ texture->image.ptr(), { bStorage, static_cast<int>(resource.type) } });
++          }
+ 
+           Rc<DxvkImageView> imageView;
+ 
+@@ -896,6 +908,26 @@ namespace dxvk {
+ #endif
+         }
+ 
++        if (aliasLog) {
++          static std::mutex logMutex;
++          static std::set<std::string> reported;
++          for (size_t a = 0; a < boundImages.size(); ++a) {
++            for (size_t b = 0; b < boundImages.size(); ++b) {
++              if (a != b && boundImages[a].first == boundImages[b].first &&
++                  boundImages[a].second.first && !boundImages[b].second.first) {
++                const std::string key = str::format(dispatchDesc.name, " write=", boundImages[a].second.second,
++                                                    " read=", boundImages[b].second.second);
++                std::lock_guard lock(logMutex);
++                if (reported.insert(key).second) {
++                  Logger::warn(str::format("[diag] NRD dispatch '", dispatchDesc.name, "' reads and writes one image: ",
++                                           "write resource type ", boundImages[a].second.second,
++                                           ", read resource type ", boundImages[b].second.second));
++                }
++              }
++            }
++          }
++        }
++
+         barriers.recordCommands(ctx->getCommandList());
+ 
+         ctx->getCommandList()->updateDescriptorSets(descriptorWriteSets.size(), descriptorWriteSets.data());

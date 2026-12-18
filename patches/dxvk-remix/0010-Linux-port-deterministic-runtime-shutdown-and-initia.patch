@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Mon, 14 Dec 2026 18:15:19 +0100
-Subject: [PATCH 10/58] Linux port: deterministic runtime shutdown and
+Subject: [PATCH 10/62] Linux port: deterministic runtime shutdown and
  initialized shader counter
 
 Two bugs blocked rendering and shutdown:

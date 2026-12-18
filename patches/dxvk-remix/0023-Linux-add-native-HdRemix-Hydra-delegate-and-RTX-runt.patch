@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Tue, 15 Dec 2026 08:24:14 +0100
-Subject: [PATCH 23/58] Linux: add native HdRemix Hydra delegate and RTX
+Subject: [PATCH 23/62] Linux: add native HdRemix Hydra delegate and RTX
  runtime API
 
 ---

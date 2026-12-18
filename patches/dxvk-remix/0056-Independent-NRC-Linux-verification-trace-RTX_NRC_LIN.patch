@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Thu, 17 Dec 2026 07:00:58 +0100
-Subject: [PATCH 56/58] Independent NRC (Linux): verification trace
+Subject: [PATCH 56/62] Independent NRC (Linux): verification trace
  (RTX_NRC_LINUX_TRACE)
 
 Per frame: training loss, queries, training records, iterations; every 8 frames the
