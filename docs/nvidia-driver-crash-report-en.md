@@ -348,6 +348,29 @@ Toolkit set); 3 runs ended with SIGSEGV at renderer start-up in a driver-owned t
 passed. A 300-cycle device lifecycle run crashed again at cycle ~250 with the eglcore
 `+0xd5441d` stack (core 824192).
 
+**Start-up comparison (2026-12-18 evening).** Interleaved runs, same machine and driver
+(`tools/diag/startup_backend_compare.sh`):
+
+| Start-up path | Runs | SIGSEGV |
+|---|---|---|
+| Kit + HdRemix, `remix_features` + `scene_features` tests (Kit's OpenGL scene view active) | 27 | 6 |
+| same, DXVK with one pipeline compiler thread (`dxvk.numCompilerThreads = 1`) | 12 | 0 |
+| same, no pipeline prewarm from the state cache (`dxvk.enableStateCache = False`) | 12 | 0 |
+| Kit + HdRemix, `rtx_scene_test` (Kit's OpenGL scene view nearly idle) | 30 | 0 |
+| Kit + Omniverse RTX renderer / Kit + Storm, same test | 15 / 15 | 0 / 0 |
+| HdRemix plugin tests without Kit | 15 | 0 |
+| offscreen renderer start-up (no OpenGL) | 30 | 0 |
+
+All six cores have the known signature (`libnvidia-glcore + 0xe7234b`, once `+0xe7224d`,
+`<- +0xe428fc <- +0xa024d4`, driver-created thread). Each crash happened right after the
+application loaded its pipeline state cache and started 10 compiler threads that create ray
+tracing and compute pipelines, while Kit was rendering its OpenGL scene view in the same process.
+Limiting that start-up compilation (one thread, or no prewarm) gave 0 crashes in 24 runs against
+6 in 27 (one-sided Fisher exact p = 0.016). Together with the reproducer, where the
+`libnvidia-gpucomp` livelock appeared only in configurations that create OpenGL contexts while
+compiling, this points at concurrent OpenGL use and multi-threaded Vulkan pipeline creation in one
+process. We have not identified the mechanism.
+
 ## Host memory retained per device lifecycle by ray tracing pipeline compilation (2026-12-18)
 
 A separate issue from the crashes above, found while measuring memory in repeated device

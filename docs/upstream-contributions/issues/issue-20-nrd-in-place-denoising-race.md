@@ -50,5 +50,7 @@ avoids the copy but needs changes in the callers.
   stops aliasing is released at the next dispatch (code path, not exercised by these runs:
   0 releases); when NRD stops being dispatched altogether,
   the copies stay allocated until `destroyResources()` (about 100 MB at 1920x1080).
-* Offscreen regression with the copy on: all scenarios match bit for bit against the new,
-  versioned reference set (`reference-stage6-nrdcopy-v1`); earlier reference sets are kept.
+* Offscreen regression with the copy on: the scenarios without NRD match their earlier reference
+  bit for bit; the NRD configurations, which change with the copy, got a new, versioned
+  statistical reference set (`reference-stage6-nrdcopy-v1`, mean of 20 runs and the run-to-run
+  spread); earlier reference sets are kept.
