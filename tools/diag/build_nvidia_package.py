@@ -69,7 +69,7 @@ if os.path.exists(cls):
 
 # Stage 7: start-up compile-safety study (Kit + HdRemix) and multi-hour Toolkit memory soak.
 for src, dst, names in (
-        (".data/diag/safety-100-20261218", "startup", ["results.tsv", "stats.txt", "hdremix.sha256"]),
+        (".data/diag/safety-100b-20261218", "startup", ["results.tsv", "stats.txt", "hdremix.sha256"]),
         (".data/diag/startup-compare3-20261218", "startup/stage6-comparison", ["results.tsv", "summary.txt"]),
         (".data/diag/stability-startup-20261218", "startup/stability-loop", ["runs.csv", "summary.txt"]),
         (".data/diag/memory-soak-20261218", "memory", ["summary.txt", "soak.txt", "gpu.csv", "environment.txt"])):
