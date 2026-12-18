@@ -273,6 +273,53 @@ pattern, so this is reported only as context: the driver's exit handlers free co
 that running compiler threads still use. It is distinct from the start-up crash above (different
 library, main thread, at exit).
 
+## Interleaved 3 x 2000 run loop (2026-12-18)
+
+Same scene, configuration and frame count in every run (offscreen renderer, 1280x720, 160 frames,
+DLSS-RR, frozen binary `remix_offscreen_render.diag`, driver 620.70.10). The three variants were
+interleaved run by run (default, serial, nvidiaonly, default, ...) so that time-dependent
+conditions (temperature, other load) affect all of them equally. Per run we recorded exit code,
+signal frame, GPU temperature/utilisation/memory/clock before the run, peak process RSS, peak
+process VRAM and peak GPU temperature.
+
+* `default` - default threading (async shader prewarming, deferred RT pipeline operations).
+* `serial` - one compiler thread, no deferred operations (pipelines compiled one at a time).
+* `nvidiaonly` - only the NVIDIA ICD visible to the Vulkan loader.
+
+| variant | runs | failures | driver crash `eglcore+0xd5441d` | `VK_ERROR_DEVICE_LOST` at vkCreateDevice |
+|---|---:|---:|---:|---:|
+| default | 2000 | 2 | 1 | 1 |
+| serial | 2000 | 1 | 0 | 1 |
+| nvidiaonly | 2000 | 5 | 4 | 1 |
+
+Failure rate (95 % Clopper-Pearson): default 0.10 % (0.01-0.36), serial 0.05 % (0.00-0.28),
+nvidiaonly 0.25 % (0.08-0.58). Two-sided Fisher exact tests: default vs nvidiaonly p = 0.45,
+default vs serial p = 1.0, nvidiaonly vs serial p = 0.22. **No variant differs significantly
+from another.** Counting only the driver crash (5 of 6000 runs), its rate is about 0.08 % per
+run; telling a 0.1 % rate from zero needs about 2000 runs per variant, telling it from half of
+that needs about 23 000 runs per variant (alpha 0.05, power 0.8), which we do not consider
+practical with a full renderer. The faster context below is preferable for such counts.
+
+Two failure classes, not one:
+
+1. **Driver crash** (5 runs): SIGSEGV/SIGABRT with frame 0 at `libnvidia-eglcore.so.620.70.10 +
+   0xd5441d`, while an RT pipeline is being compiled by `vkCreateRayTracingPipelinesKHR`
+   (application frame `DxvkRaytracingPipeline::createPipeline`, called from the asynchronous
+   shader prewarming worker) during process shutdown. Peak RSS 1.76 GB, peak VRAM 203-247 MiB,
+   GPU temperature 44-48 C, i.e. ordinary conditions; the crashes are spread over the whole
+   8.5 hours (02:30, 03:17, 05:43, 07:22, 08:26).
+2. **`VK_ERROR_DEVICE_LOST` from vkCreateDevice** (3 runs, one per variant): the process stalled
+   for 60-71 s before device creation failed; RSS stayed at 0.22-0.24 GB, no rendering had
+   started. One occurrence per variant suggests a system-level event (another GPU client, power
+   management) rather than an effect of the variant; we have no evidence either way and report it
+   separately.
+
+The same `eglcore+0xd5441d` frame occurs in our device lifecycle test (create device, render a few
+frames, destroy, repeat) when a device is destroyed while prewarm compilation is running: it
+occurred again at cycle ~20 of a 300-cycle run on 2026-12-18 (core 623933; backtrace
+`ioctl <- eglcore ... <- vkCreateRayTracingPipelinesKHR <- DxvkRaytracingPipeline::createPipeline
+<- compilePipeline`). This is a much faster way to reproduce it than the full render loop.
+
 ## Other driver observations from the same project (for information)
 
 1. **VK_NV_memory_decompression with invalid input.** Passing a GDeflate page whose payload was

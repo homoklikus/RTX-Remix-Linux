@@ -25,6 +25,7 @@
 #include <cstring>
 #include <dirent.h>
 #include <fstream>
+#include <dlfcn.h>
 #include <malloc.h>
 #include <map>
 #include <sstream>
@@ -140,6 +141,14 @@ void logMemoryDetail(const char* tag, int cycle) {
     std::printf(" rss_%s_kb=%ld privdirty_%s_kb=%ld", k.c_str(), v, k.c_str(), privDirtyByClass[k]);
   }
   std::printf("\n");
+  // With the LD_PRELOAD allocation tracker (tools/diag/alloc_tracker.cpp) loaded, write its
+  // live-allocation call stacks for this sample.
+  using DumpFn = void (*)(const char*);
+  if (auto dump = reinterpret_cast<DumpFn>(dlsym(RTLD_DEFAULT, "alloc_tracker_dump"))) {
+    char name[64];
+    std::snprintf(name, sizeof(name), "%s-%04d", tag, cycle + 1);
+    dump(name);
+  }
   if (envFlag("LIFECYCLE_MALLOC_TRIM")) {
     const long before = readVmRssKb();
     malloc_trim(0);
