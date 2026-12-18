@@ -355,6 +355,9 @@ Sprawdzenie: `tools/patches/apply_packman_patches.py --check --strict`.
 
 ## 13. Znane blokady i ograniczenia
 
+> Stan z etapu I. Punkty 1 i 2 zostały rozwiązane natywnymi bibliotekami (`HdRemix.so`, `usdg.so`,
+> `RemixCategories.so`). Aktualna lista funkcji niedostępnych na Linuksie: `docs/etap-6.md` §8.
+
 1. **HdRemix (renderer viewportu 3D)** — pakiet `rtx-remix-hdremix` zawiera
    wyłącznie biblioteki Windows (`HdRemix.dll`, `d3d9*.dll`, DLSS). Obejście:
    backend `storm` (działa) lub `rtx` po dodaniu `omni.hydra.rtx`. Port
@@ -375,7 +378,7 @@ Sprawdzenie: `tools/patches/apply_packman_patches.py --check --strict`.
 | Start aplikacji headless | `app ready`, 0 błędów |
 | Pełne GUI (okno) | działa, ekran startowy i lista projektów |
 | Viewport 3D (Storm) | działa, render scen i modeli |
-| Viewport HdRemix | zablokowany (sekcja 13.1), wybór backendu gotowy |
+| Viewport HdRemix | **działa** natywnie (`HdRemix.so`, etapy III–VI); rzadkie awarie sterownika przy starcie, zob. `docs/etap-6.md` §6 |
 | Schematy USD (`ParticleSystemAPI`) | działają |
 | Zaznaczanie i manipulatory | działają |
 | Import modeli (FBX→USD) | działa |
@@ -395,7 +398,7 @@ Sprawdzenie: `tools/patches/apply_packman_patches.py --check --strict`.
 | Natywny USDG | **działa** (`usdg.so`, format `usdg` + resolver; własny pakiet 83,9 MB, odczyt i SHA-256 zweryfikowane) |
 | Natywny rdzeń dxvk-remix | **191 modułów kompiluje się natywnie, 0 błędów**; shadery RTX z oryginalnego Slang NVIDIA |
 | Natywna inicjalizacja Vulkan | **działa** — RTX 5090, `VkDevice` + kolejka, `dlopen(RTLD_NOW)` OK |
-| Natywny renderer RTX / HdRemix.so | w toku — linkowanie USD/NRC/dxso i WSI; patrz `docs/etap-iii.md` |
+| Natywny renderer RTX / HdRemix.so | **działa** — runtime, NRD, DLSS SR/RR/FG, niezależny NRC (FP32 i rdzenie Tensor); pełne porównanie z Windows: `docs/etap-6.md` §8 |
 
 ## 15. Odtworzenie środowiska
 

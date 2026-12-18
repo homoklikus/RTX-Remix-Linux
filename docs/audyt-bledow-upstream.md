@@ -824,3 +824,26 @@ przebiegów), a nie bitowy. Liczby są w raporcie etapu 5.
 | 0005 | zbędny: upstream naprawił cykl w `d4181f42` (przyczyna konfliktu w `dxvk_device.cpp`/`rtx_texture_manager.h`) |
 
 Nic nie opublikowano. Wszystkie szkice czekają na decyzję użytkownika.
+
+## 8. Aktualizacja etapu 6 (2026-12-18)
+
+### 8.1. Kod NVIDIA RTX Remix
+
+| Znalezisko | Miejsce | Skutek | Poprawka | Pewność |
+|---|---|---|---|---|
+| Presety graficzne podmieniają wybrany przez użytkownika integrator Importance Sampled na SHaRC | `rtx_options.cpp`, `applyIndirectPreset` | przy każdym presecie innym niż Custom tryb `rtx.integrateIndirectMode = 0` (tryb referencyjny) daje SHaRC bez komunikatu; w naszych badaniach kolumny „IS” były SHaRC | `2f996f55` (IS zostaje jak ReSTIR GI), szkic `issue-21` + łatka `0016`, nakłada się na `0c86b585` | wysoka, że zachodzi; średnia, że jest niezamierzone |
+| NRD w miejscu (7.8) | `rtx_nrd_context.cpp` | jak w 7.8 | kopia domyślnie od `f8658749` (`RTX_NRD_COPY_INPUT=0` wyłącza), łatka `0015` odświeżona | wysoka |
+
+### 8.2. Sterownik NVIDIA (kod zamknięty)
+
+| Znalezisko | Dowód | Pewność przypisania |
+|---|---|---|
+| Pamięć przydzielana przy kompilacji pipeline'ów RT nie wraca po `vkDestroyDevice`; +6,4 MB na cykl urządzenia | reproduktor wyłącznie Vulkan, bez DXVK i Remix (`tools/native/tests/rt_pipeline_leak_repro.cpp`), 1000 cykli: RSS 332 MB → 6,57 GB, żywe alokacje pod `vkCreateRayTracingPipelinesKHR` (`libcuda`, `libnvidia-rtcore`, `libnvidia-eglcore`); bez ponownego tworzenia urządzenia brak wzrostu żywych alokacji; walidacja bez komunikatów | wysoka (minimalny reproduktor, brak kodu aplikacji poza wywołaniami Vulkan) |
+| Livelock w `libnvidia-gpucomp` (cykliczna lista) przy kompilacji z kontekstami OpenGL | 2 zawieszenia w 1500 przebiegach `driver_init_stress`, tylko w konfiguracjach z GL; wszystkie wątki kompilatora pod tymi samymi adresami co w livelocku z 16.12 | średnia (sygnatura powtarzalna, częstość niska) |
+
+### 8.3. Niedeterminizm RTXDI (7.6) — nie odtworzono
+
+164 przebiegi z 18.12 (binarka etapu 5 i etapu 6, reuse wyłączony i włączony, 2, 4 i 40 klatek,
+5 wariantów próbkowania) dały identyczne bufory rezerwuarów, oświetlenie bezpośrednie i obraz
+końcowy. Ta sama binarka i konfiguracja 17.12 dawała 7 różnych obrazów na 12. Przyczyny w kodzie
+nie wskazano. Pozycja pozostaje w 7.6 jako nieodtwarzalna. Łatki nie zaproponowano.

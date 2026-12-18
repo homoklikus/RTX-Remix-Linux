@@ -243,6 +243,14 @@ linked list whose predicate never matches (`+0x17f882e` calls `*0x8(%rbp)` on ea
 predicate at `+0x34b6220` is `cmp $0x2e,%edi`), i.e. a list that has become cyclic. A core
 (`gcore`, 1.1 GB) is kept locally; it is not attached.
 
+The same livelock appeared twice more on 2026-12-18 in a 6 x 250 run of the reproducer, both in
+configurations that also create OpenGL contexts while compiling: `--gl` (run 186 of 250) and
+`--devices 2 --parallel-devices --ngx --gl` (run 232 of 250). In both all compiler threads (8 and
+16) sit in `libnvidia-gpucomp` at the same two addresses (`+0x34b6220` / `+0x34b6223` and
+`+0x17f882e`, computed from the `gdb` thread stacks taken when the run timed out). The four
+configurations without OpenGL contexts (base, two devices, deferred operations, device loops)
+had 0 hangs and 0 signals in 250 runs each.
+
 Reproduce:
 
 ```

@@ -1,5 +1,12 @@
 # Niezależny NRC (Linux): koszt, jakość i optymalizacje (etap 5, §7)
 
+> **Korekta (etap 6, 18.12).** Kolumny i wnioski oznaczone w tym dokumencie jako „IS” dotyczą
+> w rzeczywistości SHaRC. Badanie używało presetu graficznego innego niż Custom, a
+> `applyIndirectPreset` podmieniał wtedy Importance Sampled na SHaRC (zachowanie upstream, poprawka
+> `2f996f55`, szkic `issue-21`). Ten sam preset nadpisywał też `rtx.pathMaxBounces` z `rtx.conf`.
+> Powtórzone badanie z presetem Custom i prawdziwym IS: `docs/etap-6.md` §3.2. Liczby NRC,
+> ReSTIR GI i SHaRC z tego dokumentu dotyczą ustawień presetu, a nie ustawień z `rtx.conf`.
+
 Badanie niezależnej implementacji NRC (`rtx_render/rtx_nrc_linux.cpp`, shadery `rtx_render/nrc_linux/`)
 w pełnym rendererze Remix, w porównaniu z Importance Sampling (IS), ReSTIR GI i SHaRC. Implementacja
 bazowa nie została zmieniona; wszystkie warianty w tym dokumencie są pomiarami albo prototypami poza

@@ -2,12 +2,18 @@
 # Stage 6, section 6: interleaved start-up comparison of the paths that create the RTX Remix
 # runtime, to see where the driver crash at HdRemix start-up (glcore +0xe7234b) occurs.
 #   kit_remix     Toolkit (Kit) headless, HdRemix delegate, rtx_scene_test.py
+#   kit_features  Toolkit (Kit) headless, HdRemix delegate, remix_features + scene_features tests
+#                 (the tests in which the 3 crashes of 2026-12-18 happened)
+#   kit_features_1thr     as kit_features, DXVK with one pipeline compiler thread
+#   kit_features_nocache  as kit_features, DXVK state cache off (no pipeline prewarm at start-up)
+#                 (both through DXVK_CONFIG_FILE, which the Toolkit keeps when it is set; the
+#                 Toolkit's own dxvk.conf only sets dxvk.enableAftermath = True, kept here)
 #   kit_rtx       Toolkit (Kit) headless, Omniverse RTX renderer, same test (no Remix runtime)
 #   kit_storm     Toolkit (Kit) headless, Storm (OpenGL), same test (no Remix runtime)
 #   plugin        HdRemix plugin tests without Kit (tools/native/run_hdremix_plugin_tests.sh)
 #   offscreen     offscreen renderer start-up without Kit (offscreen_startup_crash_loop.sh default)
 # Run i of every variant before run i+1. Per run: exit code, duration, signal, and the faulting
-# module of a new systemd-coredump entry (if any). Resumable (runs in results.tsv are skipped).
+# module of a new systemd-coredump entry of a process under the project directory (if any). Resumable (runs in results.tsv are skipped).
 # Usage: tools/diag/startup_backend_compare.sh <out> <runs> [variants...]
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
@@ -26,6 +32,11 @@ for i in $(seq 1 "$RUNS"); do
     before="$(last_core)"; t0=$(date +%s)
     case "$v" in
       kit_remix) TOOLKIT_REGRESSION_OUT="$w" TEST_TIMEOUT=600 "$ROOT/tools/tests/run_toolkit_regression.sh" rtx_remix > "$w/driver.log" 2>&1 ;;
+      kit_features) TOOLKIT_REGRESSION_OUT="$w" TEST_TIMEOUT=600 "$ROOT/tools/tests/run_toolkit_regression.sh" remix_features scene_features > "$w/driver.log" 2>&1 ;;
+      kit_features_1thr|kit_features_nocache)
+        conf="$w/dxvk.conf"; echo "dxvk.enableAftermath = True" > "$conf"
+        if [[ "$v" == kit_features_1thr ]]; then echo "dxvk.numCompilerThreads = 1" >> "$conf"; else echo "dxvk.enableStateCache = False" >> "$conf"; fi
+        DXVK_CONFIG_FILE="$conf" TOOLKIT_REGRESSION_OUT="$w" TEST_TIMEOUT=600 "$ROOT/tools/tests/run_toolkit_regression.sh" remix_features scene_features > "$w/driver.log" 2>&1 ;;
       kit_rtx)   TOOLKIT_REGRESSION_OUT="$w" TEST_TIMEOUT=600 "$ROOT/tools/tests/run_toolkit_regression.sh" rtx_rtx > "$w/driver.log" 2>&1 ;;
       kit_storm) TOOLKIT_REGRESSION_OUT="$w" TEST_TIMEOUT=600 "$ROOT/tools/tests/run_toolkit_regression.sh" rtx_storm > "$w/driver.log" 2>&1 ;;
       plugin)    RTX_TEST_RUN_DIR="$w" timeout 900 "$ROOT/tools/native/run_hdremix_plugin_tests.sh" > "$w/driver.log" 2>&1 ;;
@@ -40,7 +51,7 @@ for i in $(seq 1 "$RUNS"); do
       rc="$(awk -F'\t' 'NR==2{print $3}' "$w/results.tsv")"
     fi
     after="$(last_core)"; core="-"
-    if [[ -n "$after" && "$after" != "$before" ]]; then
+    if [[ -n "$after" && "$after" != "$before" ]] && coredumpctl info --no-pager "$after" 2>/dev/null | grep -q "Executable: $ROOT/"; then
       core="$(coredumpctl info --no-pager "$after" 2>/dev/null | awk '/Command Line|Signal:/{print}' | tr '\n' ' ' | cut -c1-200)"
       coredumpctl info --no-pager "$after" > "$w/coredump-info.txt" 2>&1
     fi
