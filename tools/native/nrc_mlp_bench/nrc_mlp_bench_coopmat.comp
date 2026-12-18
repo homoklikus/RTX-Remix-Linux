@@ -1,0 +1,83 @@
+#version 460
+// NRC MLP microbenchmark, Tensor Core variant: VK_KHR_cooperative_matrix, fp16 operands,
+// fp32 accumulation, 16x16x16 tiles. 64 samples per work group of 4 subgroups (32 threads);
+// subgroup s computes rows 16s..16s+15 (samples) x 64 neurons of every layer.
+// Same network and weight layout as the fp32 variant; weights converted to fp16 on the host,
+// biases kept fp32 (replicated to 16 rows so they can be loaded as the accumulator).
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0, std430) readonly buffer In { float inputs[]; };
+layout(set = 0, binding = 3, std430) readonly buffer WH { float16_t wh[]; };   // fp16 weights, W[in][out]
+layout(set = 0, binding = 4, std430) readonly buffer BR { float br[]; };       // biases, [layer][16][64]
+layout(set = 0, binding = 2, std430) writeonly buffer Out { float outputs[]; };
+layout(push_constant) uniform P { uint n; } pc;
+
+const uint L0 = 0u, L1 = 4096u, L2 = 8192u, L3 = 12288u;   // fp16 weight offsets (layer 3: 64 x 16)
+const uint STRIDE = 72u;                                     // shared row stride (halfs)
+
+shared float16_t sA[64 * 72];
+shared float16_t sB[64 * 72];
+shared float sOut[64 * 16];
+
+#define CM_A coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA>
+#define CM_B coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB>
+#define CM_C coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>
+#define CM_CH coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>
+
+void layer64(uint sg, uint wOff, uint layer, bool fromA) {
+  for (uint nt = 0u; nt < 4u; ++nt) {
+    CM_C c;
+    coopMatLoad(c, br, layer * 1024u + nt * 16u, 64u, gl_CooperativeMatrixLayoutRowMajor);
+    for (uint kt = 0u; kt < 4u; ++kt) {
+      CM_A a;
+      if (fromA) coopMatLoad(a, sA, sg * 16u * STRIDE + kt * 16u, STRIDE, gl_CooperativeMatrixLayoutRowMajor);
+      else       coopMatLoad(a, sB, sg * 16u * STRIDE + kt * 16u, STRIDE, gl_CooperativeMatrixLayoutRowMajor);
+      CM_B b;
+      coopMatLoad(b, wh, wOff + kt * 16u * 64u + nt * 16u, 64u, gl_CooperativeMatrixLayoutRowMajor);
+      c = coopMatMulAdd(a, b, c);
+    }
+    for (int i = 0; i < c.length(); ++i) c[i] = max(c[i], 0.0);
+    CM_CH ch = CM_CH(c);
+    if (fromA) coopMatStore(ch, sB, sg * 16u * STRIDE + nt * 16u, STRIDE, gl_CooperativeMatrixLayoutRowMajor);
+    else       coopMatStore(ch, sA, sg * 16u * STRIDE + nt * 16u, STRIDE, gl_CooperativeMatrixLayoutRowMajor);
+  }
+}
+
+void main() {
+  uint t = gl_LocalInvocationID.x;
+  uint sg = t / 32u;
+  uint base = gl_WorkGroupID.x * 64u;
+  // load 64 samples x 64 inputs as fp16 (128 threads, 32 values each)
+  for (uint j = t; j < 64u * 64u; j += 128u) {
+    uint s = j / 64u, k = j % 64u;
+    uint q = base + s;
+    sA[s * STRIDE + k] = float16_t(q < pc.n ? inputs[q * 64u + k] : 0.0);
+  }
+  barrier();
+  layer64(sg, L0, 0u, true);  barrier();
+  layer64(sg, L1, 1u, false); barrier();
+  layer64(sg, L2, 2u, true);  barrier();
+  // output layer: 64 -> 16 (3 used), reads sB
+  {
+    CM_C c;
+    coopMatLoad(c, br, 3u * 1024u, 64u, gl_CooperativeMatrixLayoutRowMajor);
+    for (uint kt = 0u; kt < 4u; ++kt) {
+      CM_A a;
+      coopMatLoad(a, sB, sg * 16u * STRIDE + kt * 16u, STRIDE, gl_CooperativeMatrixLayoutRowMajor);
+      CM_B b;
+      coopMatLoad(b, wh, L3 + kt * 16u * 16u, 16u, gl_CooperativeMatrixLayoutRowMajor);
+      c = coopMatMulAdd(a, b, c);
+    }
+    coopMatStore(c, sOut, sg * 16u * 16u, 16u, gl_CooperativeMatrixLayoutRowMajor);
+  }
+  barrier();
+  if (t < 64u) {
+    uint q = base + t;
+    if (q < pc.n) {
+      outputs[q * 3u] = sOut[t * 16u]; outputs[q * 3u + 1u] = sOut[t * 16u + 1u]; outputs[q * 3u + 2u] = sOut[t * 16u + 2u];
+    }
+  }
+}

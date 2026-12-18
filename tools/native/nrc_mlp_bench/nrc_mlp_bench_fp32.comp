@@ -1,0 +1,55 @@
+#version 460
+// NRC MLP microbenchmark, baseline: the fp32 shared-memory layer scheme of
+// rtx_render/nrc_linux (NRC_LAYER): 64 samples per work group, thread t computes neuron t.
+// Input: 64 features per sample (already encoded), 3 hidden layers of 64 (ReLU), output 3.
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0, std430) readonly buffer In { float inputs[]; };
+layout(set = 0, binding = 1, std430) readonly buffer W { float w[]; };      // fp32 weights
+layout(set = 0, binding = 2, std430) writeonly buffer Out { float outputs[]; };
+layout(push_constant) uniform P { uint n; } pc;
+
+// weight layout (per layer): W[in][out] row-major, then bias[out]
+const uint L0 = 0u, B0 = 4096u, L1 = 4160u, B1 = 8256u, L2 = 8320u, B2 = 12416u, L3 = 12480u, B3 = 12480u + 64u * 16u;
+
+shared vec4 sA[64][17];
+shared vec4 sB[64][17];
+
+#define LAYER(inBuf, outBuf, wOff, bOff)                                    \
+  {                                                                         \
+    vec4 wr[16];                                                            \
+    for (uint k = 0u; k < 16u; ++k)                                         \
+      wr[k] = vec4(w[(wOff) + (4u * k) * 64u + t], w[(wOff) + (4u * k + 1u) * 64u + t], \
+                   w[(wOff) + (4u * k + 2u) * 64u + t], w[(wOff) + (4u * k + 3u) * 64u + t]); \
+    float b = w[(bOff) + t];                                                \
+    for (uint s = 0u; s < 64u; ++s) {                                       \
+      float acc = b;                                                        \
+      for (uint k = 0u; k < 16u; ++k) acc += dot(inBuf[s][k], wr[k]);       \
+      outBuf[s][t >> 2][t & 3u] = max(acc, 0.0);                            \
+    }                                                                       \
+  }
+
+void main() {
+  uint t = gl_LocalInvocationID.x;
+  uint base = gl_WorkGroupID.x * 64u;
+  uint q = base + t;
+  for (uint k = 0u; k < 16u; ++k) {
+    uint i = q * 64u + 4u * k;
+    sA[t][k] = q < pc.n ? vec4(inputs[i], inputs[i + 1u], inputs[i + 2u], inputs[i + 3u]) : vec4(0.0);
+  }
+  sA[t][16] = vec4(0.0);
+  barrier();
+  LAYER(sA, sB, L0, B0)
+  barrier();
+  LAYER(sB, sA, L1, B1)
+  barrier();
+  LAYER(sA, sB, L2, B2)
+  barrier();
+  if (q < pc.n) {
+    vec3 o = vec3(w[B3], w[B3 + 1u], w[B3 + 2u]);
+    for (uint k = 0u; k < 64u; ++k) {
+      float a = sB[t][k >> 2][k & 3u];
+      o += a * vec3(w[L3 + k * 16u], w[L3 + k * 16u + 1u], w[L3 + k * 16u + 2u]);
+    }
+    outputs[q * 3u] = o.x; outputs[q * 3u + 1u] = o.y; outputs[q * 3u + 2u] = o.z;
+  }
+}
