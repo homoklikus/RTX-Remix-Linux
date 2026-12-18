@@ -6,6 +6,8 @@
 #                 (the tests in which the 3 crashes of 2026-12-18 happened)
 #   kit_features_1thr     as kit_features, DXVK with one pipeline compiler thread
 #   kit_features_nocache  as kit_features, DXVK state cache off (no pipeline prewarm at start-up)
+#   kit_safety_<mode>     as kit_features with RTX_HDREMIX_COMPILE_SAFETY=<mode> (always, startup, off;
+#                 stage 7) and HDREMIX_DEBUG_FRAMES=1 (per-frame render times for stutter analysis)
 #                 (both through DXVK_CONFIG_FILE, which the Toolkit keeps when it is set; the
 #                 Toolkit's own dxvk.conf only sets dxvk.enableAftermath = True, kept here)
 #   kit_rtx       Toolkit (Kit) headless, Omniverse RTX renderer, same test (no Remix runtime)
@@ -37,6 +39,9 @@ for i in $(seq 1 "$RUNS"); do
         conf="$w/dxvk.conf"; echo "dxvk.enableAftermath = True" > "$conf"
         if [[ "$v" == kit_features_1thr ]]; then echo "dxvk.numCompilerThreads = 1" >> "$conf"; else echo "dxvk.enableStateCache = False" >> "$conf"; fi
         DXVK_CONFIG_FILE="$conf" TOOLKIT_REGRESSION_OUT="$w" TEST_TIMEOUT=600 "$ROOT/tools/tests/run_toolkit_regression.sh" remix_features scene_features > "$w/driver.log" 2>&1 ;;
+      kit_safety_always|kit_safety_startup|kit_safety_off)
+        RTX_HDREMIX_COMPILE_SAFETY="${v#kit_safety_}" HDREMIX_DEBUG_FRAMES=1 TOOLKIT_REGRESSION_OUT="$w" TEST_TIMEOUT=600 \
+          "$ROOT/tools/tests/run_toolkit_regression.sh" remix_features scene_features > "$w/driver.log" 2>&1 ;;
       kit_rtx)   TOOLKIT_REGRESSION_OUT="$w" TEST_TIMEOUT=600 "$ROOT/tools/tests/run_toolkit_regression.sh" rtx_rtx > "$w/driver.log" 2>&1 ;;
       kit_storm) TOOLKIT_REGRESSION_OUT="$w" TEST_TIMEOUT=600 "$ROOT/tools/tests/run_toolkit_regression.sh" rtx_storm > "$w/driver.log" 2>&1 ;;
       plugin)    RTX_TEST_RUN_DIR="$w" timeout 900 "$ROOT/tools/native/run_hdremix_plugin_tests.sh" > "$w/driver.log" 2>&1 ;;

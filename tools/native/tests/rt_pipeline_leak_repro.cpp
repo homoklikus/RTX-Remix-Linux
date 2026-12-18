@@ -133,9 +133,17 @@ struct Features {
   VkPhysicalDeviceOpacityMicromapFeaturesEXT omm = vks<VkPhysicalDeviceOpacityMicromapFeaturesEXT>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_OPACITY_MICROMAP_FEATURES_EXT);
   VkPhysicalDeviceRayTracingInvocationReorderFeaturesNV ser = vks<VkPhysicalDeviceRayTracingInvocationReorderFeaturesNV>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_INVOCATION_REORDER_FEATURES_NV);
   VkPhysicalDeviceShaderAtomicFloatFeaturesEXT af = vks<VkPhysicalDeviceShaderAtomicFloatFeaturesEXT>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT);
-  void chain() {
-    core.pNext = &v11; v11.pNext = &v12; v12.pNext = &v13; v13.pNext = &as; as.pNext = &rt; rt.pNext = &rq;
-    rq.pNext = &omm; omm.pNext = &ser; ser.pNext = &af; af.pNext = nullptr;
+  // Only structures of enabled extensions are chained (VkDeviceCreateInfo valid usage); the
+  // extensions the recorded pipelines need are checked in createInstance().
+  void chain(const std::vector<const char*>& exts) {
+    auto has = [&](const char* n) { for (auto e : exts) if (!std::strcmp(e, n)) return true; return false; };
+    void** tail = &core.pNext;
+    auto link = [&](auto& st) { *tail = &st; tail = &st.pNext; };
+    link(v11); link(v12); link(v13); link(as); link(rt); link(rq);
+    if (has(VK_EXT_OPACITY_MICROMAP_EXTENSION_NAME)) link(omm);
+    if (has(VK_NV_RAY_TRACING_INVOCATION_REORDER_EXTENSION_NAME)) link(ser);
+    if (has(VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME)) link(af);
+    *tail = nullptr;
   }
 };
 
@@ -159,6 +167,12 @@ Gpu createInstance() {
     VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME };
   for (const char* w : want)
     for (auto& e : ep) if (!std::strcmp(e.extensionName, w)) { g.exts.push_back(w); break; }
+  for (const char* need : { VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME, VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME,
+                            VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME, VK_KHR_RAY_QUERY_EXTENSION_NAME }) {
+    bool found = false;
+    for (auto e : g.exts) found |= !std::strcmp(e, need);
+    if (!found) { std::fprintf(stderr, "device lacks %s\n", need); std::exit(2); }
+  }
   return g;
 }
 
@@ -171,9 +185,9 @@ void loadDeviceFns(Gpu& g, VkDevice dev) {
 }
 
 VkDevice createDevice(Gpu& g) {
-  Features f; f.chain();
+  Features f; f.chain(g.exts);
   vkGetPhysicalDeviceFeatures2(g.phys, &f.core);
-  f.chain();
+  f.chain(g.exts);
   const float prio = 1.f;
   VkDeviceQueueCreateInfo q = vks<VkDeviceQueueCreateInfo>(VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO); q.queueFamilyIndex = g.family; q.queueCount = 1; q.pQueuePriorities = &prio;
   VkDeviceCreateInfo dci = vks<VkDeviceCreateInfo>(VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO); dci.pNext = &f.core; dci.queueCreateInfoCount = 1; dci.pQueueCreateInfos = &q;
