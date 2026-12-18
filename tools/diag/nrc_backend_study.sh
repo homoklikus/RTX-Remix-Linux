@@ -53,7 +53,8 @@ render() { # name scene integrator WxH frames [extra env...]
   local pid=$! peak=0 m
   while kill -0 "$pid" 2>/dev/null; do
     # graphics (Vulkan) processes are listed only by "nvidia-smi -q -d PIDS", not by --query-compute-apps
-    m=$(nvidia-smi -q -d PIDS 2>/dev/null | awk -v p="$pid" '/Process ID/ {cur=$NF} /Used GPU Memory/ && cur==p {print $(NF-1); exit}')
+    # the renderer is the child of timeout (pid)
+    m=$(nvidia-smi -q -d PIDS 2>/dev/null | awk -v p=" $pid $(pgrep -P "$pid" | tr '\n' ' ')" '/Process ID/ {cur=$NF} /Used GPU Memory/ && index(p, " " cur " ") {print $(NF-1); exit}')
     [[ -n "$m" && "$m" -gt "$peak" ]] && peak=$m
     sleep 0.5
   done
