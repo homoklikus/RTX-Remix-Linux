@@ -23,7 +23,7 @@ sample() { # pid file
 for n in "$A" "$B"; do
   w="$OUT/capture-$n"; mkdir -p "$w/rtx-remix/logs"; : > "$w/rtx.conf"
   echo "== capture $n cycles $(date +%T)"
-  (cd "$w" && exec env LD_LIBRARY_PATH="$PYPLUG:$USDLIB" RTX_OPENXR=0 LIFECYCLE_MEMORY_DETAIL=1 \
+  (cd "$w" && exec env LD_LIBRARY_PATH="$GFXR/lib:$PYPLUG:$USDLIB" RTX_OPENXR=0 LIFECYCLE_MEMORY_DETAIL=1 \
      VK_LAYER_PATH="$GFXR/share/vulkan/explicit_layer.d" VK_INSTANCE_LAYERS=VK_LAYER_LUNARG_gfxreconstruct \
      GFXRECON_CAPTURE_FILE="$w/lifecycle.gfxr" GFXRECON_CAPTURE_FILE_TIMESTAMP=false GFXRECON_LOG_LEVEL=warning \
      timeout 3600 "$BIN" --scenario cycles --cycles "$n" --with-context --rss-limit-kb 0 > "$w/out.log" 2>&1)

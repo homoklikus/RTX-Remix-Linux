@@ -22,7 +22,8 @@ render() { # name scene "conf|conf" frames [env...]
   [[ -s "$OUT/$name.png" ]] && return 0
   local w="$OUT/work/$name"; mkdir -p "$w/rtx-remix/logs" "$w/rtx-remix/captures"
   cp -p "$ROOT/rtx-remix/captures/sky_gradient.dds" "$w/rtx-remix/captures/" 2>/dev/null
-  : > "$w/rtx.conf"; if [[ -n "$conf" ]]; then IFS='|' read -ra l <<< "$conf"; printf "%s\n" "${l[@]}" > "$w/rtx.conf"; fi
+  # graphics preset Custom: other presets override rtx.pathMaxBounces from rtx.conf
+  echo "rtx.graphicsPreset = 4" > "$w/rtx.conf"; if [[ -n "$conf" ]]; then IFS='|' read -ra l <<< "$conf"; printf "%s\n" "${l[@]}" >> "$w/rtx.conf"; fi
   local sc=""; [[ "$scene" != default ]] && sc="$scene"
   (cd "$w" && exec env RTX_ENABLE_ASYNC_COMPILATION=0 RTX_FRAME_TIME_DELTA_MS=16.667 OFFSCREEN_SCENE="$sc" \
      RTX_NRC_LINUX_BACKEND="$BACKEND" LD_LIBRARY_PATH="$PYPLUG:$USDLIB" "$@" \
@@ -32,6 +33,8 @@ render() { # name scene "conf|conf" frames [env...]
   echo "$name rc=$rc"
 }
 for scene in "${SCENES[@]}"; do
+  render "ref4-$scene" "$scene" "rtx.pathMaxBounces = 4" "$((REF_FRAMES + 8))" \
+    RTX_INTEGRATE_INDIRECT_MODE=1 DXVK_USE_DENOISER_REFERENCE_MODE=1 RTX_ACCUMULATION_NUMBER_OF_FRAMES_TO_ACCUMULATE="$REF_FRAMES"
   render "ref15-$scene" "$scene" "rtx.pathMaxBounces = 15" "$((REF_FRAMES + 8))" \
     RTX_INTEGRATE_INDIRECT_MODE=1 DXVK_USE_DENOISER_REFERENCE_MODE=1 RTX_ACCUMULATION_NUMBER_OF_FRAMES_TO_ACCUMULATE="$REF_FRAMES"
   render "is15-$scene" "$scene" "rtx.pathMaxBounces = 15" "$FRAMES" RTX_INTEGRATE_INDIRECT_MODE=0
@@ -49,7 +52,7 @@ L = lambda p: np.asarray(Image.open(p).convert("RGB"), dtype=np.float64)
 def psnr(a, b):
     m = float(((a - b) ** 2).mean()); return 99.0 if m == 0 else 10 * np.log10(255 ** 2 / m)
 for scene in ("default", "manylights", "interior"):
-    r4p, r15p = os.path.join(study, f"B-{scene}-ref.png"), os.path.join(out, f"ref15-{scene}.png")
+    r4p, r15p = os.path.join(out, f"ref4-{scene}.png"), os.path.join(out, f"ref15-{scene}.png")
     if not (os.path.exists(r4p) and os.path.exists(r15p)):
         continue
     R4, R15 = L(r4p), L(r15p)

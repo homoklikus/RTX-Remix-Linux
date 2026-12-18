@@ -36,7 +36,9 @@ integrator_env() { case "$1" in
 scene_env() { case "$1" in
   manylights) echo OFFSCREEN_SCENE=manylights ;; interior|bounces8) echo OFFSCREEN_SCENE=interior ;;
   dynamic) echo OFFSCREEN_GEOMETRY_MOVE_FRAME=120 ;; esac; }
-scene_conf() { if [[ "$1" == bounces8 ]]; then echo "rtx.pathMaxBounces = 8"; fi; }
+# Graphics preset Custom (4): every other preset overrides rtx.pathMaxBounces and similar settings
+# from rtx.conf (measured: interior and bounces8 gave identical images under the Auto preset).
+scene_conf() { echo "rtx.graphicsPreset = ${STUDY_PRESET:-4}"; if [[ "$1" == bounces8 ]]; then echo "rtx.pathMaxBounces = 8"; fi; }
 done_row() { awk -F'\t' -v p="$1" -v s="$2" -v m="$3" -v r="$4" '$1==p && $2==s && $3==m && $4==r && $5==0 {f=1} END{exit !f}' "$R"; }
 render() { # name scene integrator WxH frames [extra env...]
   local name="$1" scene="$2" integ="$3" res="$4" frames="$5"; shift 5
@@ -50,7 +52,8 @@ render() { # name scene integrator WxH frames [extra env...]
   (cd "$w" && exec env "${envs[@]}" timeout 1200 "$BIN" "${res%x*}" "${res#*x}" "$frames" "$OUT/$name.png" domyslna domyslne > "$w/stdout.log" 2>&1) &
   local pid=$! peak=0 m
   while kill -0 "$pid" 2>/dev/null; do
-    m=$(nvidia-smi --query-compute-apps=pid,used_memory --format=csv,noheader,nounits 2>/dev/null | awk -F', ' -v p="$pid" '$1==p {print $2}')
+    # graphics (Vulkan) processes are listed only by "nvidia-smi -q -d PIDS", not by --query-compute-apps
+    m=$(nvidia-smi -q -d PIDS 2>/dev/null | awk -v p="$pid" '/Process ID/ {cur=$NF} /Used GPU Memory/ && cur==p {print $(NF-1); exit}')
     [[ -n "$m" && "$m" -gt "$peak" ]] && peak=$m
     sleep 0.5
   done
@@ -92,6 +95,17 @@ if [[ "$PARTS" == *A* ]]; then
 fi
 if [[ "$PARTS" == *B* ]]; then
   res=1280x720
+  # References made here with the same preset and the same output encoding (UNORM target) as
+  # the measured renders, unless REF_DIR already holds them.
+  for scene in "${QSCENES[@]}"; do
+    [[ -s "$REF_DIR/B-$scene-ref.png" ]] && continue
+    renv=(DXVK_USE_DENOISER_REFERENCE_MODE=1 RTX_ACCUMULATION_NUMBER_OF_FRAMES_TO_ACCUMULATE="${REF_FRAMES:-2048}" OFFSCREEN_UNORM_TARGET=1)
+    [[ "$scene" == dynamic ]] && renv+=(OFFSCREEN_GEOMETRY_MOVE_FRAME=0)
+    # mode 1 (ReSTIR GI) is only the path tracer of the reference accumulation
+    STUDY_REF=1 render "B-$scene-refrun" "${scene/dynamic/default}" restir "$res" "$(( ${REF_FRAMES:-2048} + 8 ))" "${renv[@]}"
+    mkdir -p "$REF_DIR"; cp -p "$OUT/B-$scene-refrun.png" "$REF_DIR/B-$scene-ref.png"
+    echo "B reference $scene"
+  done
   for scene in "${QSCENES[@]}"; do for integ in "${INTEGRATORS[@]}"; do
     done_row B "$scene" "$integ" "$res" && continue
     name="B-$scene-$integ"; t0=$SECONDS
