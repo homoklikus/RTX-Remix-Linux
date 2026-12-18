@@ -4,7 +4,9 @@
 # (tools/native/build_slang_native.sh). Both runtimes are built from the same
 # sources; only the shader headers differ:
 #   wine:   .data/native/dxvk-core/remix_offscreen_render
-#   native: .data/native/dxvk-core-slangnative/remix_offscreen_render
+#   native: .data/diag/build-provenance-20261218/dxvk-core-slangnative/remix_offscreen_render
+#           (the build tree .data/native/dxvk-core-slangnative was removed on 2026-12-18;
+#           SLANG_NATIVE_BIN overrides the path)
 #           (NATIVE_BUILD_DIR + NATIVE_SHADERS_DIR=.data/native/dxvk-shaders-slang-native)
 # Every case is rendered twice with each build. Path tracing is not bit-exact
 # from run to run, so the run-to-run PSNR of the Wine build is the reference: the
@@ -21,7 +23,7 @@ mkdir -p "$OUT"
 Q="$ROOT/tools/tests/nrc_quick_render.sh"
 declare -A BIN=(
   [wine]="$ROOT/.data/native/dxvk-core/remix_offscreen_render"
-  [native]="$ROOT/.data/native/dxvk-core-slangnative/remix_offscreen_render"
+  [native]="${SLANG_NATIVE_BIN:-$ROOT/.data/diag/build-provenance-20261218/dxvk-core-slangnative/remix_offscreen_render}"
 )
 for b in wine native; do [[ -x "${BIN[$b]}" ]] || { echo "FAIL: missing ${BIN[$b]}"; exit 1; }; done
 

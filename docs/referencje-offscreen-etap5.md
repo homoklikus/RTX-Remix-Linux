@@ -71,3 +71,12 @@ spełnia warunki zatwierdzenia.
 - Test: `run_offscreen_regression.sh` porównuje domyślnie z nowym zestawem (osobny commit `a0f6bd8`).
   Stary zestaw można wybrać przez `OFFSCREEN_REF=.data/native/reference-stage3`; pasuje on wyłącznie
   do buildów AVX-512 z łączeniem FMA. Progi testu się nie zmieniły (wymagana identyczność bitowa).
+
+## Sprzątanie 18.12
+
+Drzewa kompilacji `dxvk-core-s4exact`, `dxvk-core-s4oldfpc` i `dxvk-core-s4oldflags` usunięto
+(zgoda użytkownika, brak miejsca na dysku). Plik binarny `dxvk-core-s4oldflags` (FMA, źródło
+starych referencji) wraz z bibliotekami i `raport.txt` zachowano w
+`.data/diag/build-provenance-20261218/dxvk-core-s4oldflags/` (SHA256SUMS). Pozostałe warianty
+odtwarza się skryptem `tools/native/build_dxvk_native.sh` z flagami z tabeli powyżej. Lista
+usuniętych katalogów: `.data/cleanup-20261218/MANIFEST.txt`.
