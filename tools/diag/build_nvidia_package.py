@@ -3,6 +3,8 @@
 
 Collects, into <out>/ (default .data/nvidia-report-package-<date>):
   README.md                 the English report (docs/nvidia-driver-crash-report-en.md, anonymised)
+  CLASSIFICATION.md         driver / upstream / port / external-library separation of the findings
+  startup/, memory/         stage 7 start-up compile-safety study and Toolkit memory soak
   reproducer/               tools/native/tests/driver_init_stress.cpp, its shaders and run script
   reproducer-memory/        plain Vulkan reproducer of the host memory retained per device lifecycle
                             by ray tracing pipeline compilation, its recipe and results (stage 6)
@@ -61,6 +63,20 @@ def write(path, text):
 
 os.makedirs(out, exist_ok=True)
 write(os.path.join(out, "README.md"), open(os.path.join(root, "docs", "nvidia-driver-crash-report-en.md")).read())
+cls = os.path.join(root, "docs", "nvidia-findings-classification-en.md")
+if os.path.exists(cls):
+    write(os.path.join(out, "CLASSIFICATION.md"), open(cls).read())
+
+# Stage 7: start-up compile-safety study (Kit + HdRemix) and multi-hour Toolkit memory soak.
+for src, dst, names in (
+        (".data/diag/safety-100-20261218", "startup", ["results.tsv", "stats.txt", "hdremix.sha256"]),
+        (".data/diag/startup-compare3-20261218", "startup/stage6-comparison", ["results.tsv", "summary.txt"]),
+        (".data/diag/stability-startup-20261218", "startup/stability-loop", ["runs.csv", "summary.txt"]),
+        (".data/diag/memory-soak-20261218", "memory", ["summary.txt", "soak.txt", "gpu.csv", "environment.txt"])):
+    for nme in names:
+        p = os.path.join(root, src, nme)
+        if os.path.exists(p):
+            write(os.path.join(out, dst, nme), open(p, errors="replace").read())
 
 rep = os.path.join(out, "reproducer")
 os.makedirs(rep, exist_ok=True)

@@ -33,6 +33,60 @@ def check(condition: bool, message: str) -> None:
     if not condition:
         FAILURES.append(message)
 
+# Stage 7: while Remix compiles shader pipelines asynchronously it does not path trace and the
+# viewport keeps the previous image (rtx_context.cpp, asyncShaderCompilationActive). A capture
+# taken then shows the old frame although the edit has reached HdRemix (HDREMIX_DEBUG_FRAMES shows
+# the new scene version). Captures therefore wait until HdRemix reports no compilation in flight
+# (hdremix_shadercompilationcount, Linux HdRemix.so), then let the image converge for as many
+# frames as the test's fixed waits assume, and print how long that took.
+_HDREMIX_COUNT = None
+
+
+def _hdremix_compile_count():
+    global _HDREMIX_COUNT
+    if _HDREMIX_COUNT is None:
+        import ctypes
+        _HDREMIX_COUNT = False
+        with open("/proc/self/maps", encoding="utf-8", errors="replace") as maps:
+            for line in maps:
+                parts = line.split(None, 5)
+                if len(parts) == 6 and parts[5].strip().endswith("/HdRemix.so"):
+                    fn = getattr(ctypes.CDLL(parts[5].strip()), "hdremix_shadercompilationcount", None)
+                    if fn is not None:
+                        fn.restype = ctypes.c_int
+                        _HDREMIX_COUNT = fn
+                    break
+    return _HDREMIX_COUNT() if _HDREMIX_COUNT else None
+
+
+async def wait_shader_compilation(name: str, timeout_frames: int = 3000, settle_frames: int = 40) -> None:
+    """Waits while HdRemix compiles shaders. If compilation was in flight, a further
+    `settle_frames` path-traced frames follow, the number of frames the test's fixed waits
+    normally give the image to converge (temporal accumulation and denoiser history)."""
+    if os.environ.get("HDREMIX_TEST_NO_SHADER_WAIT") == "1":  # stage 7 diagnosis: behaviour before the wait
+        return
+    waited = 0
+    zero = 0
+    seen_active = False
+    while waited < timeout_frames:
+        count = _hdremix_compile_count()
+        if count is None:
+            return
+        if count > 0:
+            seen_active = True
+            zero = 0
+        else:
+            zero += 1
+        if not seen_active or zero >= settle_frames:
+            break
+        await omni.kit.app.get_app().next_update_async()
+        waited += 1
+    if seen_active:
+        print(f"PROBE shader compilation before {name}: waited {waited} frames ({waited - zero} compiling)")
+    if waited >= timeout_frames:
+        check(False, f"shaders compiled within {timeout_frames} frames before {name}")
+
+
 
 async def frames(count: int) -> None:
     for _ in range(count):
@@ -141,6 +195,7 @@ async def main() -> None:
         return await capture(name)
 
     async def capture(name):
+        await wait_shader_compilation(name)
         out = os.path.join(OUT, name + ".png")
         if os.path.exists(out):
             os.remove(out)

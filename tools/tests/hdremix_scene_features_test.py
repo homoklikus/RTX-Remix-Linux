@@ -183,7 +183,8 @@ def make_material(stage, path: str, diffuse=(0.8, 0.8, 0.8), roughness=0.5, meta
 # viewport keeps the previous image (rtx_context.cpp, asyncShaderCompilationActive). A capture
 # taken then shows the old frame although the edit has reached HdRemix (HDREMIX_DEBUG_FRAMES shows
 # the new scene version). Captures therefore wait until HdRemix reports no compilation in flight
-# (hdremix_shadercompilationcount, Linux HdRemix.so) and print how long that took.
+# (hdremix_shadercompilationcount, Linux HdRemix.so), then let the image converge for as many
+# frames as the test's fixed waits assume, and print how long that took.
 _HDREMIX_COUNT = None
 
 
@@ -204,22 +205,30 @@ def _hdremix_compile_count():
     return _HDREMIX_COUNT() if _HDREMIX_COUNT else None
 
 
-async def wait_shader_compilation(name: str, timeout_frames: int = 3000) -> None:
+async def wait_shader_compilation(name: str, timeout_frames: int = 3000, settle_frames: int = 40) -> None:
+    """Waits while HdRemix compiles shaders. If compilation was in flight, a further
+    `settle_frames` path-traced frames follow, the number of frames the test's fixed waits
+    normally give the image to converge (temporal accumulation and denoiser history)."""
     if os.environ.get("HDREMIX_TEST_NO_SHADER_WAIT") == "1":  # stage 7 diagnosis: behaviour before the wait
         return
     waited = 0
     zero = 0
+    seen_active = False
     while waited < timeout_frames:
         count = _hdremix_compile_count()
         if count is None:
             return
-        zero = zero + 1 if count <= 0 else 0
-        if zero >= 3:
+        if count > 0:
+            seen_active = True
+            zero = 0
+        else:
+            zero += 1
+        if not seen_active or zero >= settle_frames:
             break
         await omni.kit.app.get_app().next_update_async()
         waited += 1
-    if waited > 3:
-        print(f"PROBE shader compilation before {name}: waited {waited} frames")
+    if seen_active:
+        print(f"PROBE shader compilation before {name}: waited {waited} frames ({waited - zero} compiling)")
     if waited >= timeout_frames:
         check(False, f"shaders compiled within {timeout_frames} frames before {name}")
 
