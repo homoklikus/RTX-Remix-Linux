@@ -326,6 +326,16 @@ test (create device, render a few frames, destroy, repeat): it occurred again at
 `vkCreateRayTracingPipelinesKHR` (`DxvkRaytracingPipeline::createPipeline <- compilePipeline`,
 one of them blocked in `ioctl` inside eglcore) while the device was being shut down. This is a much faster way to reproduce it than the full render loop.
 
+### Same class in the Toolkit (HdRemix renderer start-up), 2026-12-18
+
+The Toolkit tests that start the HdRemix renderer (`remix_features`, `scene_features`,
+`rtx_remix`) were run 12 times on 2026-12-18 (one full regression plus three repetitions of the
+Toolkit set); 3 runs ended with SIGSEGV at renderer start-up in a driver-owned thread:
+`libnvidia-glcore.so.620.70.10 + 0xa024d4 -> +0xe428fc -> +0xe7234b` (cores 860808, 913087,
+914661). The plugin binary and the driver were the same as on 2026-12-17, when the same set
+passed. A 300-cycle device lifecycle run crashed again at cycle ~250 with the eglcore
+`+0xd5441d` stack (core 824192).
+
 ## Other driver observations from the same project (for information)
 
 1. **VK_NV_memory_decompression with invalid input.** Passing a GDeflate page whose payload was
