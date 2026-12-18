@@ -282,7 +282,12 @@ zmienia się; dokładniejszy podział dla długiego przebiegu nie został zmierz
 - `git am` każdego zestawu na bazę w osobnym worktree: dxvk-remix 62/62, toolkit-remix 19/19,
   drzewa wynikowe **identyczne** z gałęziami `stage-5` (`8855b9af…`, `734dbf42…`). Ostrzeżenia
   `git am` dotyczą końcowych spacji w istniejących plikach upstream, nie błędów nałożenia.
-- Kopia `git bundle`: opis w kolejnym commicie (sumy SHA-256 nie mogą być częścią kopii, którą opisują).
+- Kopia `backup/20261218-1440` (pełna historia wszystkich gałęzi; `stage-5`: root `e251d8d`,
+  dxvk-remix `3167a2d8`, toolkit-remix `4498197`), `SHA256SUMS`:
+  `4caa750e85342f74…` root.bundle, `31074aca0ae86123…` dxvk-remix-port.bundle,
+  `38c51257d71cb095…` toolkit-remix-port.bundle. Sprawdzono `sha256sum -c` i `git bundle verify`.
+  Ten opis dodano commitem po utworzeniu kopii, więc sam nie wchodzi w jej skład. Poprzednie kopie
+  w `backup/` pozostały bez zmian.
 
 ### 11.4. Zgodność z Windows (zmiany od 17.12)
 
