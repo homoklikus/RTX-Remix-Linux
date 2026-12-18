@@ -33,9 +33,13 @@ void __libc_free(void*);
 void* __libc_memalign(size_t, size_t);
 }
 
+#ifndef ALLOC_TRACKER_FRAMES
+#define ALLOC_TRACKER_FRAMES 12
+#endif
+
 namespace {
 
-constexpr int kFrames = 12;
+constexpr int kFrames = ALLOC_TRACKER_FRAMES;  // build with -DALLOC_TRACKER_FRAMES=N (default 12)
 constexpr size_t kTable = 1u << 22;          // open-addressing table of live sampled blocks
 constexpr size_t kStacks = 1u << 16;         // distinct call stacks
 
@@ -138,7 +142,10 @@ void dumpTo(const char* tag) {
   int64_t total = 0;
   for (size_t i = 0; i < n; ++i) total += g_stacks[order[i]].liveBytes.load();
   std::fprintf(f, "TOTAL_LIVE_BYTES %lld STACKS %zu SAMPLE %u\n", static_cast<long long>(total), n, g_sample);
-  for (size_t i = 0; i < n && i < 60; ++i) {
+  // ALLOC_TRACKER_MAX_STACKS: how many stacks to write (default 60, largest live bytes first)
+  const char* maxEnv = std::getenv("ALLOC_TRACKER_MAX_STACKS");
+  const size_t maxStacks = maxEnv ? size_t(std::strtoul(maxEnv, nullptr, 10)) : 60;
+  for (size_t i = 0; i < n && i < maxStacks; ++i) {
     Stack& s = g_stacks[order[i]];
     std::fprintf(f, "STACK id=%u live_bytes=%lld live_count=%lld total_allocs=%lld\n", order[i],
                  static_cast<long long>(s.liveBytes.load()), static_cast<long long>(s.liveCount.load()),
