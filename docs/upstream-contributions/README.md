@@ -36,6 +36,7 @@ with `git apply --check` against both `a64c875` and `99ef323`.
 | `patches/0012-rtx-option-static-getOptionType.patch` | extra: UB member call before base construction (UBSan) | `issues/issue-12-*.md` | `prs/pr-08-*.md` | UBSan runtime startup/render |
 | `patches/0013-util-sha1-skip-empty-update.patch` | extra: `memcpy` null pointer for zero-length SHA1 update (UBSan) | `issues/issue-13-*.md` | `prs/pr-09-*.md` | UBSan runtime startup |
 | `patches/0014-rtxdi-temporal-confidence-read-previous-frame-copy.patch` | stage 5: RTXDI temporal reuse reads and writes `ReprojectionConfidence` in one dispatch (cross-pixel race) | `issues/issue-19-*.md` | — | `tools/diag/rtxdi_fix_determinism.sh` (20 runs, raw buffer comparison) |
+| `patches/0015-nrd-copy-in-place-radiance-inputs.patch` | stage 5: NRD radiance inputs alias the outputs (RELAX pre-pass reads texels the same dispatch overwrites) | `issues/issue-20-*.md` | — | `tools/diag/rtxdi_fix_determinism.sh` with `RTX_NRD_COPY_INPUT=0/1` (20 runs), `RTX_DIAG_NRD_ALIAS_LOG` |
 
 ## Stage VI findings (2026-12-15, local drafts only)
 
@@ -95,6 +96,9 @@ All files are local drafts. Do not publish them without explicit user approval.
 
 - `issues/issue-19-rtxdi-reprojection-confidence-race.md` + patch `0014`: a race in
   RTXDI temporal reuse, present since `98314db1` and still in `origin/main 0c86b585`.
+- `issues/issue-20-nrd-in-place-denoising-race.md` + patch `0015`: NRD denoises in place;
+  the RELAX pre-pass reads neighbouring texels of the image it writes (run-to-run differences of
+  the direct specular result). Copying the aliased inputs: 20 → 3 distinct images of 20 runs.
 - Status against `0c86b585`: `0005` is superseded by upstream `d4181f42`;
   `0003` needs refreshing (context conflict after the same commit); all
   other patches apply unchanged. Details are in `VERIFICATION.md` ("Stage 5

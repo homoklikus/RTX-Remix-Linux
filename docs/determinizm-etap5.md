@@ -45,8 +45,34 @@ wszystkich przebiegach.
   tymczasowych (zmiana na prywatne: bez efektu). Niezainicjalizowane tekstury NRD (czyszczenie:
   bez efektu). Bariery, bufory stałych i zestawy deskryptorów w `rtx_nrd_context.cpp`
   (przegląd kodu).
-- **Przyczyna.** Nieustalona. Biblioteka NRD jest kodem NVIDIA (v4.14.0, SPIR-V wbudowany),
-  więc nie przypisujemy jej błędu bez reproduktora poza Remix.
+- **Przyczyna (18.12, potwierdzona).** Wyścig danych po stronie Remix, nie błąd biblioteki NRD.
+  Remix odszumia „w miejscu”: `IN_DIFF/SPEC_RADIANCE_HITDIST` i `OUT_DIFF/SPEC_RADIANCE_HITDIST`
+  to ten sam obraz. Diagnostyka `RTX_DIAG_NRD_ALIAS_LOG=1` pokazała, że dispatch
+  „RELAX_DiffuseSpecular - Pre-pass” czyta typ zasobu 7/8 i zapisuje 19/20 tego samego obrazu.
+  Pre-pass z promieniem rozmycia > 0 czyta sąsiednie teksele, które inne wątki tego samego
+  dispatchu już nadpisały, więc wynik zależy od kolejności wątków GPU. Instancja direct ma
+  `diffusePrepassBlurRadius = 0` i niezerowy promień specular, dlatego zmienna jest tylko ścieżka
+  specular. Pre-pass NRD nie jest napisany pod wspólny obraz wejścia i wyjścia, a Remix taki podaje.
+- **Poprawka.** `RTX_NRD_COPY_INPUT=1` (dxvk-remix `b799b01a`, `3167a2d8`): przed dispatchami NRD
+  wejście, które jest tym samym obrazem co wyjście, kopiuje się do osobnego obrazu
+  (`m_inputCopy`), a NRD czyta kopię. Pierwsza wersja kopiowała przed `prepareResources()`,
+  które przy zmianie rozdzielczości niszczy zasoby (także kopię): segfault w
+  `updateAdaptiveScaling` w każdej konfiguracji z NRD. Naprawione w `3167a2d8`.
+- **Wynik (20 przebiegów, 640×360, 40 klatek, `.data/diag/nrd-inplace2-20261218`):**
+
+  | konfiguracja | różne obrazy bez → z kopią | px_varying% | PSNR vs PT (2048 klatek) |
+  |---|---|---|---|
+  | NRD natywnie | 20 → 3 | 0,262 → 0,002 | 35,07 → 35,33 dB |
+  | NRD + orbita | 20 → 20 | 2,744 → 1,706 | — |
+  | DLSS-SR + NRD | 20 → 19 | 3,440 → 2,746 | 35,98 → 36,49 dB |
+  | TUE | 20 → 20 | 0,111 → 0,085 | 35,71 → 35,87 dB |
+
+  Koszt: mediana klatki 1920×1080 (NRD natywnie) 4,35–4,43 ms bez kopii i 4,21–4,57 ms z kopią,
+  czyli w granicach szumu. Pozostały rozrzut w konfiguracjach z ruchem kamery i DLSS ma inne
+  źródła (§3.2 RTXDI, NRC/ReSTIR, DLSS), których kopia nie usuwa.
+- **Stan.** Opcja jest domyślnie wyłączona, bo włączenie zmienia obraz konfiguracji z NRD (lepiej,
+  bliżej referencji PT). Włączenie domyślne wymaga decyzji właściciela i nowego, wersjonowanego
+  zestawu referencji dla testów z NRD. Szkic zgłoszenia upstream: `docs/upstream-contributions/`.
 - **Kryterium regresji.** px_varying% ≤ 0,5 % i px_std ≤ 0,001 dla statycznych konfiguracji NRD
   (zmierzono 0,25–0,28 % i 0,0003). Dla orbity NRD: px_varying% ≤ 3 %, px_std ≤ 0,004
   (zmierzono 1,70 % i 0,0021).

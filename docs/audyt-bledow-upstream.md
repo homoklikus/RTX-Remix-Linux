@@ -793,10 +793,8 @@ Błąd z kodu DXVK (nie NVIDIA): `SHA1Update(nullptr, 0)` (patch `0013`) pochodz
 
 ### 7.6. Niedeterminizm bez ustalonej przyczyny (nie zakwalifikowany jako błąd)
 
-- **NRD, osobne instancje direct/indirect, tylko ścieżka specular** (RELAX i REBLUR).
-  Wykluczono: wejście `ReprojectionConfidence`, współdzielenie zasobów tymczasowych,
-  niezainicjalizowane tekstury NRD, bariery, CB i zestawy deskryptorów. Przy jednej
-  instancji wynik jest deterministyczny.
+- ~~NRD, osobne instancje direct/indirect, tylko ścieżka specular~~ — **przyczyna ustalona
+  18.12**, zob. 7.8: wyścig danych przez odszumianie w miejscu (wejście = wyjście NRD).
 - **RTXDI, początkowe próbkowanie/cieniowanie** w konfiguracji minimalnej (1 odbicie,
   bez denoisera): krótkie poziome odcinki (5–8 px). Znika przy `rtx.useRTXDI=False`.
   Pozostaje bez reuse czasowego, przestrzennego, best lights, NEE cache i ASLR.
@@ -804,6 +802,18 @@ Błąd z kodu DXVK (nie NVIDIA): `SHA1Update(nullptr, 0)` (patch `0013`) pochodz
 
 Dla tych przypadków kryterium regresji ma charakter statystyczny (rozrzut 20
 przebiegów), a nie bitowy. Liczby są w raporcie etapu 5.
+
+### 7.8. Nowe znalezisko (18.12): NRD odszumia w miejscu, wyścig w pre-pass RELAX
+
+| Pole | Wartość |
+|---|---|
+| Miejsce | `rtx_nrd_context.cpp` `NRDContext::dispatch`, wywołanie z `RtxContext::dispatchDenoise` |
+| Błąd | `IN_*_RADIANCE_HITDIST` i `OUT_*_RADIANCE_HITDIST` to ten sam obraz; dispatch z pre-pass blur czyta sąsiednie teksele, które ten sam dispatch nadpisuje |
+| Dowód | `RTX_DIAG_NRD_ALIAS_LOG`: „RELAX_DiffuseSpecular - Pre-pass” czyta typy 7/8 i zapisuje 19/20 tego samego obrazu; 20/20 różnych obrazów → 3/20 z kopią |
+| Platformy | oba (kod niezależny od systemu; Windows nie sprawdzony) |
+| Skutek | niedeterministyczny i lekko zaszumiony specular direct; PSNR vs PT +0,16…+0,51 dB po poprawce |
+| Poprawka | kopia aliasowanych wejść przed dispatchami (`RTX_NRD_COPY_INPUT=1`, `b799b01a` + `3167a2d8`), koszt w granicach szumu |
+| Pewność | wysoka |
 
 ### 7.7. Stan patchy względem `0c86b585`
 

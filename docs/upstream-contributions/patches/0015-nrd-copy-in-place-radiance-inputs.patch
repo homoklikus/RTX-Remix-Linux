@@ -1,0 +1,88 @@
+From: RTX Remix Linux port audit <local-draft>
+Subject: [PATCH] NRD: copy radiance inputs that alias the denoiser output
+
+Remix passes the same image as NRD radiance input and output. NRD dispatches
+that read neighbouring input texels while writing the output (RELAX pre-pass
+with a non-zero blur radius) then read values the same dispatch has already
+overwritten, so the result depends on GPU thread scheduling. With
+RTX_NRD_COPY_INPUT=1 every aliased radiance input is copied to a scratch image
+after prepareResources() and NRD reads the copy.
+---
+diff --git a/src/dxvk/rtx_render/rtx_nrd_context.cpp b/src/dxvk/rtx_render/rtx_nrd_context.cpp
+index 9e8a04d4..a6b01b48 100644
+--- a/src/dxvk/rtx_render/rtx_nrd_context.cpp
++++ b/src/dxvk/rtx_render/rtx_nrd_context.cpp
+@@ -726,12 +726,19 @@ namespace dxvk {
+     DxvkBarrierSet& barriers,
+     const SceneManager& sceneManager,
+     const Resources::RaytracingOutput& rtOutput,
+-    const DxvkDenoise::Input& inputs,
++    const DxvkDenoise::Input& inputsArg,
+     const DxvkDenoise::Output& outputs) {
+     if (m_hNRD == NULL) {
+       return;
+     }
+ 
++    // Remix denoises in place: IN_*_RADIANCE_HITDIST and OUT_*_RADIANCE_HITDIST are the same texture.
++    // RELAX's pre-pass reads neighbouring input texels (pre-pass blur radius > 0, by default the
++    // specular one of the direct-light denoiser) while writing the output in the same dispatch,
++    // so the result depends on GPU thread scheduling. RTX_NRD_COPY_INPUT=1 gives NRD a copy of
++    // each aliased input taken before the dispatches.
++    DxvkDenoise::Input inputs = inputsArg;
++
+     m_settings.m_resetHistory |= inputs.reset;
+ 
+     ScopedGpuProfileZone(ctx, "NRD");
+@@ -739,6 +746,29 @@ namespace dxvk {
+ 
+     prepareResources(ctx, rtOutput);
+ 
++    // After prepareResources: a resolution change there calls destroyResources(), which also
++    // releases the input copies.
++    static const bool copyInput = env::getEnvVar("RTX_NRD_COPY_INPUT") == "1";
++    if (copyInput && m_settings.m_denoiserDesc.denoiser != nrd::Denoiser::REFERENCE) {
++      const Resources::Resource* src[2] = { inputsArg.diffuse_hitT, inputsArg.specular_hitT };
++      const Resources::Resource* dst[2] = { outputs.diffuse_hitT, outputs.specular_hitT };
++      for (int k = 0; k < 2; ++k) {
++        if (src[k] == nullptr || dst[k] == nullptr || src[k]->image != dst[k]->image) {
++          continue;
++        }
++        const DxvkImageCreateInfo& info = src[k]->image->info();
++        if (!m_inputCopy[k].isValid() || m_inputCopy[k].image->info().extent != info.extent ||
++            m_inputCopy[k].image->info().format != info.format) {
++          m_inputCopy[k] = Resources::createImageResource(ctx, k ? "NRD specular input copy" : "NRD diffuse input copy",
++                                                          info.extent, info.format);
++        }
++        const VkImageSubresourceLayers layers = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
++        ctx->copyImage(m_inputCopy[k].image, layers, VkOffset3D { 0, 0, 0 },
++                       src[k]->image, layers, VkOffset3D { 0, 0, 0 }, info.extent);
++        (k ? inputs.specular_hitT : inputs.diffuse_hitT) = &m_inputCopy[k];
++      }
++    }
++
+     updateNRDSettings(sceneManager, inputs, rtOutput);
+ 
+     std::vector<Rc<DxvkImageView>> pInputs, pOutputs;
+@@ -1111,6 +1141,8 @@ namespace dxvk {
+     m_permanentTex.clear();
+     m_sharedTransientTex.clear();
+     m_validationTex.reset();
++    m_inputCopy[0].reset();
++    m_inputCopy[1].reset();
+   }
+ 
+   void NRDContext::destroyPipelines() {
+diff --git a/src/dxvk/rtx_render/rtx_nrd_context.h b/src/dxvk/rtx_render/rtx_nrd_context.h
+index 686b97f7..c85cab45 100644
+--- a/src/dxvk/rtx_render/rtx_nrd_context.h
++++ b/src/dxvk/rtx_render/rtx_nrd_context.h
+@@ -121,6 +121,9 @@ namespace dxvk {
+     std::vector<Resource> m_permanentTex;
+     std::vector<std::shared_ptr<Resource>> m_transientTex;
+     Resource m_validationTex;
++    // Copies of the radiance inputs when Remix passes the same texture as NRD input and output
++    // (see NRDContext::dispatch); [0] diffuse, [1] specular.
++    Resource m_inputCopy[2];
+ 
+     using SharedTransientPool = std::unordered_map<size_t, std::weak_ptr<Resource>>;
+     inline static SharedTransientPool m_sharedTransientTex; // share these between all NRD instances
