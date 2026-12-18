@@ -244,3 +244,62 @@ w każdym z trzech rozszerzeń bez linii „Ran N tests”.
   `4498197`), z sumami w `SHA256SUMS`: `266c63880817a08a` dxvk-remix-port.bundle; `8cccff6ee098c21d` root.bundle; `e306c5e4d0f6787c` toolkit-remix-port.bundle;Pliki sprawdzono przez `sha256sum -c`
   i `git bundle verify`. Ten opis dodano commitem po utworzeniu kopii, więc sam nie wchodzi
   w jej skład.
+
+## 11. Zamknięcie etapu (18.12)
+
+### 11.1. Regresja końcowa
+
+Pierwszy przebieg (`.data/tmp/full-regression-stage5-final-20261218`) jest nieważny: od kroku
+`upscaler_eval` dysk projektu był zapełniony w 100 % (190 MB wolnego). Dziewięć ostatnich kroków
+zakończyło się w 0 s z pustymi logami. Po sprzątaniu (`.data/cleanup-20261218/MANIFEST.txt`, zgoda
+użytkownika) regresję powtórzono w całości:
+
+`.data/tmp/full-regression-stage5-final2-20261218`: **23 z 24 kroków PASS**, testy jednostkowe
+Toolkit **18/18 rozszerzeń** (te same 715 testów co 17.12). Offscreen przechodzi bit w bit z nowym
+zestawem referencji `reference-stage5-nofma-v1`.
+
+| Krok | Wynik | Uwagi |
+|---|---|---|
+| toolkit | FAIL (1 z 14 testów) | `scene_features` (HdRemix) zakończył się SIGSEGV przy starcie renderera, w wątku sterownika: `libnvidia-glcore.so.620.70.10 + 0xe7234b <- +0xe428fc <- +0xa024d4` (wątek uruchomiony przez sterownik, bez ramek aplikacji). Trzykrotne powtórzenie całego zestawu Toolkit: wyniki niżej. Testu nie wyłączono. |
+| pozostałe 23 | PASS | posix, lifecycle, offscreen, hdremix_plugin, asset_packages, RTX IO (4), aftermath (2), dlfg, nrc_linux, nrc_eval, upscaler_eval, privacy, hdremix_hotreload, fg_quality, openxr_sim, stage5_validation, pipeline_lifetime, rtxio_project, toolkit_nrc, nrc_sanitizers |
+
+Powtórzenia Toolkit (`.data/tmp/toolkit-scene-retry-20261218`): trzy pełne przebiegi zestawu Toolkit (14 testów). Przebieg 1 i 3: 14/14 PASS. Przebieg 2: `scene_features` i `rtx_remix` SIGSEGV z tą samą sygnaturą glcore `+0xe7234b` (rdzenie 913087, 914661). Łącznie testy uruchamiające HdRemix (`remix_features`, `scene_features`, `rtx_remix`) wykonano 12 razy, 3 zakończyły się tą awarią, zawsze przy starcie renderera i w wątku sterownika. `HdRemix.so` (16.12) i sterownik się nie zmieniły; 17.12 ten sam zestaw przeszedł. Przyczyny po stronie projektu nie znaleziono; awaria trafiła do raportu dla NVIDIA jako kolejna z klasy „wątek sterownika przy starcie”.
+
+### 11.2. Pamięć: 300 cykli z `malloc_trim`
+
+`.data/diag/lifecycle-memory4-20261218`: przebieg doszedł do ok. 250 cykli i zakończył się znaną
+awarią sterownika (wątek sterownika, `libnvidia-eglcore.so.620.70.10 + 0xd5441d`, rdzeń 824192).
+W cyklach 9–249 pamięć zajęta (in-use) rosła o **3,6 MB na cykl** (łącznie 856 MB), RSS anonimowy
+o 3,4 MB na cykl. To więcej niż 0,85 MB na cykl w przebiegu 100 cykli, czyli zatrzymywanie pamięci
+przyspiesza z liczbą cykli. Pamięć GPU stała (261–287 MiB). Wcześniejsze przypisanie
+(alokacje bibliotek NVIDIA wołane z `DxvkRaytracingPipeline::createPipeline`, średnia pewność) nie
+zmienia się; dokładniejszy podział dla długiego przebiegu nie został zmierzony.
+
+### 11.3. Eksport łatek i kopia
+
+- `tools/port/export_patches.sh`: dxvk-remix **62** łatki (`a64c875..stage-5`), toolkit-remix **19**
+  (`ffef8af..stage-5`).
+- `git am` każdego zestawu na bazę w osobnym worktree: dxvk-remix 62/62, toolkit-remix 19/19,
+  drzewa wynikowe **identyczne** z gałęziami `stage-5` (`8855b9af…`, `734dbf42…`). Ostrzeżenia
+  `git am` dotyczą końcowych spacji w istniejących plikach upstream, nie błędów nałożenia.
+- Kopia `git bundle`: opis w kolejnym commicie (sumy SHA-256 nie mogą być częścią kopii, którą opisują).
+
+### 11.4. Zgodność z Windows (zmiany od 17.12)
+
+| Zmiana | Pliki | Windows |
+|---|---|---|
+| `malloc_trim` po `vkDestroyDevice` (`1cc637f3`) | `vulkan_loader.cpp` | Całość w `#ifndef _WIN32`; na Windows bez zmian. |
+| Diagnostyka aliasów NRD (`c85d8363`) | `rtx_nrd_context.cpp` | Kod wspólny, przenośne `env::getEnvVar`; domyślnie wyłączona. |
+| Kopia wejść NRD (`b799b01a`, `3167a2d8`) | `rtx_nrd_context.{h,cpp}` | Kod wspólny (`copyImage`, `createImageResource`), domyślnie wyłączona (`RTX_NRD_COPY_INPUT=1`). Wyścig, który usuwa, istnieje na każdej platformie. Na Windows nie kompilowano. |
+| Sceny badania NRC, mikrobenchmark Tensor Cores, skrypty | `tools/` | Narzędzia linuksowe; brak wpływu na Windows. |
+
+### 11.5. Stan otwartych punktów
+
+- Kopia wejść NRD jest gotowa, ale domyślnie wyłączona: włączenie zmienia obraz konfiguracji z NRD
+  i wymaga nowego, wersjonowanego zestawu referencji (decyzja użytkownika).
+- NRC: `selfTrainingAttenuation = 0.75` usuwa bias we wnętrzu (33,51 → 38,23 dB) bez pogorszenia
+  pozostałych scen (`docs/nrc-badanie-etap5.md` §3.2). Wartość domyślna (1,0) bez zmian, do decyzji.
+- Awarie sterownika (eglcore `+0xd5441d`, glcore `+0xe7234b`) zawsze w wątkach sterownika; pakiet
+  `.data/nvidia-report-package-draft-v3` (niewysłany).
+- RTXDI: niedeterminizm początkowego próbkowania w konfiguracji minimalnej, przyczyna nieustalona.
+- SHaRC daje wynik ≈ IS w badanych scenach; przyczyna nieustalona.

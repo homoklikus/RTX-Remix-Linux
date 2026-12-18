@@ -88,6 +88,22 @@ zawyża radiancję; przy 0,5 bias zmienia znak, a PSNR wraca do poziomu IS. To z
 danym ustawieniu, a nie dowód błędu w kodzie. Wartości domyślnej nie zmieniono, bo nie sprawdzono
 wpływu na inne sceny.
 
+### 3.2. Tłumienie samouczenia na pozostałych scenach
+
+`.data/diag/nrc-selfatt-20261218` (720p, 240 klatek; uwaga: te przebiegi nie ustalały
+`RTX_FRAME_TIME_DELTA_MS`, więc porównanie z referencją badania jest przybliżone):
+
+| scena | 1,0 (domyślnie) | 0,75 | 0,5 |
+|---|---|---|---|
+| default | 42,47 dB (bias +0,16) | 42,62 (+0,01) | 42,82 (+0,09) |
+| manylights | 37,11 (+0,03) | 37,06 (+0,04) | 37,09 (+0,00) |
+| interior | 33,51 (+2,21) | **38,23 (+0,16)** | 37,30 (−0,83) |
+
+Przy 0,75 bias we wnętrzu praktycznie znika, a NRC przewyższa IS (37,31 dB) i zbliża się do ReSTIR
+GI (38,94 dB). W pozostałych scenach wynik się nie pogarsza (różnice ≤0,15 dB). Kandydat na nową
+wartość domyślną; nie zmieniono jej bez decyzji właściciela (to opcja Remix, wpływa też na ścieżkę
+SDK na Windows).
+
 ## 4. Adaptacja po zmianie sceny
 
 Klatki pośrednie z `OFFSCREEN_UNORM_TARGET=1` (kodowanie sRGB raz). PSNR względem referencji stanu
@@ -160,8 +176,8 @@ Tablice hash grid (12 × 2^18 × 2 × 4 B = 24 MB) mieszczą się w L2 RTX 5090.
 1. NRC ma sens kosztowy tylko w scenach, gdzie ścieżki kończą się zapytaniem (wnętrza). Tam
    inferencja jest głównym kosztem, a Tensor Cores mogą go zmniejszyć ok. 2–2,8×.
 2. W obecnych ustawieniach NRC daje we wnętrzu wyraźny dodatni bias z samouczenia (−3,8 dB względem
-   IS). `selfTrainingAttenuation = 0.5` go usuwa w tej scenie; zmiana wartości domyślnej wymaga
-   sprawdzenia na pozostałych scenach.
+   IS). `selfTrainingAttenuation = 0.75` go usuwa (38,23 dB) bez pogorszenia pozostałych scen (§3.2);
+   zmiana wartości domyślnej czeka na decyzję.
 3. ReSTIR GI daje najlepszą jakość we wszystkich badanych scenach przy koszcie zbliżonym do IS
    (różnice −0,4…+1,0 ms).
 4. Wynik SHaRC ≈ IS wymaga osobnego wyjaśnienia, zanim porównanie z SHaRC będzie miarodajne.
