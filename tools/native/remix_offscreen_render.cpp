@@ -1028,10 +1028,39 @@ int main(int argc, char** argv) {
       }
     }
 
+    // OFFSCREEN_CONFIG_SWITCH="<frame>:<key>=<value>,...": sets Remix config variables through
+    // remixapi_SetConfigVariable before the given frame (resolution, upscaler/denoiser or scene
+    // changes during one run; stage 6 NRD resource lifecycle tests).
+    struct ConfigSwitch { uint32_t frame; std::string key, value; };
+    std::vector<ConfigSwitch> configSwitches;
+    if (const char* sw = std::getenv("OFFSCREEN_CONFIG_SWITCH")) {
+      std::string all(sw);
+      size_t pos = 0;
+      while (pos < all.size()) {
+        size_t end = all.find(',', pos);
+        if (end == std::string::npos) end = all.size();
+        const std::string item = all.substr(pos, end - pos);
+        const size_t colon = item.find(':'), eq = item.find('=');
+        if (colon != std::string::npos && eq != std::string::npos && eq > colon) {
+          configSwitches.push_back({ uint32_t(std::atoi(item.substr(0, colon).c_str())),
+                                     item.substr(colon + 1, eq - colon - 1), item.substr(eq + 1) });
+        } else {
+          std::fprintf(stderr, "OFFSCREEN_CONFIG_SWITCH: ignored item '%s'\n", item.c_str());
+        }
+        pos = end + 1;
+      }
+    }
+
     std::vector<double> measuredFrameMs;
     measuredFrameMs.reserve(frameCount > warmupFrames ? frameCount - warmupFrames : 0);
     for (uint32_t frame = 0; frame < frameCount; ++frame) {
       const auto frameStart = std::chrono::steady_clock::now();
+      for (const ConfigSwitch& c : configSwitches) {
+        if (c.frame == frame) {
+          const remixapi_ErrorCode code = scene.api.SetConfigVariable(c.key.c_str(), c.value.c_str());
+          std::printf("frame %u: %s = %s (code %d)\n", frame, c.key.c_str(), c.value.c_str(), int(code));
+        }
+      }
       // Zwieksza numer klatki tak jak prezentacja w prawdziwej aplikacji:
       // RtxContext pomija klatke, ktora juz zostala wstrzyknieta, a kamera
       // jest wazna tylko dla biezacego numeru klatki.
