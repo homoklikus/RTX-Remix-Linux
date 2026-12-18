@@ -178,7 +178,53 @@ def make_material(stage, path: str, diffuse=(0.8, 0.8, 0.8), roughness=0.5, meta
     return mat
 
 
+
+# Stage 7: while Remix compiles shader pipelines asynchronously it does not path trace and the
+# viewport keeps the previous image (rtx_context.cpp, asyncShaderCompilationActive). A capture
+# taken then shows the old frame although the edit has reached HdRemix (HDREMIX_DEBUG_FRAMES shows
+# the new scene version). Captures therefore wait until HdRemix reports no compilation in flight
+# (hdremix_shadercompilationcount, Linux HdRemix.so) and print how long that took.
+_HDREMIX_COUNT = None
+
+
+def _hdremix_compile_count():
+    global _HDREMIX_COUNT
+    if _HDREMIX_COUNT is None:
+        import ctypes
+        _HDREMIX_COUNT = False
+        with open("/proc/self/maps", encoding="utf-8", errors="replace") as maps:
+            for line in maps:
+                parts = line.split(None, 5)
+                if len(parts) == 6 and parts[5].strip().endswith("/HdRemix.so"):
+                    fn = getattr(ctypes.CDLL(parts[5].strip()), "hdremix_shadercompilationcount", None)
+                    if fn is not None:
+                        fn.restype = ctypes.c_int
+                        _HDREMIX_COUNT = fn
+                    break
+    return _HDREMIX_COUNT() if _HDREMIX_COUNT else None
+
+
+async def wait_shader_compilation(name: str, timeout_frames: int = 3000) -> None:
+    if os.environ.get("HDREMIX_TEST_NO_SHADER_WAIT") == "1":  # stage 7 diagnosis: behaviour before the wait
+        return
+    waited = 0
+    zero = 0
+    while waited < timeout_frames:
+        count = _hdremix_compile_count()
+        if count is None:
+            return
+        zero = zero + 1 if count <= 0 else 0
+        if zero >= 3:
+            break
+        await omni.kit.app.get_app().next_update_async()
+        waited += 1
+    if waited > 3:
+        print(f"PROBE shader compilation before {name}: waited {waited} frames")
+    if waited >= timeout_frames:
+        check(False, f"shaders compiled within {timeout_frames} frames before {name}")
+
 async def capture(viewport, name: str) -> str:
+    await wait_shader_compilation(name)
     path = os.path.join(OUT, name)
     if os.path.exists(path):
         os.remove(path)
