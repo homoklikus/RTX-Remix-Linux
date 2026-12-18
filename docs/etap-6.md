@@ -412,7 +412,7 @@ licencyjnych nie obchodzono: zamknięte biblioteki Windows nie są ładowane ani
 - `export_patches.sh`: dxvk-remix 71 łatek, toolkit-remix 19.
 - `git am` na czystych drzewach bazowych daje drzewa identyczne z gałęziami `stage-6`
   (`.data/tmp/am-verify-stage6-20261218/RESULT.txt`).
-- Kopia: `backup/20261218-stage6` (bundle trzech repozytoriów i `SHA256SUMS`).
+- Kopia: `backup/20261218-stage6-complete` (bundle trzech repozytoriów z tagami `stage-6-complete`, `SHA256SUMS` sprawdzone, `git bundle verify` OK).
 
 **Stan.** Nic nie zostało opublikowane ani wysłane. Nie było push. AppImage nie przygotowano.
 Sterownika i konfiguracji systemu nie zmieniano. Pakiet dla NVIDIA:
