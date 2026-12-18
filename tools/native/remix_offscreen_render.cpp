@@ -763,6 +763,42 @@ bool dumpRawImage(const dxvk::Rc<dxvk::DxvkDevice>& device, const dxvk::Rc<dxvk:
   return true;
 }
 
+// Raw copy of a GPU buffer slice (stage 6 RTXDI study: reservoir buffer), same index file.
+bool dumpRawBuffer(const dxvk::Rc<dxvk::DxvkDevice>& device, const dxvk::Rc<dxvk::RtxContext>& context,
+                   const std::string& dir, uint32_t frame, const char* name, const dxvk::DxvkBufferSlice& src) {
+  if (!src.defined() || src.length() == 0)
+    return false;
+  dxvk::DxvkBufferCreateInfo bufferInfo = {};
+  bufferInfo.size = src.length();
+  bufferInfo.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+  bufferInfo.stages = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_HOST_BIT;
+  bufferInfo.access = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_HOST_READ_BIT;
+  dxvk::Rc<dxvk::DxvkBuffer> buffer = device->createBuffer(bufferInfo,
+    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
+    dxvk::DxvkMemoryStats::Category::RTXBuffer, "raw buffer dump");
+  context->copyBuffer(buffer, 0, src.buffer(), src.offset(), src.length());
+  context->emitMemoryBarrier(0, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+    VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+  context->flushCommandList();
+  device->waitForIdle();
+  const void* data = buffer->mapPtr(0);
+  if (data == nullptr)
+    return false;
+  char file[1024];
+  std::snprintf(file, sizeof(file), "%s/f%03u_%s.raw", dir.c_str(), frame, name);
+  FILE* f = std::fopen(file, "wb");
+  if (f == nullptr)
+    return false;
+  std::fwrite(data, 1, size_t(src.length()), f);
+  std::fclose(f);
+  std::snprintf(file, sizeof(file), "%s/index.tsv", dir.c_str());
+  if (FILE* idx = std::fopen(file, "a")) {
+    std::fprintf(idx, "%u\t%s\tbuffer\t%zu\t1\t1\t1\n", frame, name, size_t(src.length()));
+    std::fclose(idx);
+  }
+  return true;
+}
+
 void dumpRawFrame(const dxvk::Rc<dxvk::DxvkDevice>& device, const dxvk::Rc<dxvk::RtxContext>& context,
                   const std::string& dir, uint32_t frame) {
   auto& rt = context->getResourceManager().getRaytracingOutput();
@@ -789,6 +825,7 @@ void dumpRawFrame(const dxvk::Rc<dxvk::DxvkDevice>& device, const dxvk::Rc<dxvk:
   DUMP_A(m_primaryVirtualMotionVector); DUMP_A(m_primaryBaseReflectivity); DUMP_A(m_primarySpecularAlbedo);
   DUMP_A(m_primaryDisocclusionMaskForRR); DUMP_A(m_compositeOutput); DUMP_A(m_finalOutput);
   DUMP_A(m_postFxIntermediateTexture);
+  dumpRawBuffer(device, context, dir, frame, "m_rtxdiReservoirBuffer", rt.m_rtxdiReservoirBuffer.slice(AT::Read, false));
 #undef DUMP_R
 #undef DUMP_A
 }
