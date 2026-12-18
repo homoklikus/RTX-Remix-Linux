@@ -8,7 +8,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
-RENDER="$ROOT/sources/dxvk-remix/src/dxvk/rtx_render"
+RENDER="${NATIVE_SRC_DIR:-$ROOT/sources/dxvk-remix}/src/dxvk/rtx_render"  # NATIVE_SRC_DIR: another checkout
 OUT_ROOT="${1:?output directory}"
 
 command -v glslangValidator >/dev/null || { echo "glslangValidator not found in PATH" >&2; exit 2; }

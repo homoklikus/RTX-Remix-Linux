@@ -4,6 +4,8 @@
 Collects, into <out>/ (default .data/nvidia-report-package-<date>):
   README.md                 the English report (docs/nvidia-driver-crash-report-en.md, anonymised)
   reproducer/               tools/native/tests/driver_init_stress.cpp, its shaders and run script
+  reproducer-memory/        plain Vulkan reproducer of the host memory retained per device lifecycle
+                            by ray tracing pipeline compilation, its recipe and results (stage 6)
   backtraces/<pid>.txt      thread stacks of every systemd-coredump record with the libnvidia
                             signature (core-info texts from .data/diag/cores, anonymised);
                             core dumps themselves are NOT copied
@@ -68,6 +70,33 @@ for f in ["tools/native/tests/driver_init_stress.cpp", "tools/native/run_driver_
         write(os.path.join(rep, os.path.basename(f)), open(p).read())
 for p in glob.glob(os.path.join(root, "tools/native/tests/driver_init_stress_shaders/*")):
     write(os.path.join(rep, "shaders", os.path.basename(p)), open(p).read())
+
+# Stage 6: host memory retained per device lifecycle by ray tracing pipeline compilation, plain
+# Vulkan reproducer (recipe = the RTX Remix ray tracing pipelines and their SPIR-V; open source).
+mem = os.path.join(out, "reproducer-memory")
+for f in ["tools/native/tests/rt_pipeline_leak_repro.cpp", "tools/diag/gfxr_rt_recipe.py", "tools/diag/rt_leak_repro_study.sh"]:
+    p = os.path.join(root, f)
+    if os.path.exists(p):
+        write(os.path.join(mem, os.path.basename(f)), open(p).read())
+rd = os.path.join(root, ".data/diag/rt-leak-repro-20261218")
+for p in sorted(glob.glob(os.path.join(rd, "recipe", "*"))):
+    os.makedirs(os.path.join(mem, "recipe"), exist_ok=True)
+    if p.endswith(".txt"):
+        write(os.path.join(mem, "recipe", os.path.basename(p)), open(p).read())
+    else:
+        shutil.copyfile(p, os.path.join(mem, "recipe", os.path.basename(p)))
+for d in sorted(glob.glob(os.path.join(rd, "study-*"))):
+    for f in ["SUMMARY.txt", "driver.txt"] + [os.path.basename(x) for x in glob.glob(os.path.join(d, "*.tsv"))]:
+        p = os.path.join(d, f)
+        if os.path.exists(p):
+            write(os.path.join(mem, "results", os.path.basename(d) + "-" + f), open(p).read())
+p = os.path.join(rd, "owners", "owners.txt")
+if os.path.exists(p):
+    write(os.path.join(mem, "results", "allocation-owners.txt"), open(p).read())
+    for tag in ["cycle-20", "cycle-60"]:
+        q = os.path.join(rd, "owners", tag + ".txt")
+        if os.path.exists(q):  # top stacks only: the full dump lists every live allocation site
+            write(os.path.join(mem, "results", "allocation-stacks-" + tag + ".txt"), "".join(open(q, errors="replace").readlines()[:400]))
 
 n = 0
 for p in sorted(glob.glob(os.path.join(root, ".data/diag/cores/coredump-info.*.txt"))):

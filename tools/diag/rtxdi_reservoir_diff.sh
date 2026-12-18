@@ -5,13 +5,18 @@
 # tracing outputs are dumped raw (OFFSCREEN_DUMP_RAW_*). Variants switch off one ingredient of
 # the initial sampling at a time. Output: per variant, the number of distinct reservoir buffers
 # and direct-light images, and which reservoir entries / pixels differ between runs.
+# REUSE=1 keeps RTXDI temporal and spatial reuse on (the stage-5 configuration in which the
+# nondeterminism was seen); FRAMES (default 2) sets how many frames are rendered, DUMP_FRAMES
+# (default all) which are dumped, VARIANTS (default all) which variants run.
 # Usage: tools/diag/rtxdi_reservoir_diff.sh <out> [binary]
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 OUT="$1"; BIN="${2:-$ROOT/.data/native/dxvk-core/remix_offscreen_render}"; RUNS="${RUNS:-8}"
 USDLIB="$ROOT/.data/work/toolkit-build/linux-x86_64/release/extscache/omni.usd.libs-1.0.3+6312fa25.lx64.r.cp312/bin"
 PYPLUG="$ROOT/.data/packman/chk/kit-kernel/110.1.1+production.manylinux_2_35_x86_64.release/kernel/plugins"
-BASE="rtx.graphicsPreset = 4|rtx.upscalerType = 0|rtx.useDenoiser = False|rtx.pathMaxBounces = 1|rtx.pathMinBounces = 1|rtx.postfx.enable = False|rtx.di.enableTemporalReuse = False|rtx.di.enableSpatialReuse = False"
+BASE="rtx.graphicsPreset = 4|rtx.upscalerType = 0|rtx.useDenoiser = False|rtx.pathMaxBounces = 1|rtx.pathMinBounces = 1|rtx.postfx.enable = False"
+[ "${REUSE:-0}" = 1 ] || BASE="$BASE|rtx.di.enableTemporalReuse = False|rtx.di.enableSpatialReuse = False"
+FRAMES="${FRAMES:-2}"; DUMPF="${DUMP_FRAMES:-$(seq -s, 1 "$FRAMES")}"
 declare -A VAR=(
   [minimal]=""
   [novisibility]="rtx.di.enableInitialVisibility = False"
@@ -20,28 +25,28 @@ declare -A VAR=(
   [onesample]="rtx.di.initialSampleCount = 1"
 )
 mkdir -p "$OUT"; sha256sum "$BIN" > "$OUT/binary.sha256"
-for v in minimal novisibility nobestlight nojitter onesample; do
+for v in ${VARIANTS:-minimal novisibility nobestlight nojitter onesample}; do
   for r in $(seq 1 "$RUNS"); do
     w="$OUT/$v/run$r"; mkdir -p "$w/rtx-remix/logs" "$w/rtx-remix/captures" "$w/raw"
     cp -p "$ROOT/rtx-remix/captures/sky_gradient.dds" "$w/rtx-remix/captures/" 2>/dev/null
     IFS='|' read -ra l <<< "$BASE${VAR[$v]:+|${VAR[$v]}}"; printf "%s\n" "${l[@]}" > "$w/rtx.conf"
     (cd "$w" && exec env RTX_ENABLE_ASYNC_COMPILATION=0 RTX_INTEGRATE_INDIRECT_MODE=0 RTX_FRAME_TIME_DELTA_MS=16.667 \
-       OFFSCREEN_DUMP_RAW_DIR="$w/raw" OFFSCREEN_DUMP_RAW_FRAMES=1,2 LD_LIBRARY_PATH="$PYPLUG:$USDLIB" \
-       timeout 300 "$BIN" 640 360 2 "$w/out.png" domyslna domyslne > "$w/stdout.log" 2>&1)
+       OFFSCREEN_DUMP_RAW_DIR="$w/raw" OFFSCREEN_DUMP_RAW_FRAMES="$DUMPF" LD_LIBRARY_PATH="$PYPLUG:$USDLIB" \
+       timeout 300 "$BIN" 640 360 "$FRAMES" "$w/out.png" domyslna domyslne > "$w/stdout.log" 2>&1)
     echo "$v run $r rc=$?"
     rm -rf "${w:?}/rtx-remix"; rm -f "${w:?}"/*.dxvk-cache
   done
 done
-python3 - "$OUT" "$RUNS" <<'PY' | tee "$OUT/summary.txt"
+python3 - "$OUT" "$RUNS" "$FRAMES" <<'PY' | tee "$OUT/summary.txt"
 import glob, hashlib, os, sys
 import numpy as np
-out, runs = sys.argv[1], int(sys.argv[2])
+out, runs, frames = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
 def h(p): return hashlib.sha256(open(p, "rb").read()).hexdigest()[:12] if os.path.exists(p) else None
 for v in sorted(os.listdir(out)):
     d = os.path.join(out, v)
     if not os.path.isdir(d) or not v[0].isalpha(): continue
     print(f"== {v}")
-    for frame in (1, 2):
+    for frame in range(1, frames + 1):
         for name in ("m_rtxdiReservoirBuffer", "m_primaryDirectDiffuseRadiance", "m_primaryDirectSpecularRadiance", "m_finalOutput"):
             files = [os.path.join(d, f"run{r}", "raw", f"f{frame:03d}_{name}.raw") for r in range(1, runs + 1)]
             files = [f for f in files if os.path.exists(f)]
