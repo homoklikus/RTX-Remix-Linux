@@ -2,7 +2,7 @@
 
 **Status:** draft, not published  
 **Component:** `src/dxvk/rtx_render/rtx_nrd_context.cpp` (`NRDContext::dispatch`), caller `RtxContext::dispatchDenoise`  
-**Affected:** stage-5 tree based on upstream `0c86b585`; Linux port verified, Windows not tested (the code path is platform independent)  
+**Affected:** stage-5 and stage-6 trees based on upstream `0c86b585`; Linux port verified, Windows not tested (the code path is platform independent)  
 **Confidence:** high
 
 ## Summary
@@ -37,6 +37,18 @@ output into a scratch image and bind the copy as the input (patch
 `patches/0015-nrd-copy-in-place-radiance-inputs.patch`). The copy has to be made after
 `prepareResources()`, because a resolution change there calls `destroyResources()`.
 
-The patch keeps the copy behind `RTX_NRD_COPY_INPUT=1` because enabling it changes the
-reference images of our tests; an upstream version should make it unconditional (or allocate
-separate output images, which avoids the copy but needs changes in the callers).
+In the port the copy is on by default since stage 6 (`RTX_NRD_COPY_INPUT=0` turns it off for A/B
+comparisons); an upstream version can drop the switch, or allocate separate output images, which
+avoids the copy but needs changes in the callers.
+
+## Stage 6 verification (Linux, 2026-12-18)
+
+* Lifecycle (`tools/diag/nrd_copy_lifecycle.sh`, Khronos validation on): resolution changes,
+  scene changes and denoiser backend changes (NRD, DLSS-RR, DLSS-SR + NRD, no denoiser) all exit
+  cleanly with 0 validation errors. Copies are created when NRD runs (6 to 30 per run depending on
+  the number of resolution/backend changes) and none when NRD is not used. A copy whose input
+  stops aliasing is released at the next dispatch (code path, not exercised by these runs:
+  0 releases); when NRD stops being dispatched altogether,
+  the copies stay allocated until `destroyResources()` (about 100 MB at 1920x1080).
+* Offscreen regression with the copy on: all scenarios match bit for bit against the new,
+  versioned reference set (`reference-stage6-nrdcopy-v1`); earlier reference sets are kept.

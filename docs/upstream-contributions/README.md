@@ -36,7 +36,8 @@ with `git apply --check` against both `a64c875` and `99ef323`.
 | `patches/0012-rtx-option-static-getOptionType.patch` | extra: UB member call before base construction (UBSan) | `issues/issue-12-*.md` | `prs/pr-08-*.md` | UBSan runtime startup/render |
 | `patches/0013-util-sha1-skip-empty-update.patch` | extra: `memcpy` null pointer for zero-length SHA1 update (UBSan) | `issues/issue-13-*.md` | `prs/pr-09-*.md` | UBSan runtime startup |
 | `patches/0014-rtxdi-temporal-confidence-read-previous-frame-copy.patch` | stage 5: RTXDI temporal reuse reads and writes `ReprojectionConfidence` in one dispatch (cross-pixel race) | `issues/issue-19-*.md` | — | `tools/diag/rtxdi_fix_determinism.sh` (20 runs, raw buffer comparison) |
-| `patches/0015-nrd-copy-in-place-radiance-inputs.patch` | stage 5: NRD radiance inputs alias the outputs (RELAX pre-pass reads texels the same dispatch overwrites) | `issues/issue-20-*.md` | — | `tools/diag/rtxdi_fix_determinism.sh` with `RTX_NRD_COPY_INPUT=0/1` (20 runs), `RTX_DIAG_NRD_ALIAS_LOG` |
+| `patches/0015-nrd-copy-in-place-radiance-inputs.patch` | stage 5: NRD radiance inputs alias the outputs (RELAX pre-pass reads texels the same dispatch overwrites) | `issues/issue-20-*.md` | — | `tools/diag/rtxdi_fix_determinism.sh` with `RTX_NRD_COPY_INPUT=0/1` (20 runs), `RTX_DIAG_NRD_ALIAS_LOG`, `tools/diag/nrd_copy_lifecycle.sh` (stage 6: default on) |
+| `patches/0016-presets-keep-importance-sampled-indirect.patch` | stage 6: graphics presets other than Custom replace an explicitly selected Importance Sampled integrator with SHaRC | `issues/issue-21-*.md` | — | NRC study / `tools/diag/nrc_backend_study.sh` with and without `rtx.graphicsPreset = 4` |
 
 ## Stage VI findings (2026-12-15, local drafts only)
 
@@ -103,3 +104,14 @@ All files are local drafts. Do not publish them without explicit user approval.
   `0003` needs refreshing (context conflict after the same commit); all
   other patches apply unchanged. Details are in `VERIFICATION.md` ("Stage 5
   verification") and in `../audyt-bledow-upstream.md` §7.
+
+## Stage 6 (2026-12-18, local drafts only)
+
+- `issues/issue-20-*` + patch `0015` updated: the copy is on by default in the port
+  (`RTX_NRD_COPY_INPUT=0` disables it); lifecycle verification with validation added.
+- `issues/issue-21-presets-replace-importance-sampled.md` + patch `0016`: graphics presets other
+  than Custom silently replace an explicitly selected Importance Sampled indirect integrator with
+  SHaRC. Applies to `0c86b585` (`git apply --check`).
+- Not upstream material: the RTXDI initial-sampling nondeterminism of stage 5 (§3.2 of
+  `docs/determinizm-etap5.md`) did not reproduce in stage 6 (164 runs, also with the stage-5
+  binary), so no patch is proposed.

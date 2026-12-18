@@ -26,6 +26,10 @@ being created: 0 of 150. As far as we can tell this usage is valid Vulkan (no ex
 synchronisation is required between creating pipelines through a cache and destroying an
 unrelated, idle pipeline).
 
+Separately (section "Host memory retained per device lifecycle"), a plain Vulkan reproducer shows
+that memory allocated while compiling ray tracing pipelines is not released by `vkDestroyDevice`:
++6.4 MB per create/compile/destroy cycle, 6.5 GB after 1000 cycles.
+
 ## Environment
 
 | Item | Value |
@@ -336,6 +340,63 @@ Toolkit set); 3 runs ended with SIGSEGV at renderer start-up in a driver-owned t
 passed. A 300-cycle device lifecycle run crashed again at cycle ~250 with the eglcore
 `+0xd5441d` stack (core 824192).
 
+## Host memory retained per device lifecycle by ray tracing pipeline compilation (2026-12-18)
+
+A separate issue from the crashes above, found while measuring memory in repeated device
+lifecycles (create device, compile pipelines, render, destroy everything) of the RTX Remix runtime:
+the process heap grows by 0.5–3.6 MB per lifecycle, and an allocation tracker (LD_PRELOAD,
+48-frame stacks) attributes the growth to allocations made inside `vkCreateRayTracingPipelinesKHR`
+that are still live after `vkDestroyPipeline` and `vkDestroyDevice`.
+
+**Plain Vulkan reproducer** (`reproducer-memory/rt_pipeline_leak_repro.cpp`, no DXVK, no Remix
+code). It recreates the 4 ray tracing pipelines that the runtime creates (same SPIR-V, 12 modules,
+descriptor set layouts with binding flags, pipeline layouts, stages and groups; extracted from a
+GFXReconstruct capture by `gfxr_rt_recipe.py`). Each cycle: create `VkDevice`, create layouts and
+modules, compile the 4 pipelines on 4 threads, destroy pipelines, modules, layouts and the device.
+Heap in use (glibc `mallinfo2`) and RSS are printed after every cycle. Khronos validation layer
+(loaded, checked with `VK_LOADER_DEBUG=layer`): no messages.
+
+| Variant (1000 cycles, values from cycle 20 to 1000) | Heap in use per cycle | RSS per cycle |
+|---|---|---|
+| New device every cycle (`base`) | +6.4 MB | +6.4 MB (332 MB → 6.57 GB) |
+| One device, pipelines recreated every cycle (`--keep-device`) | no trend (oscillates 65–350 MB) | +0.3 MB (453 → 759 MB) |
+
+100 and 300 cycles show the same picture (`results/`): one pipeline compiler thread grows more per
+cycle than four (+3.8 MB vs +1.9 MB over 100 cycles); a shared `VkPipelineCache` (+5.9 MB) or
+deferred host operations (+5.0 MB) do not remove it. The growth does not level off over 1000 cycles,
+so it is not a cache with a size limit, and the tracker shows live allocations, so it is not heap
+fragmentation.
+
+Allocation owners between cycle 20 and 60 of the `base` variant (`results/allocation-owners.txt`):
++4.7 MB of live allocations per cycle, 99.7 % of them below `vkCreateRayTracingPipelinesKHR`
+called from the reproducer's compile threads; by innermost driver library 41 % `libcuda`, 39 %
+`libnvidia-rtcore`, 20 % `libnvidia-eglcore`. The largest stacks hold blocks of about 250 KB, one
+more block every lifecycle per stack:
+
+```
+libcuda.so.1 + 0x4c9d73
+libcuda.so.1 + 0x297d74
+libnvidia-rtcore.so.620.70.10 + 0x4188ff / + 0x430a62 / + 0x430bfb / + 0x430cc4 / + 0x435e1a
+libnvidia-eglcore.so.620.70.10 + 0xd4ce0c / + 0xd50556 / + 0xd55d4a / + 0xd569f7 / + 0xd56b9d
+vkCreateRayTracingPipelinesKHR (reproducer compile thread)
+```
+
+In the full runtime (pipelines compiled through DXVK's state cache) the same tracker put 112 % of
+the growth between cycle 20 and 120 (+513 kB per cycle) in one `libnvidia-gpucomp` stack below
+`libnvidia-glvkspirv` and `vkCreateRayTracingPipelinesKHR`. The libraries differ between the two
+programs, the pattern (allocations made while compiling ray tracing pipelines, kept after the
+device is destroyed) is the same.
+
+Expected behaviour: memory allocated by the driver for a device is released by `vkDestroyDevice`.
+Applications that recreate devices (renderer restarts in an editor such as Omniverse Kit) grow
+without bound. Build and run:
+
+```
+g++ -std=c++17 -O2 rt_pipeline_leak_repro.cpp -o rt_pipeline_leak_repro -lvulkan -lpthread -ldl
+./rt_pipeline_leak_repro --recipe recipe --cycles 300 --threads 4            # new device per cycle
+./rt_pipeline_leak_repro --recipe recipe --cycles 300 --threads 4 --keep-device
+```
+
 ## Other driver observations from the same project (for information)
 
 1. **VK_NV_memory_decompression with invalid input.** Passing a GDeflate page whose payload was
@@ -353,4 +414,6 @@ passed. A 300-cycle device lifecycle run crashed again at cycle ~250 with the eg
 
 * Core dumps listed above — **not attached**; available on request after review.
 * Reproducer source (MIT-style project code) — can be attached.
+* Memory reproducer (`reproducer-memory/`): source, the extracted ray tracing pipeline recipe with
+  its SPIR-V (compiled RTX Remix shaders, open source), results and allocation stacks.
 * `summary.txt` and per-run logs of the reproducer.

@@ -1,0 +1,28 @@
+From: RTX Remix Linux port audit <local-draft>
+Subject: [PATCH] Graphics presets: keep an explicitly selected Importance Sampled integrator
+
+applyIndirectPreset() keeps ReSTIR GI and NRC but replaces every other
+indirect integrator with SHaRC, so rtx.integrateIndirectMode = 0 (Importance
+Sampled, documented as the reference mode for validating the other modes) is
+silently switched to SHaRC under any graphics preset other than Custom. Keep
+it, like ReSTIR GI.
+---
+diff --git a/src/dxvk/rtx_render/rtx_options.cpp b/src/dxvk/rtx_render/rtx_options.cpp
+index 9e43b715..19e4a4f7 100644
+--- a/src/dxvk/rtx_render/rtx_options.cpp
++++ b/src/dxvk/rtx_render/rtx_options.cpp
+@@ -445,6 +445,12 @@ namespace dxvk {
+       if (RtxOptions::integrateIndirectMode() == IntegrateIndirectMode::ReSTIRGI) {
+         return;
+       }
++      // NV-DXVK start: keep an explicitly selected Importance Sampled mode (the reference
++      // integrator); before, every graphics preset other than Custom replaced it with SHaRC.
++      if (RtxOptions::integrateIndirectMode() == IntegrateIndirectMode::ImportanceSampled) {
++        return;
++      }
++      // NV-DXVK end
+ 
+       if (RtxOptions::integrateIndirectMode() == IntegrateIndirectMode::NeuralRadianceCache) {
+         if (NeuralRadianceCache::checkIsSupported(device)) {
+-- 
+draft
