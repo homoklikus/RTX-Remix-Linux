@@ -71,3 +71,30 @@ integratorów Remix do `driver_init_stress`.
   urządzenia. Propozycja (do wdrożenia i zmierzenia w regresji końcowej): wywołanie `malloc_trim(0)`
   na Linuksie na końcu `shutdownNativeRuntime`. Limit testu pamięci (64 MiB na 100 cykli) zostaje
   bez zmian.
+
+## Pomiar po wdrożeniu `malloc_trim` (18.12)
+
+Wdrożono wariant prostszy od propozycji: `DeviceFn::~DeviceFn` (`src/vulkan/vulkan_loader.cpp`)
+na Linuksie wywołuje `malloc_trim(0)` zaraz po `vkDestroyDevice` (dxvk-remix 1cc637f3). Pełna
+kompilacja 18.12, plik testu `runtime_lifecycle_tests` sha `6c7888d3…`. Wyniki w
+`.data/diag/lifecycle-memory3-20261218/`:
+
+| konfiguracja, 100 cykli | RSS na starcie | przyrost RSS | arena wolna na końcu | w użyciu (+mmap) |
+|---|---:|---:|---:|---:|
+| base przed zmianą (17.12) | 717–762 MB | 182–426 MB | — | — |
+| base po zmianie | 511 MB | **73 MB** | 186 MB | +76 MB (0,85 MB/cykl) |
+| noprewarm po zmianie | 334 MB | 1,4 MB | 1,5 MB | ≈0 |
+
+- Przyrost RSS spadł 2,5–6× i jest teraz prawie równy pamięci faktycznie zajętej (76 MB), czyli
+  zatrzymaniu przez sterownik opisanemu wyżej. To potwierdza podział: fragmentacja aren była
+  największym składnikiem, a rzeczywista retencja zostaje bez zmian.
+- Arena nadal pokazuje 186 MB wolnej pamięci w ostatniej próbce. Jest ona zbierana co 10 cykli,
+  gdy urządzenie istnieje, więc wolne bloki z bieżącego cyklu nie zostały jeszcze oddane.
+- Przebieg 300 cykli przerwała po ok. 20 cyklach awaria sterownika o znanej sygnaturze
+  `libnvidia-eglcore.so.620.70.10+0xd5441d` podczas kompilacji potoku RT (rdzeń 623933). Pomiar 300
+  cykli trzeba powtórzyć.
+- Limit testu pamięci (64 MiB na 100 cykli) **nie został zmieniony**. Przy 73 MB (≈70 MiB) wariant
+  base z prewarmingiem nadal go przekracza. Przyczyna leży poza kodem projektu (retencja w
+  bibliotekach NVIDIA, średnia pewność). Pakiet testów cyklu życia przeszedł (rc=0): jego scenariusz
+  100 cykli działa z `RTX_ASYNC_SHADER_PREWARMING=0` (przyrost 1,8 MB), a prewarming sprawdza osobny
+  scenariusz active-workers bez limitu RSS.
