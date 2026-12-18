@@ -18,6 +18,7 @@
 // Usage: nrc_linux_test [frames] [--json out.json]
 
 #include <NrcVk.h>
+#include "nrc_linux/nrc_linux_backend.h"
 
 #include <algorithm>
 #include <chrono>
@@ -142,9 +143,23 @@ Gpu createGpu() {
 
   VkPhysicalDeviceShaderAtomicFloatFeaturesEXT atomic { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT };
   atomic.shaderBufferFloat32AtomicAdd = VK_TRUE;
+  // NRC_TEST_COOPMAT=1: device with VK_KHR_cooperative_matrix (Tensor Core backend of the
+  // independent NRC); the library is told through SetLinuxDeviceCooperativeMatrixEnabled.
+  const bool coopmat = std::getenv("NRC_TEST_COOPMAT") && std::getenv("NRC_TEST_COOPMAT")[0] == '1';
+  VkPhysicalDeviceCooperativeMatrixFeaturesKHR cm {};
+  cm.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR;
+  cm.cooperativeMatrix = VK_TRUE;
+  cm.pNext = &atomic;
+  VkPhysicalDeviceVulkan11Features v11 {};
+  v11.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES;
+  v11.storageBuffer16BitAccess = coopmat ? VK_TRUE : VK_FALSE;
+  v11.pNext = coopmat ? static_cast<void*>(&cm) : static_cast<void*>(&atomic);
   VkPhysicalDeviceVulkan12Features v12 { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
   v12.scalarBlockLayout = VK_TRUE;
-  v12.pNext = &atomic;
+  v12.shaderFloat16 = coopmat ? VK_TRUE : VK_FALSE;
+  v12.vulkanMemoryModel = coopmat ? VK_TRUE : VK_FALSE;
+  v12.vulkanMemoryModelDeviceScope = coopmat ? VK_TRUE : VK_FALSE;
+  v12.pNext = &v11;
   VkPhysicalDeviceFeatures2 f2 { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
   f2.features.shaderStorageImageReadWithoutFormat = VK_TRUE;
   f2.features.shaderStorageImageWriteWithoutFormat = VK_TRUE;
@@ -155,14 +170,15 @@ Gpu createGpu() {
   qci.queueFamilyIndex = g.family;
   qci.queueCount = 1;
   qci.pQueuePriorities = &prio;
-  const char* exts[] = { VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME };
+  const char* exts[] = { VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME, VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME };
   VkDeviceCreateInfo dci { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO };
   dci.pNext = &f2;
   dci.queueCreateInfoCount = 1;
   dci.pQueueCreateInfos = &qci;
-  dci.enabledExtensionCount = 1;
+  dci.enabledExtensionCount = coopmat ? 2 : 1;
   dci.ppEnabledExtensionNames = exts;
   VK_CHECK(vkCreateDevice(g.phys, &dci, nullptr, &g.device));
+  nrc::SetLinuxDeviceCooperativeMatrixEnabled(coopmat);
   vkGetDeviceQueue(g.device, g.family, 0, &g.queue);
 
   VkCommandPoolCreateInfo pci { VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO };

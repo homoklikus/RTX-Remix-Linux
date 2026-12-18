@@ -26,7 +26,16 @@ for dir in nrc_linux tue_linux; do
       [[ -e "$dep" && "$dep" -nt "$header" ]] && stale=1
     done
     if (( stale )); then
-      glslangValidator --quiet -V --target-env vulkan1.2 --vn "$name" -o "$header.tmp" "$f"
+      if grep -q "nrc_linux_cm_common.glsl" "$f"; then
+        # cooperative-matrix shaders (GL_KHR_cooperative_matrix): glslc, which knows the extension;
+        # the glslang used for the other shaders does not
+        command -v glslc >/dev/null || { echo "glslc not found in PATH (needed for $name)" >&2; exit 2; }
+        glslc --target-env=vulkan1.3 -O -mfmt=c -o "$header.inc" "$f"
+        { printf 'static const uint32_t %s[] =\n' "$name"; cat "$header.inc"; printf ';\n'; } > "$header.tmp"
+        rm -f "$header.inc"
+      else
+        glslangValidator --quiet -V --target-env vulkan1.2 --vn "$name" -o "$header.tmp" "$f"
+      fi
       mv "$header.tmp" "$header"
     fi
   done

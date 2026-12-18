@@ -14,7 +14,7 @@ OUT="${NATIVE_BUILD_DIR:-$ROOT/.data/native/dxvk-core}"
 
 "$ROOT/tools/native/build_nrc_linux_shaders.sh" "$OUT"
 g++ -std=c++17 -O2 -g "${NATIVE_PORT_WARN_FLAGS[@]}" ${NATIVE_SANITIZE_FLAGS:-} \
-  -D'__declspec(x)=' -I"$SRC/submodules/nrc/Include" -I"$OUT" \
+  -D'__declspec(x)=' -I"$SRC/submodules/nrc/Include" -I"$OUT" -I"$SRC/src/dxvk/rtx_render" \
   "$ROOT/tools/native/nrc_linux_test.cpp" "$SRC/src/dxvk/rtx_render/rtx_nrc_linux.cpp" \
   -o "$OUT/nrc_linux_test" -lvulkan -ldl -lpthread
 echo "Gotowe: $OUT/nrc_linux_test"
