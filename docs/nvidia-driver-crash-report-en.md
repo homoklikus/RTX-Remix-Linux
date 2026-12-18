@@ -302,23 +302,29 @@ practical with a full renderer. The faster context below is preferable for such 
 
 Two failure classes, not one:
 
-1. **Driver crash** (5 runs): SIGSEGV/SIGABRT with frame 0 at `libnvidia-eglcore.so.620.70.10 +
-   0xd5441d`, while an RT pipeline is being compiled by `vkCreateRayTracingPipelinesKHR`
-   (application frame `DxvkRaytracingPipeline::createPipeline`, called from the asynchronous
-   shader prewarming worker) during process shutdown. Peak RSS 1.76 GB, peak VRAM 203-247 MiB,
-   GPU temperature 44-48 C, i.e. ordinary conditions; the crashes are spread over the whole
-   8.5 hours (02:30, 03:17, 05:43, 07:22, 08:26).
+1. **Driver crash** (5 runs): SIGSEGV in a **driver-owned thread** (frames #2..#0
+   `libnvidia-eglcore.so.620.70.10 + 0x98304a -> +0xd04b22 -> +0xd5441d`, started by libc
+   `start_thread`; no application frame on that stack). What the application threads were doing
+   at that moment (systemd-coredump stack traces of all 29-32 threads):
+   * in 4 of 5 crashes the main thread was in start-up: first frame, `RtxContext::
+     prepareScreenResolution` waiting for an asynchronous task (`std::future::wait` ->
+     `std::thread::join`); no application thread was inside `vkCreateRayTracingPipelinesKHR`;
+   * in 1 of 5 crashes an application thread was inside `vkCreateRayTracingPipelinesKHR`
+     (`DxvkRaytracingPipeline::createPipeline`, asynchronous shader prewarming) while the main
+     thread slept.
+   Peak RSS 1.76 GB, peak VRAM 203-247 MiB, GPU temperature 44-48 C, i.e. ordinary conditions;
+   the crashes are spread over the whole 8.5 hours (02:30, 03:17, 05:43, 07:22, 08:26).
 2. **`VK_ERROR_DEVICE_LOST` from vkCreateDevice** (3 runs, one per variant): the process stalled
    for 60-71 s before device creation failed; RSS stayed at 0.22-0.24 GB, no rendering had
    started. One occurrence per variant suggests a system-level event (another GPU client, power
    management) rather than an effect of the variant; we have no evidence either way and report it
    separately.
 
-The same `eglcore+0xd5441d` frame occurs in our device lifecycle test (create device, render a few
-frames, destroy, repeat) when a device is destroyed while prewarm compilation is running: it
-occurred again at cycle ~20 of a 300-cycle run on 2026-12-18 (core 623933; backtrace
-`ioctl <- eglcore ... <- vkCreateRayTracingPipelinesKHR <- DxvkRaytracingPipeline::createPipeline
-<- compilePipeline`). This is a much faster way to reproduce it than the full render loop.
+The same crashing stack (driver-owned thread, `eglcore+0xd5441d`) occurs in our device lifecycle
+test (create device, render a few frames, destroy, repeat): it occurred again at cycle ~20 of a
+300-cycle run on 2026-12-18 (core 623933). There, application threads were inside
+`vkCreateRayTracingPipelinesKHR` (`DxvkRaytracingPipeline::createPipeline <- compilePipeline`,
+one of them blocked in `ioctl` inside eglcore) while the device was being shut down. This is a much faster way to reproduce it than the full render loop.
 
 ## Other driver observations from the same project (for information)
 
