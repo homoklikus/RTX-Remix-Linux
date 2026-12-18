@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Wed, 16 Dec 2026 12:43:25 +0100
-Subject: [PATCH 47/62] Linux: VK_EXT_device_fault diagnostics after device
+Subject: [PATCH 47/71] Linux: VK_EXT_device_fault diagnostics after device
  loss
 
 Enables deviceFault when supported (vendor binary dumps stay off), and on

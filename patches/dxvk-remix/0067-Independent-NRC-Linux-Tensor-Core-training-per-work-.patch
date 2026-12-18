@@ -1,0 +1,270 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Fri, 18 Dec 2026 16:02:12 +0100
+Subject: [PATCH 67/71] Independent NRC (Linux), Tensor Core training:
+ per-work-group MLP gradients summed by a reduction pass instead of float
+ atomics (deterministic MLP gradients)
+
+---
+ .../nrc_linux/nrc_linux_cm_common.glsl        |  4 +++
+ .../nrc_linux/nrc_linux_reduce.comp           | 23 +++++++++++++
+ .../nrc_linux/nrc_linux_train_cm.comp         | 34 +++++++++++--------
+ src/dxvk/rtx_render/rtx_nrc_linux.cpp         | 26 +++++++++-----
+ 4 files changed, 64 insertions(+), 23 deletions(-)
+ create mode 100644 src/dxvk/rtx_render/nrc_linux/nrc_linux_reduce.comp
+
+diff --git a/src/dxvk/rtx_render/nrc_linux/nrc_linux_cm_common.glsl b/src/dxvk/rtx_render/nrc_linux/nrc_linux_cm_common.glsl
+index 2c55ab6e..28f954b1 100644
+--- a/src/dxvk/rtx_render/nrc_linux/nrc_linux_cm_common.glsl
++++ b/src/dxvk/rtx_render/nrc_linux/nrc_linux_cm_common.glsl
+@@ -22,6 +22,10 @@
+ 
+ layout(set = 0, binding = 15, std430) buffer NrcCmWeights { float16_t cmWeights[]; };
+ layout(set = 0, binding = 16, std430) buffer NrcCmBias { float cmBias[]; };
++// Per-work-group MLP gradients of the cooperative-matrix training pass ([group][NRC_CM_PARTIAL_STRIDE]),
++// summed by nrc_linux_reduce into grads.
++layout(set = 0, binding = 17, std430) buffer NrcCmPartial { float cmPartial[]; };
++#define NRC_CM_PARTIAL_STRIDE 12800u   // = NRC_HASH_BASE (MLP parameters incl. padding)
+ 
+ #define NRC_CM_A coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA>
+ #define NRC_CM_B coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB>
+diff --git a/src/dxvk/rtx_render/nrc_linux/nrc_linux_reduce.comp b/src/dxvk/rtx_render/nrc_linux/nrc_linux_reduce.comp
+new file mode 100644
+index 00000000..78628cfb
+--- /dev/null
++++ b/src/dxvk/rtx_render/nrc_linux/nrc_linux_reduce.comp
+@@ -0,0 +1,23 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++// Independent NRC for Linux, cooperative-matrix backend: sums the per-work-group MLP gradients of
++// nrc_linux_train_cm (cmPartial) into grads, one thread per MLP parameter, in a fixed order
++// (deterministic, no atomics). pc.batchSize / 64 work groups contributed; with no training
++// records the training pass wrote nothing and the gradients stay zero.
++#include "nrc_linux_common.glsl"
++#include "nrc_linux_cm_common.glsl"
++
++layout(local_size_x = 64) in;
++
++void main() {
++  uint i = nrcLinearGroup() * 64u + gl_LocalInvocationID.x;
++  if (i >= NRC_MLP_PARAMS)
++    return;
++  if (min(counters[1], pc.recordCap) == 0u)
++    return;
++  uint groups = max(pc.batchSize, 64u) / 64u;
++  float sum = 0.0;
++  for (uint g = 0u; g < groups; ++g)
++    sum += cmPartial[g * NRC_CM_PARTIAL_STRIDE + i];
++  grads[i] = sum;
++}
+diff --git a/src/dxvk/rtx_render/nrc_linux/nrc_linux_train_cm.comp b/src/dxvk/rtx_render/nrc_linux/nrc_linux_train_cm.comp
+index 76e2525b..2257d378 100644
+--- a/src/dxvk/rtx_render/nrc_linux/nrc_linux_train_cm.comp
++++ b/src/dxvk/rtx_render/nrc_linux/nrc_linux_train_cm.comp
+@@ -6,8 +6,10 @@
+ // backpropagation through the MLP and into the hash grid; all matrix products on Tensor Cores
+ // with fp16 operands and fp32 accumulation. Loss gradients are kept unscaled in fp16 (values
+ // O(1)); the 1 / (batch * 3) factor is applied in fp32 when the gradients are accumulated, so
+-// small gradients do not underflow in fp16. Gradients are summed with float atomics as in the
+-// fp32 backend; nrc_linux_adam applies them to the fp32 master weights.
++// small gradients do not underflow in fp16. MLP gradients are written per work group into
++// cmPartial (no atomics, deterministic) and summed by nrc_linux_reduce; hash grid gradients are
++// sparse and use float atomics as in the fp32 backend. nrc_linux_adam applies them to the fp32
++// master weights.
+ #include "nrc_linux_common.glsl"
+ #include "nrc_linux_cm_common.glsl"
+ 
+@@ -23,17 +25,20 @@ shared vec3 sPos[S];
+ 
+ #define ACT(l) ((l) * S * LD)
+ 
+-// atomically adds a 16x16 fp32 tile (stored by this subgroup at sF[sg * 256]) to grads
++uint gPartialBase;   // this work group's row of cmPartial
++
++void putGrad(uint index, float g) {
++  cmPartial[gPartialBase + index] = (isnan(g) || isinf(g)) ? 0.0 : g;
++}
++
++// writes a 16x16 fp32 tile (stored by this subgroup at sF[sg * 256]) into this group's partial gradients
+ void addTile(uint sg, uint lane, uint gradBase, uint rowStride, uint rowOff, uint colOff, uint cols, float scale) {
+   subgroupMemoryBarrierShared();
+   subgroupBarrier();
+   for (uint i = lane; i < 256u; i += 32u) {
+     uint r = i / 16u, c = i % 16u;
+-    if (c < cols) {
+-      float g = sF[sg * 256u + i] * scale;
+-      if (g != 0.0 && !isnan(g) && !isinf(g))
+-        atomicAdd(grads[gradBase + (rowOff + r) * rowStride + colOff + c], g);
+-    }
++    if (c < cols)
++      putGrad(gradBase + (rowOff + r) * rowStride + colOff + c, sF[sg * 256u + i] * scale);
+   }
+   subgroupMemoryBarrierShared();
+   subgroupBarrier();
+@@ -85,6 +90,7 @@ void main() {
+   uint batch = max(pc.batchSize, 1u);
+   float gradScale = 1.0 / float(batch * 3u);
+   uint group = nrcLinearGroup();
++  gPartialBase = group * NRC_CM_PARTIAL_STRIDE;
+ 
+   // Pick and encode the records (threads 0..63).
+   vec3 target = vec3(0.0);
+@@ -169,13 +175,13 @@ void main() {
+       c = coopMatMulAdd(a, b, c);
+     }
+     coopMatStore(c, sF, sg * 256u, 16u, NRC_CM_ROW);
+-    addTile(sg, lane, NRC_W3, 4u, sg * 16u, 0u, 3u, gradScale);
++    addTile(sg, lane, NRC_W3, 4u, sg * 16u, 0u, 4u, gradScale);
+   }
+-  if (t < 3u) {
++  if (t < 4u) {
+     float gb = 0.0;
+     for (uint s = 0u; s < S; ++s)
+       gb += float(sDout[s * 16u + t]);
+-    atomicAdd(grads[NRC_B3 + t], gb * gradScale);
++    putGrad(NRC_B3 + t, gb * gradScale);
+   }
+   // delta3 = (dout * W3^T) before the mask, into sD (rows of subgroup sg).
+   for (uint nt = 0u; nt < 4u; ++nt) {
+@@ -199,7 +205,7 @@ void main() {
+   if (t < 64u) {
+     float gb = 0.0;
+     for (uint s = 0u; s < S; ++s) gb += float(sD[s * LD + t]);
+-    atomicAdd(grads[NRC_B2 + t], gb * gradScale);
++    putGrad(NRC_B2 + t, gb * gradScale);
+   }
+   barrier();
+   for (uint i = t; i < S * LD; i += 128u)
+@@ -210,7 +216,7 @@ void main() {
+   if (t < 64u) {
+     float gb = 0.0;
+     for (uint s = 0u; s < S; ++s) gb += float(sAct[ACT(3u) + s * LD + t]);
+-    atomicAdd(grads[NRC_B1 + t], gb * gradScale);
++    putGrad(NRC_B1 + t, gb * gradScale);
+   }
+   barrier();
+   for (uint i = t; i < S * LD; i += 128u)
+@@ -221,7 +227,7 @@ void main() {
+   if (t < 64u) {
+     float gb = 0.0;
+     for (uint s = 0u; s < S; ++s) gb += float(sD[s * LD + t]);
+-    atomicAdd(grads[NRC_B0 + t], gb * gradScale);
++    putGrad(NRC_B0 + t, gb * gradScale);
+   }
+   barrier();
+ 
+diff --git a/src/dxvk/rtx_render/rtx_nrc_linux.cpp b/src/dxvk/rtx_render/rtx_nrc_linux.cpp
+index 49c8e296..63ca4b70 100644
+--- a/src/dxvk/rtx_render/rtx_nrc_linux.cpp
++++ b/src/dxvk/rtx_render/rtx_nrc_linux.cpp
+@@ -60,6 +60,7 @@
+ #include "nrc_linux/nrc_linux_pack.h"
+ #include "nrc_linux/nrc_linux_infer_cm.h"
+ #include "nrc_linux/nrc_linux_train_cm.h"
++#include "nrc_linux/nrc_linux_reduce.h"
+ #include "nrc_linux/nrc_linux_backend.h"
+ 
+ namespace nrc {
+@@ -204,7 +205,7 @@ namespace {
+     void* mapped = nullptr;
+   };
+ 
+-  enum PipelineId { kInit, kInfer, kBuildRecords, kTrain, kAdam, kResolve, kPack, kInferCm, kTrainCm, kPipelineCount };
++  enum PipelineId { kInit, kInfer, kBuildRecords, kTrain, kAdam, kResolve, kPack, kInferCm, kTrainCm, kReduce, kPipelineCount };
+   constexpr uint32_t kFirstCmPipeline = kPack;
+ 
+   // Cooperative-matrix (Tensor Core) backend, see nrc_linux_cm_common.glsl.
+@@ -212,6 +213,8 @@ namespace {
+   constexpr uint32_t kCmSetBias = 4096;
+   constexpr uint32_t kCmPackElements = 2 * kCmSetHalfs + 2 * kCmSetBias;
+   constexpr uint32_t kCmTrainSamplesPerGroup = 64;
++  constexpr uint32_t kCmPartialStride = 12800;     // floats per work group (MLP parameters incl. padding)
++  constexpr uint32_t kMlpParams = 12740;
+ 
+   // Set by the caller (Remix) before Context::Create: the VkDevice has VK_KHR_cooperative_matrix
+   // and the Vulkan memory model enabled. Standalone users that do not call it keep the fp32 backend.
+@@ -313,7 +316,8 @@ namespace {
+       if (!createBuffer(m_netState, sizeof(NetState), false) ||
+           !createBuffer(m_lossReadback, kLossRing * 2 * sizeof(uint32_t), true) ||
+           !createBuffer(m_cmWeights, VkDeviceSize(2) * kCmSetHalfs * sizeof(uint16_t), false) ||
+-          !createBuffer(m_cmBias, VkDeviceSize(2) * kCmSetBias * sizeof(float), false))
++          !createBuffer(m_cmBias, VkDeviceSize(2) * kCmSetBias * sizeof(float), false) ||
++          !createBuffer(m_cmPartial, VkDeviceSize(m_useCm ? kBatchSize / kCmTrainSamplesPerGroup : 1) * kCmPartialStride * sizeof(float), false))
+         return Status::OutOfMemory;
+       std::memset(m_lossReadback.mapped, 0, size_t(m_lossReadback.size));
+ 
+@@ -530,9 +534,11 @@ namespace {
+           pc.batchSize = kBatchSize;
+           if (computeLoss)
+             pc.flags |= kFlagComputeLoss;
+-          if (m_useCm)
++          if (m_useCm) {
+             dispatch(cmd, kTrainCm, set, pc, kBatchSize / kCmTrainSamplesPerGroup);
+-          else
++            barrier(cmd);
++            dispatch(cmd, kReduce, set, pc, ceilDiv(kMlpParams, 64));  // per-group MLP gradients -> grads
++          } else
+             dispatch(cmd, kTrain, set, pc, kBatchSize / kTrainSamplesPerGroup);
+           barrier(cmd);
+           profileMark(cmd, kMarkTrain);
+@@ -677,7 +683,7 @@ namespace {
+     std::array<VkPipeline, kPipelineCount> m_pipelines {};
+ 
+     OwnedBuffer m_params, m_paramsEma, m_grads, m_adamM, m_adamV, m_netState, m_lossReadback;
+-    OwnedBuffer m_cmWeights, m_cmBias;
++    OwnedBuffer m_cmWeights, m_cmBias, m_cmPartial;
+     bool m_useCm = false;            // cooperative-matrix (Tensor Core) backend active
+     bool m_cmPacked = false;         // fp16 weights match the fp32 master weights
+     std::vector<Generation> m_generations;
+@@ -953,7 +959,7 @@ namespace {
+     }
+ 
+     bool createLayouts() {
+-      std::array<VkDescriptorSetLayoutBinding, 17> bindings {};
++      std::array<VkDescriptorSetLayoutBinding, 18> bindings {};
+       for (uint32_t i = 0; i < bindings.size(); ++i) {
+         bindings[i].binding = i;
+         bindings[i].descriptorType = i == 14 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+@@ -986,6 +992,7 @@ namespace {
+         { nrc_linux_pack, sizeof(nrc_linux_pack), "pack" },
+         { nrc_linux_infer_cm, sizeof(nrc_linux_infer_cm), "infer_cm" },
+         { nrc_linux_train_cm, sizeof(nrc_linux_train_cm), "train_cm" },
++        { nrc_linux_reduce, sizeof(nrc_linux_reduce), "reduce" },
+       } };
+       for (uint32_t i = 0; i < kPipelineCount; ++i) {
+         if (i >= kFirstCmPipeline && !m_useCm)
+@@ -1030,7 +1037,7 @@ namespace {
+ 
+       Generation gen;
+       VkDescriptorPoolSize sizes[2] = {
+-        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 16 * (1 + kResolveRing) },
++        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 17 * (1 + kResolveRing) },
+         { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1 + kResolveRing },
+       };
+       VkDescriptorPoolCreateInfo poolInfo { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
+@@ -1054,7 +1061,7 @@ namespace {
+       for (uint32_t i = 0; i < kResolveRing; ++i)
+         gen.resolveSets[i] = sets[1 + i];
+ 
+-      std::array<VkDescriptorBufferInfo, 16> infos;
++      std::array<VkDescriptorBufferInfo, 17> infos;
+       for (uint32_t i = 0; i < 8; ++i) {
+         const vulkan::BufferInfo& b = m_buffers.buffers[i];
+         infos[i] = { b.resource, b.allocatedOffset, b.allocatedSize };
+@@ -1064,6 +1071,7 @@ namespace {
+         infos[8 + i] = { own[i]->buffer, 0, VK_WHOLE_SIZE };
+       infos[14] = { m_cmWeights.buffer, 0, VK_WHOLE_SIZE };   // binding 15
+       infos[15] = { m_cmBias.buffer, 0, VK_WHOLE_SIZE };      // binding 16
++      infos[16] = { m_cmPartial.buffer, 0, VK_WHOLE_SIZE };   // binding 17
+ 
+       std::vector<VkWriteDescriptorSet> writes;
+       writes.reserve(sets.size() * infos.size());
+@@ -1099,7 +1107,7 @@ namespace {
+       if (m_setLayout)
+         m_vk.vkDestroyDescriptorSetLayout(m_device, m_setLayout, nullptr);
+       for (OwnedBuffer* b : { &m_params, &m_paramsEma, &m_grads, &m_adamM, &m_adamV, &m_netState, &m_lossReadback,
+-                              &m_cmWeights, &m_cmBias })
++                              &m_cmWeights, &m_cmBias, &m_cmPartial })
+         destroyBuffer(*b);
+       if (m_queryPool)
+         m_vk.vkDestroyQueryPool(m_device, m_queryPool, nullptr);

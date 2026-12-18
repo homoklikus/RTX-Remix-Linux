@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Thu, 17 Dec 2026 07:25:40 +0100
-Subject: [PATCH 58/62] Linux diagnostics: per-shader SPIR-V override and
+Subject: [PATCH 58/71] Linux diagnostics: per-shader SPIR-V override and
  running without VkPipelineCache
 
 RTX_DIAG_SHADER_OVERRIDE_DIR=<dir> replaces the embedded SPIR-V of a shader with

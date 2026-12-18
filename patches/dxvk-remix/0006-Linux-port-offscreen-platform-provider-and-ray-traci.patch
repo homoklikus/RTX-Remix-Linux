@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Mon, 14 Dec 2026 14:12:46 +0100
-Subject: [PATCH 06/62] Linux port: offscreen platform provider and ray tracing
+Subject: [PATCH 06/71] Linux port: offscreen platform provider and ray tracing
  device extensions
 
 - DxvkPlatformExts: Linux offscreen provider replaces Win32 WSI, so the

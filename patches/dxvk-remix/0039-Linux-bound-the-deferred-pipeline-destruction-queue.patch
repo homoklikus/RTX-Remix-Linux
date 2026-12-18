@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Wed, 16 Dec 2026 11:14:29 +0100
-Subject: [PATCH 39/62] Linux: bound the deferred pipeline destruction queue
+Subject: [PATCH 39/71] Linux: bound the deferred pipeline destruction queue
 
 Pipeline destruction deferred while ray tracing pipelines are being created
 (driver workaround) now waits once 64 destructions are pending, and the

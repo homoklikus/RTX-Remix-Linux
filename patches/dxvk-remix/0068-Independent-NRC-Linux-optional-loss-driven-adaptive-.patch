@@ -1,0 +1,100 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Fri, 18 Dec 2026 16:03:05 +0100
+Subject: [PATCH 68/71] Independent NRC (Linux): optional loss-driven adaptive
+ training iterations (RTX_NRC_LINUX_ADAPTIVE_ITERATIONS=1, off by default)
+
+---
+ src/dxvk/rtx_render/rtx_nrc_linux.cpp | 44 ++++++++++++++++++++++++---
+ 1 file changed, 40 insertions(+), 4 deletions(-)
+
+diff --git a/src/dxvk/rtx_render/rtx_nrc_linux.cpp b/src/dxvk/rtx_render/rtx_nrc_linux.cpp
+index 63ca4b70..1141f9fe 100644
+--- a/src/dxvk/rtx_render/rtx_nrc_linux.cpp
++++ b/src/dxvk/rtx_render/rtx_nrc_linux.cpp
+@@ -477,7 +477,32 @@ namespace {
+     // replacement, i.e. it pads short batches like the runtime's comment expects from the SDK,
+     // so this implementation trains at least one iteration per frame while training is enabled.
+     uint32_t trainingIterations() const {
+-      return std::clamp(std::max(m_frame.numTrainingIterations, 1u), 1u, 16u);
++      const uint32_t base = std::clamp(std::max(m_frame.numTrainingIterations, 1u), 1u, 16u);
++      return m_adaptive ? std::clamp(m_adaptiveIterations, 1u, base) : base;
++    }
++
++    // Adaptive training iterations (stage 6, RTX_NRC_LINUX_ADAPTIVE_ITERATIONS=1): the training loss
++    // (read back kLossRing frames late) drives the iteration count between 1 and the runtime's
++    // count. A loss that rises above its slow average (scene or lighting change, camera cut) restores
++    // the full count for kAdaptHold frames; a loss that has settled halves the count step by step.
++    void updateAdaptiveIterations(float loss) {
++      if (!(loss > 0.f) || !std::isfinite(loss))
++        return;
++      if (m_lossSlow <= 0.f) {
++        m_lossFast = m_lossSlow = loss;
++        return;
++      }
++      m_lossFast = 0.7f * m_lossFast + 0.3f * loss;
++      m_lossSlow = 0.97f * m_lossSlow + 0.03f * loss;
++      const uint32_t full = std::clamp(std::max(m_frame.numTrainingIterations, 1u), 1u, 16u);
++      if (m_lossFast > 1.15f * m_lossSlow) {
++        m_adaptiveIterations = full;
++        m_adaptHoldUntil = m_frameIndex + kAdaptHold;
++      } else if (m_frameIndex >= m_adaptHoldUntil && m_lossFast < 1.02f * m_lossSlow) {
++        if ((m_frameIndex % 8) == 0)
++          m_adaptiveIterations = std::max(1u, m_adaptiveIterations / 2);
++      }
++      m_adaptiveIterations = std::clamp(m_adaptiveIterations, 1u, full);
+     }
+ 
+     Status queryAndTrain(VkCommandBuffer cmd, float* lossOut, bool doQuery) {
+@@ -516,7 +541,7 @@ namespace {
+         }
+       }
+ 
+-      const bool computeLoss = lossOut != nullptr || m_traceFile != nullptr;
++      const bool computeLoss = lossOut != nullptr || m_traceFile != nullptr || m_adaptive;
+       if (computeLoss) {
+         m_vk.vkCmdFillBuffer(cmd, m_netState.buffer, offsetof(NetState, lossSum), 2 * sizeof(uint32_t), 0);
+         barrier(cmd);
+@@ -553,7 +578,7 @@ namespace {
+         }
+       }
+ 
+-      if (computeLoss && lossOut) {
++      if (computeLoss && (lossOut || m_adaptive)) {
+         const uint32_t slot = uint32_t(m_frameIndex % kLossRing);
+         VkBufferCopy copy { offsetof(NetState, lossSum), slot * 2 * sizeof(uint32_t), 2 * sizeof(uint32_t) };
+         m_vk.vkCmdCopyBuffer(cmd, m_netState.buffer, m_lossReadback.buffer, 1, &copy);
+@@ -563,7 +588,11 @@ namespace {
+         const uint32_t* data = static_cast<const uint32_t*>(m_lossReadback.mapped) + readSlot * 2;
+         float sum;
+         std::memcpy(&sum, &data[0], sizeof(float));
+-        *lossOut = data[1] ? sum / float(data[1]) : 0.f;
++        const float loss = data[1] ? sum / float(data[1]) : 0.f;
++        if (lossOut)
++          *lossOut = loss;
++        if (m_adaptive)
++          updateAdaptiveIterations(loss);
+       }
+       if (m_traceFile)
+         traceFrame(cmd, doQuery);
+@@ -685,6 +714,11 @@ namespace {
+     OwnedBuffer m_params, m_paramsEma, m_grads, m_adamM, m_adamV, m_netState, m_lossReadback;
+     OwnedBuffer m_cmWeights, m_cmBias, m_cmPartial;
+     bool m_useCm = false;            // cooperative-matrix (Tensor Core) backend active
++    bool m_adaptive = [] { const char* e = std::getenv("RTX_NRC_LINUX_ADAPTIVE_ITERATIONS"); return e && e[0] == '1'; }();
++    static constexpr uint64_t kAdaptHold = 60;
++    uint32_t m_adaptiveIterations = 16;
++    uint64_t m_adaptHoldUntil = 0;
++    float m_lossFast = 0.f, m_lossSlow = 0.f;
+     bool m_cmPacked = false;         // fp16 weights match the fp32 master weights
+     std::vector<Generation> m_generations;
+ 
+@@ -850,6 +884,8 @@ namespace {
+       m_useCm = supported && want != "fp32";
+       logMessage(LogLevel::Info, std::string("backend: ") + (m_useCm ? "Tensor Cores (cooperative matrix, fp16 x fp16 + fp32)" : "fp32") +
+                                  " (requested " + want + ", Tensor Core configuration " + (supported ? "available" : "not available") + ")");
++      if (m_adaptive)
++        logMessage(LogLevel::Info, "adaptive training iterations enabled (RTX_NRC_LINUX_ADAPTIVE_ITERATIONS=1)");
+       if (want == "tensor" && !supported)
+         logMessage(LogLevel::Warning, "RTX_NRC_LINUX_BACKEND=tensor requested but the device has no usable cooperative-matrix configuration");
+     }

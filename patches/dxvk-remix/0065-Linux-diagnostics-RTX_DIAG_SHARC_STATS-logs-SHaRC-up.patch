@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Fri, 18 Dec 2026 15:14:36 +0100
+Subject: [PATCH 65/71] Linux diagnostics: RTX_DIAG_SHARC_STATS logs SHaRC
+ update counters
+
+---
+ .../rtx_spatially_hashed_radiance_cache.cpp          | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/src/dxvk/rtx_render/rtx_spatially_hashed_radiance_cache.cpp b/src/dxvk/rtx_render/rtx_spatially_hashed_radiance_cache.cpp
+index 3571d0fe..9b7d46a7 100644
+--- a/src/dxvk/rtx_render/rtx_spatially_hashed_radiance_cache.cpp
++++ b/src/dxvk/rtx_render/rtx_spatially_hashed_radiance_cache.cpp
+@@ -31,6 +31,7 @@
+ #include "rtx_context.h"
+ #include "rtx/pass/raytrace_args.h"
+ #include "rtx_camera.h"
++#include "../../util/util_env.h"
+ #include "rtx_debug_view.h"
+ #include "rtx_sparse_rendering.h"
+ #include "rtx_options.h"
+@@ -312,6 +313,17 @@ namespace dxvk {
+     m_numberOfUpdateRecords.store(pCounters[SHARC_UPDATE_COUNTER_RECORDS], std::memory_order_relaxed);
+     m_numberOfUpdatePaths.store(pCounters[SHARC_UPDATE_COUNTER_PATHS], std::memory_order_relaxed);
+ 
++    // Linux diagnostics (stage 6 SHaRC audit): RTX_DIAG_SHARC_STATS=1 logs the update counters
++    // every 30 frames.
++    static const bool logStats = env::getEnvVar("RTX_DIAG_SHARC_STATS") == "1";
++    if (logStats && m_device->getCurrentFrameId() % 30 == 0) {
++      Logger::info(str::format("[RTX] SHaRC stats frame ", m_device->getCurrentFrameId(),
++                               ": update records ", pCounters[SHARC_UPDATE_COUNTER_RECORDS],
++                               ", update paths ", pCounters[SHARC_UPDATE_COUNTER_PATHS],
++                               ", render ", m_renderDimensions.width, "x", m_renderDimensions.height,
++                               ", max update grid ", m_maxUpdateDimensions.width, "x", m_maxUpdateDimensions.height));
++    }
++
+     memset(pCounters, 0, countersSize);
+   }
+ 

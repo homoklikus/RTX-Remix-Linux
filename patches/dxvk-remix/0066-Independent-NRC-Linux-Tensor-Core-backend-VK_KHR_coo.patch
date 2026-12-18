@@ -1,0 +1,864 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Fri, 18 Dec 2026 15:14:36 +0100
+Subject: [PATCH 66/71] Independent NRC (Linux): Tensor Core backend
+ (VK_KHR_cooperative_matrix inference and training, fp16 x fp16 + fp32), fp32
+ backend kept as reference and fallback; DXVK enables cooperative matrix +
+ Vulkan memory model on Linux when supported
+
+---
+ src/dxvk/dxvk_adapter.cpp                     |  30 +++
+ src/dxvk/dxvk_device_info.h                   |   3 +
+ src/dxvk/dxvk_extensions.h                    |   3 +
+ .../rtx_render/nrc_linux/nrc_linux_backend.h  |   9 +
+ .../nrc_linux/nrc_linux_cm_common.glsl        |  31 +++
+ .../nrc_linux/nrc_linux_infer_cm.comp         |  92 +++++++
+ .../rtx_render/nrc_linux/nrc_linux_pack.comp  |  48 ++++
+ .../nrc_linux/nrc_linux_train_cm.comp         | 249 ++++++++++++++++++
+ src/dxvk/rtx_render/rtx_nrc_context.cpp       |  11 +
+ src/dxvk/rtx_render/rtx_nrc_linux.cpp         | 114 +++++++-
+ 10 files changed, 581 insertions(+), 9 deletions(-)
+ create mode 100644 src/dxvk/rtx_render/nrc_linux/nrc_linux_backend.h
+ create mode 100644 src/dxvk/rtx_render/nrc_linux/nrc_linux_cm_common.glsl
+ create mode 100644 src/dxvk/rtx_render/nrc_linux/nrc_linux_infer_cm.comp
+ create mode 100644 src/dxvk/rtx_render/nrc_linux/nrc_linux_pack.comp
+ create mode 100644 src/dxvk/rtx_render/nrc_linux/nrc_linux_train_cm.comp
+
+diff --git a/src/dxvk/dxvk_adapter.cpp b/src/dxvk/dxvk_adapter.cpp
+index 65b3d358..dfc83853 100644
+--- a/src/dxvk/dxvk_adapter.cpp
++++ b/src/dxvk/dxvk_adapter.cpp
+@@ -402,6 +402,7 @@ namespace dxvk {
+       &devExtensions.extOpacityMicromap,
+       &devExtensions.nvLowLatency,
+ #ifndef _WIN32
++      &devExtensions.khrCooperativeMatrix,
+       &devExtensions.nvLowLatency2,
+       &devExtensions.khrPresentId,
+       &devExtensions.nvMemoryDecompression,
+@@ -550,6 +551,22 @@ namespace dxvk {
+     enabledFeatures.vulkan12Features.uniformAndStorageBuffer8BitAccess = VK_TRUE;
+     enabledFeatures.vulkan12Features.timelineSemaphore = VK_TRUE;
+ 
++    // NV-DXVK start: Linux, independent NRC on Tensor Cores (stage 6). The cooperative-matrix
++    // shaders need the Vulkan memory model; both are enabled only where supported.
++#ifndef _WIN32
++    if (devExtensions.khrCooperativeMatrix && m_deviceFeatures.khrCooperativeMatrix.cooperativeMatrix
++        && m_deviceFeatures.vulkan12Features.vulkanMemoryModel
++        && m_deviceFeatures.vulkan12Features.vulkanMemoryModelDeviceScope) {
++      // buffer atomics in those shaders use the device scope
++      enabledFeatures.vulkan12Features.vulkanMemoryModel = VK_TRUE;
++      enabledFeatures.vulkan12Features.vulkanMemoryModelDeviceScope = VK_TRUE;
++      enabledFeatures.khrCooperativeMatrix.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR;
++      enabledFeatures.khrCooperativeMatrix.cooperativeMatrix = VK_TRUE;
++      // chained below, after the RTXIO / Vulkan 1.1 / 1.2 chain is rebuilt
++    }
++#endif
++    // NV-DXVK end
++
+     // NV-DXVK start: SHaRC requires 64-bit integers and buffer atomics
+     enabledFeatures.core.features.shaderInt64 = m_deviceFeatures.core.features.shaderInt64;
+     enabledFeatures.vulkan12Features.shaderBufferInt64Atomics = m_deviceFeatures.vulkan12Features.shaderBufferInt64Atomics;
+@@ -612,6 +629,12 @@ namespace dxvk {
+       enabledFeatures.nvRayTracingInvocationReorder.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.nvRayTracingInvocationReorder);
+     }
+ 
++#ifndef _WIN32
++    if (enabledFeatures.khrCooperativeMatrix.cooperativeMatrix) {
++      enabledFeatures.khrCooperativeMatrix.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.khrCooperativeMatrix);
++    }
++#endif
++
+     if (devExtensions.ext4444Formats) {
+       enabledFeatures.ext4444Formats.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_4444_FORMATS_FEATURES_EXT;
+       enabledFeatures.ext4444Formats.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.ext4444Formats);
+@@ -1326,6 +1349,13 @@ namespace dxvk {
+       m_deviceFeatures.nvRayTracingInvocationReorder.pNext = std::exchange(m_deviceFeatures.core.pNext, &m_deviceFeatures.nvRayTracingInvocationReorder);
+     }
+ 
++#ifndef _WIN32
++    if (m_deviceExtensions.supports(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME)) {
++      m_deviceFeatures.khrCooperativeMatrix.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR;
++      m_deviceFeatures.khrCooperativeMatrix.pNext = std::exchange(m_deviceFeatures.core.pNext, &m_deviceFeatures.khrCooperativeMatrix);
++    }
++#endif
++
+     m_vki->vkGetPhysicalDeviceFeatures2(m_handle, &m_deviceFeatures.core);
+   }
+ 
+diff --git a/src/dxvk/dxvk_device_info.h b/src/dxvk/dxvk_device_info.h
+index 3b5040b9..ff0d97ae 100644
+--- a/src/dxvk/dxvk_device_info.h
++++ b/src/dxvk/dxvk_device_info.h
+@@ -67,6 +67,9 @@ namespace dxvk {
+ 
+     // NV-DXVK start: shader execution reordering
+     VkPhysicalDeviceRayTracingInvocationReorderFeaturesNV     nvRayTracingInvocationReorder;
++    // NV-DXVK start: Linux, independent NRC on Tensor Cores (stage 6)
++    VkPhysicalDeviceCooperativeMatrixFeaturesKHR              khrCooperativeMatrix;
++    // NV-DXVK end
+     // NV-DXVK end
+   };
+ 
+diff --git a/src/dxvk/dxvk_extensions.h b/src/dxvk/dxvk_extensions.h
+index e43bcef9..69c21c6d 100644
+--- a/src/dxvk/dxvk_extensions.h
++++ b/src/dxvk/dxvk_extensions.h
+@@ -341,6 +341,9 @@ namespace dxvk {
+     DxvkExt nvDeviceDiagnosticCheckpoints     = { VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME,       DxvkExtMode::Optional };
+     // NV-DXVK end
+     DxvkExt nvRayTracingInvocationReorder     = { VK_NV_RAY_TRACING_INVOCATION_REORDER_EXTENSION_NAME,      DxvkExtMode::Optional };
++    // NV-DXVK start: Linux, independent NRC on Tensor Cores (stage 6)
++    DxvkExt khrCooperativeMatrix              = { VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME,                 DxvkExtMode::Optional };
++    // NV-DXVK end
+ 
+     // Opacity micromap
+     DxvkExt khrSynchronization2               = { VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME,                  DxvkExtMode::Optional };
+diff --git a/src/dxvk/rtx_render/nrc_linux/nrc_linux_backend.h b/src/dxvk/rtx_render/nrc_linux/nrc_linux_backend.h
+new file mode 100644
+index 00000000..4a848c1c
+--- /dev/null
++++ b/src/dxvk/rtx_render/nrc_linux/nrc_linux_backend.h
+@@ -0,0 +1,9 @@
++#pragma once
++// Independent NRC for Linux: backend selection interface (stage 6).
++// The caller that owns the VkDevice states whether VK_KHR_cooperative_matrix and the Vulkan
++// memory model are enabled on it, before nrc::vulkan::Context::Create. Without this call the
++// fp32 backend is used. RTX_NRC_LINUX_BACKEND=fp32|tensor|auto selects the backend at context
++// creation (auto: Tensor Cores when available).
++namespace nrc {
++  void SetLinuxDeviceCooperativeMatrixEnabled(bool enabled);
++}
+diff --git a/src/dxvk/rtx_render/nrc_linux/nrc_linux_cm_common.glsl b/src/dxvk/rtx_render/nrc_linux/nrc_linux_cm_common.glsl
+new file mode 100644
+index 00000000..2c55ab6e
+--- /dev/null
++++ b/src/dxvk/rtx_render/nrc_linux/nrc_linux_cm_common.glsl
+@@ -0,0 +1,31 @@
++// Independent NRC for Linux: shared declarations of the cooperative-matrix (Tensor Core) backend.
++//
++// The MLP (64 inputs, 3 hidden layers of 64 with ReLU, 3 outputs) is evaluated with
++// VK_KHR_cooperative_matrix 16x16x16 tiles: fp16 operands (activations and weights), fp32
++// accumulation and fp32 biases. nrc_linux_pack converts the fp32 master weights (raw for
++// training, EMA for inference) into the fp16 tiles below after every optimiser step; the fp32
++// parameters, the Adam state and the hash grid stay in fp32. The fp32 backend (nrc_linux_infer,
++// nrc_linux_train) is unchanged and remains the reference and the fallback.
++#extension GL_KHR_cooperative_matrix : require
++#extension GL_KHR_memory_scope_semantics : require
++#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
++#extension GL_EXT_shader_16bit_storage : require
++
++// fp16 weight set: layers 0..2 W[in][out] 64x64, layer 3 W[in][16] (outputs 3..15 zero).
++#define NRC_CM_L0 0u
++#define NRC_CM_L1 4096u
++#define NRC_CM_L2 8192u
++#define NRC_CM_L3 12288u
++#define NRC_CM_SET_HALFS 13312u   // per set; set 0 = raw weights, set 1 = EMA weights
++// fp32 bias tiles: [layer][16 rows][64] (each row the same bias vector), per set.
++#define NRC_CM_SET_BIAS 4096u
++
++layout(set = 0, binding = 15, std430) buffer NrcCmWeights { float16_t cmWeights[]; };
++layout(set = 0, binding = 16, std430) buffer NrcCmBias { float cmBias[]; };
++
++#define NRC_CM_A coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA>
++#define NRC_CM_B coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB>
++#define NRC_CM_C coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>
++#define NRC_CM_CH coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>
++#define NRC_CM_ROW gl_CooperativeMatrixLayoutRowMajor
++#define NRC_CM_COL gl_CooperativeMatrixLayoutColumnMajor
+diff --git a/src/dxvk/rtx_render/nrc_linux/nrc_linux_infer_cm.comp b/src/dxvk/rtx_render/nrc_linux/nrc_linux_infer_cm.comp
+new file mode 100644
+index 00000000..2db2b305
+--- /dev/null
++++ b/src/dxvk/rtx_render/nrc_linux/nrc_linux_infer_cm.comp
+@@ -0,0 +1,92 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++// Independent NRC for Linux, cooperative-matrix backend: evaluates the cache (EMA weights) for
++// every query record. 64 queries per work group of 4 subgroups; subgroup s computes rows
++// 16s..16s+15 of every layer on Tensor Cores (fp16 x fp16 + fp32). Same inputs, network and
++// output as nrc_linux_infer (fp32 reference).
++#include "nrc_linux_common.glsl"
++#include "nrc_linux_cm_common.glsl"
++
++layout(local_size_x = 128) in;
++
++#define STRIDE 72u   // halfs per shared row (64 + 8 padding)
++shared float16_t sA[64 * 72];
++shared float16_t sB[64 * 72];
++shared float sOut[64 * 16];
++
++void layerCm(uint sg, uint wOff, uint bOff, bool fromA) {
++  for (uint nt = 0u; nt < 4u; ++nt) {
++    NRC_CM_C c;
++    coopMatLoad(c, cmBias, bOff + nt * 16u, 64u, NRC_CM_ROW);
++    for (uint kt = 0u; kt < 4u; ++kt) {
++      NRC_CM_A a;
++      if (fromA) coopMatLoad(a, sA, sg * 16u * STRIDE + kt * 16u, STRIDE, NRC_CM_ROW);
++      else       coopMatLoad(a, sB, sg * 16u * STRIDE + kt * 16u, STRIDE, NRC_CM_ROW);
++      NRC_CM_B b;
++      coopMatLoad(b, cmWeights, wOff + kt * 16u * 64u + nt * 16u, 64u, NRC_CM_ROW);
++      c = coopMatMulAdd(a, b, c);
++    }
++    for (int i = 0; i < c.length(); ++i)
++      c[i] = max(c[i], 0.0);
++    NRC_CM_CH h = NRC_CM_CH(c);
++    if (fromA) coopMatStore(h, sB, sg * 16u * STRIDE + nt * 16u, STRIDE, NRC_CM_ROW);
++    else       coopMatStore(h, sA, sg * 16u * STRIDE + nt * 16u, STRIDE, NRC_CM_ROW);
++  }
++}
++
++void main() {
++  uint t = gl_LocalInvocationID.x;
++  uint sg = t / 32u;
++  uint base = nrcLinearGroup() * 64u;
++  uint numQueries = min(counters[0], pc.queryCap);
++  if (base >= numQueries)
++    return; // uniform for the whole work group
++
++  if (t < 64u) {
++    uint q = base + t;
++    vec4 e[NRC_ACT_VEC4];
++    if (q < numQueries) {
++      NrcParams p = queryParams[q];
++      NRC_ENCODE(e, p)
++    } else {
++      for (uint k = 0u; k < NRC_ACT_VEC4; ++k)
++        e[k] = vec4(0.0);
++    }
++    for (uint k = 0u; k < 16u; ++k) {
++      vec4 v = clamp(e[k], vec4(-60000.0), vec4(60000.0));
++      sA[t * STRIDE + 4u * k] = float16_t(v.x);
++      sA[t * STRIDE + 4u * k + 1u] = float16_t(v.y);
++      sA[t * STRIDE + 4u * k + 2u] = float16_t(v.z);
++      sA[t * STRIDE + 4u * k + 3u] = float16_t(v.w);
++    }
++  }
++  barrier();
++  const uint wSet = NRC_CM_SET_HALFS;   // EMA weights
++  const uint bSet = NRC_CM_SET_BIAS;
++  layerCm(sg, wSet + NRC_CM_L0, bSet + 0u, true);
++  barrier();
++  layerCm(sg, wSet + NRC_CM_L1, bSet + 1024u, false);
++  barrier();
++  layerCm(sg, wSet + NRC_CM_L2, bSet + 2048u, true);
++  barrier();
++  {
++    NRC_CM_C c;
++    coopMatLoad(c, cmBias, bSet + 3072u, 64u, NRC_CM_ROW);
++    for (uint kt = 0u; kt < 4u; ++kt) {
++      NRC_CM_A a;
++      coopMatLoad(a, sB, sg * 16u * STRIDE + kt * 16u, STRIDE, NRC_CM_ROW);
++      NRC_CM_B b;
++      coopMatLoad(b, cmWeights, wSet + NRC_CM_L3 + kt * 16u * 16u, 16u, NRC_CM_ROW);
++      c = coopMatMulAdd(a, b, c);
++    }
++    coopMatStore(c, sOut, sg * 16u * 16u, 16u, NRC_CM_ROW);
++  }
++  barrier();
++  if (t < 64u) {
++    uint q = base + t;
++    if (q < numQueries) {
++      vec3 o = vec3(sOut[t * 16u], sOut[t * 16u + 1u], sOut[t * 16u + 2u]);
++      queryRadiance[q] = max(nrcSanitize(o), vec3(0.0));
++    }
++  }
++}
+diff --git a/src/dxvk/rtx_render/nrc_linux/nrc_linux_pack.comp b/src/dxvk/rtx_render/nrc_linux/nrc_linux_pack.comp
+new file mode 100644
+index 00000000..906532c7
+--- /dev/null
++++ b/src/dxvk/rtx_render/nrc_linux/nrc_linux_pack.comp
+@@ -0,0 +1,48 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++// Independent NRC for Linux, cooperative-matrix backend: converts the fp32 master MLP weights
++// (set 0: raw weights used by training, set 1: EMA weights used by inference) into the fp16
++// tile layout and the bias tiles of nrc_linux_cm_common.glsl. Runs after every optimiser step
++// and after (re)initialisation; one thread per output element.
++#include "nrc_linux_common.glsl"
++#include "nrc_linux_cm_common.glsl"
++
++layout(local_size_x = 64) in;
++
++float nrcSrc(uint set, uint i) {
++  float v = set == 0u ? params[i] : paramsEma[i];
++  return (isnan(v) || isinf(v)) ? 0.0 : clamp(v, -60000.0, 60000.0);
++}
++
++void main() {
++  uint idx = nrcLinearGroup() * 64u + gl_LocalInvocationID.x;
++  const uint weightCount = 2u * NRC_CM_SET_HALFS;
++  if (idx < weightCount) {
++    uint set = idx / NRC_CM_SET_HALFS;
++    uint j = idx % NRC_CM_SET_HALFS;
++    float v;
++    if (j < NRC_CM_L3) {
++      uint layer = j / 4096u, r = j % 4096u;
++      uint base = layer == 0u ? NRC_W0 : (layer == 1u ? NRC_W1 : NRC_W2);
++      v = nrcSrc(set, base + r);           // same [in][out] order, 64 x 64
++    } else {
++      uint r = j - NRC_CM_L3, in_ = r / 16u, c = r % 16u;
++      v = c < 3u ? nrcSrc(set, NRC_W3 + in_ * 4u + c) : 0.0;
++    }
++    cmWeights[idx] = float16_t(v);
++    return;
++  }
++  uint b = idx - weightCount;
++  if (b >= 2u * NRC_CM_SET_BIAS)
++    return;
++  uint set = b / NRC_CM_SET_BIAS, r = b % NRC_CM_SET_BIAS;
++  uint layer = r / 1024u, c = r % 64u;
++  float v;
++  if (layer < 3u) {
++    uint base = layer == 0u ? NRC_B0 : (layer == 1u ? NRC_B1 : NRC_B2);
++    v = nrcSrc(set, base + c);
++  } else {
++    v = c < 3u ? nrcSrc(set, NRC_B3 + c) : 0.0;
++  }
++  cmBias[b] = v;
++}
+diff --git a/src/dxvk/rtx_render/nrc_linux/nrc_linux_train_cm.comp b/src/dxvk/rtx_render/nrc_linux/nrc_linux_train_cm.comp
+new file mode 100644
+index 00000000..76e2525b
+--- /dev/null
++++ b/src/dxvk/rtx_render/nrc_linux/nrc_linux_train_cm.comp
+@@ -0,0 +1,249 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#extension GL_KHR_shader_subgroup_basic : require
++// Independent NRC for Linux, cooperative-matrix backend: one training step on a batch of records.
++// 64 records per work group of 4 subgroups. Forward pass, relative L2 loss (as nrc_linux_train),
++// backpropagation through the MLP and into the hash grid; all matrix products on Tensor Cores
++// with fp16 operands and fp32 accumulation. Loss gradients are kept unscaled in fp16 (values
++// O(1)); the 1 / (batch * 3) factor is applied in fp32 when the gradients are accumulated, so
++// small gradients do not underflow in fp16. Gradients are summed with float atomics as in the
++// fp32 backend; nrc_linux_adam applies them to the fp32 master weights.
++#include "nrc_linux_common.glsl"
++#include "nrc_linux_cm_common.glsl"
++
++layout(local_size_x = 128) in;
++
++#define S 64u
++#define LD 64u                          // shared row stride (halfs); 5 x 8 KiB fits in 48 KiB
++shared float16_t sAct[4u * S * LD];     // inputs of layers 0..3 (a0 = encoding), later deltas
++shared float16_t sD[S * LD];            // deltas
++shared float16_t sDout[S * 16u];        // dL/doutput (unscaled)
++shared float sF[S * 16u];               // network output, later per-subgroup gradient tiles
++shared vec3 sPos[S];
++
++#define ACT(l) ((l) * S * LD)
++
++// atomically adds a 16x16 fp32 tile (stored by this subgroup at sF[sg * 256]) to grads
++void addTile(uint sg, uint lane, uint gradBase, uint rowStride, uint rowOff, uint colOff, uint cols, float scale) {
++  subgroupMemoryBarrierShared();
++  subgroupBarrier();
++  for (uint i = lane; i < 256u; i += 32u) {
++    uint r = i / 16u, c = i % 16u;
++    if (c < cols) {
++      float g = sF[sg * 256u + i] * scale;
++      if (g != 0.0 && !isnan(g) && !isinf(g))
++        atomicAdd(grads[gradBase + (rowOff + r) * rowStride + colOff + c], g);
++    }
++  }
++  subgroupMemoryBarrierShared();
++  subgroupBarrier();
++}
++
++// dW[in][out] += a^T (in x s) * delta (s x out) for in rows of subgroup sg; then
++// deltaPrev (s x in) = delta * W^T into dst, rows of subgroup sg.
++void backLayer(uint sg, uint lane, uint actOff, bool deltaInD, uint wSet, uint gradW, float scale, bool writeDst, uint dstSel) {
++  // weight gradients: rows mt = sg (inputs), all 4 output tiles
++  for (uint nt = 0u; nt < 4u; ++nt) {
++    NRC_CM_C c = NRC_CM_C(0.0);
++    for (uint kt = 0u; kt < 4u; ++kt) {
++      NRC_CM_A a;
++      coopMatLoad(a, sAct, actOff + kt * 16u * LD + sg * 16u, LD, NRC_CM_COL);
++      NRC_CM_B b;
++      if (deltaInD) coopMatLoad(b, sD, kt * 16u * LD + nt * 16u, LD, NRC_CM_ROW);
++      else          coopMatLoad(b, sAct, ACT(3u) + kt * 16u * LD + nt * 16u, LD, NRC_CM_ROW);
++      c = coopMatMulAdd(a, b, c);
++    }
++    coopMatStore(c, sF, sg * 256u, 16u, NRC_CM_ROW);
++    addTile(sg, lane, gradW, 64u, sg * 16u, nt * 16u, 16u, scale);
++  }
++  if (!writeDst)
++    return;
++  // delta of the layer input (before the ReLU mask): rows of subgroup sg
++  for (uint nt = 0u; nt < 4u; ++nt) {
++    NRC_CM_C c = NRC_CM_C(0.0);
++    for (uint kt = 0u; kt < 4u; ++kt) {
++      NRC_CM_A a;
++      if (deltaInD) coopMatLoad(a, sD, sg * 16u * LD + kt * 16u, LD, NRC_CM_ROW);
++      else          coopMatLoad(a, sAct, ACT(3u) + sg * 16u * LD + kt * 16u, LD, NRC_CM_ROW);
++      NRC_CM_B b;   // W^T: element (k = out, n = in) at in * 64 + out
++      coopMatLoad(b, cmWeights, wSet + nt * 16u * 64u + kt * 16u, 64u, NRC_CM_COL);
++      c = coopMatMulAdd(a, b, c);
++    }
++    NRC_CM_CH h = NRC_CM_CH(c);
++    if (dstSel == 0u)      coopMatStore(h, sAct, ACT(3u) + sg * 16u * LD + nt * 16u, LD, NRC_CM_ROW);
++    else if (dstSel == 1u) coopMatStore(h, sD, sg * 16u * LD + nt * 16u, LD, NRC_CM_ROW);
++    else                   coopMatStore(h, sAct, ACT(2u) + sg * 16u * LD + nt * 16u, LD, NRC_CM_ROW);
++  }
++}
++
++void main() {
++  uint t = gl_LocalInvocationID.x;
++  uint sg = t / 32u, lane = t % 32u;
++  uint numRecords = min(counters[1], pc.recordCap);
++  if (numRecords == 0u)
++    return;
++  uint batch = max(pc.batchSize, 1u);
++  float gradScale = 1.0 / float(batch * 3u);
++  uint group = nrcLinearGroup();
++
++  // Pick and encode the records (threads 0..63).
++  vec3 target = vec3(0.0);
++  if (t < S) {
++    uint j = group * S + t;
++    uint r = nrcHash(j ^ nrcHash(pc.iteration ^ nrcHash(pc.seed))) % numRecords;
++    NrcParams p = trainingParams[r];
++    sPos[t] = p.encodedPosition;
++    vec4 e[NRC_ACT_VEC4];
++    NRC_ENCODE(e, p)
++    for (uint k = 0u; k < 16u; ++k) {
++      vec4 v = clamp(e[k], vec4(-60000.0), vec4(60000.0));
++      sAct[t * LD + 4u * k] = float16_t(v.x);
++      sAct[t * LD + 4u * k + 1u] = float16_t(v.y);
++      sAct[t * LD + 4u * k + 2u] = float16_t(v.z);
++      sAct[t * LD + 4u * k + 3u] = float16_t(v.w);
++    }
++    target = trainingRadiance[r];
++  }
++  barrier();
++
++  // Forward pass with the raw weights (set 0).
++  for (uint l = 0u; l < 3u; ++l) {
++    uint wOff = l == 0u ? NRC_CM_L0 : (l == 1u ? NRC_CM_L1 : NRC_CM_L2);
++    for (uint nt = 0u; nt < 4u; ++nt) {
++      NRC_CM_C c;
++      coopMatLoad(c, cmBias, l * 1024u + nt * 16u, 64u, NRC_CM_ROW);
++      for (uint kt = 0u; kt < 4u; ++kt) {
++        NRC_CM_A a;
++        coopMatLoad(a, sAct, ACT(l) + sg * 16u * LD + kt * 16u, LD, NRC_CM_ROW);
++        NRC_CM_B b;
++        coopMatLoad(b, cmWeights, wOff + kt * 16u * 64u + nt * 16u, 64u, NRC_CM_ROW);
++        c = coopMatMulAdd(a, b, c);
++      }
++      for (int i = 0; i < c.length(); ++i)
++        c[i] = max(c[i], 0.0);
++      NRC_CM_CH h = NRC_CM_CH(c);
++      coopMatStore(h, sAct, ACT(l + 1u) + sg * 16u * LD + nt * 16u, LD, NRC_CM_ROW);
++    }
++    barrier();
++  }
++  {
++    NRC_CM_C c;
++    coopMatLoad(c, cmBias, 3072u, 64u, NRC_CM_ROW);
++    for (uint kt = 0u; kt < 4u; ++kt) {
++      NRC_CM_A a;
++      coopMatLoad(a, sAct, ACT(3u) + sg * 16u * LD + kt * 16u, LD, NRC_CM_ROW);
++      NRC_CM_B b;
++      coopMatLoad(b, cmWeights, NRC_CM_L3 + kt * 16u * 16u, 16u, NRC_CM_ROW);
++      c = coopMatMulAdd(a, b, c);
++    }
++    coopMatStore(c, sF, sg * 16u * 16u, 16u, NRC_CM_ROW);
++  }
++  barrier();
++
++  // Loss gradient (threads 0..63), unscaled.
++  if (t < S) {
++    vec3 o = vec3(sF[t * 16u], sF[t * 16u + 1u], sF[t * 16u + 2u]);
++    vec3 denom = o * o + vec3(0.01);
++    vec3 diff = o - target;
++    vec3 d = clamp(nrcSanitize(2.0 * diff / denom), vec3(-1.0e4), vec3(1.0e4));
++    for (uint c = 0u; c < 16u; ++c)
++      sDout[t * 16u + c] = float16_t(c < 3u ? d[c] : 0.0);
++    if ((pc.flags & NRC_FLAG_COMPUTE_LOSS) != 0u) {
++      vec3 l = diff * diff / denom;
++      if (nrcFinite(l)) {
++        atomicAdd(net.lossSum, (l.x + l.y + l.z) / 3.0);
++        atomicAdd(net.lossCount, 1u);
++      }
++    }
++  }
++  barrier();
++
++  // Output layer: dW3 (in rows of subgroup sg x 16) and db3.
++  {
++    NRC_CM_C c = NRC_CM_C(0.0);
++    for (uint kt = 0u; kt < 4u; ++kt) {
++      NRC_CM_A a;
++      coopMatLoad(a, sAct, ACT(3u) + kt * 16u * LD + sg * 16u, LD, NRC_CM_COL);
++      NRC_CM_B b;
++      coopMatLoad(b, sDout, kt * 16u * 16u, 16u, NRC_CM_ROW);
++      c = coopMatMulAdd(a, b, c);
++    }
++    coopMatStore(c, sF, sg * 256u, 16u, NRC_CM_ROW);
++    addTile(sg, lane, NRC_W3, 4u, sg * 16u, 0u, 3u, gradScale);
++  }
++  if (t < 3u) {
++    float gb = 0.0;
++    for (uint s = 0u; s < S; ++s)
++      gb += float(sDout[s * 16u + t]);
++    atomicAdd(grads[NRC_B3 + t], gb * gradScale);
++  }
++  // delta3 = (dout * W3^T) before the mask, into sD (rows of subgroup sg).
++  for (uint nt = 0u; nt < 4u; ++nt) {
++    NRC_CM_A a;
++    coopMatLoad(a, sDout, sg * 16u * 16u, 16u, NRC_CM_ROW);
++    NRC_CM_B b;   // W3^T: element (k = c, n = in) at in * 16 + c
++    coopMatLoad(b, cmWeights, NRC_CM_L3 + nt * 16u * 16u, 16u, NRC_CM_COL);
++    NRC_CM_C c = NRC_CM_C(0.0);
++    c = coopMatMulAdd(a, b, c);
++    NRC_CM_CH h = NRC_CM_CH(c);
++    coopMatStore(h, sD, sg * 16u * LD + nt * 16u, LD, NRC_CM_ROW);
++  }
++  barrier();
++  for (uint i = t; i < S * LD; i += 128u)
++    if (!(sAct[ACT(3u) + i] > float16_t(0.0))) sD[i] = float16_t(0.0);
++  barrier();
++
++  // Hidden layers 2, 1, 0.
++  // layer 2: delta in sD, input a2, delta of a2 (masked with a2) into sAct[3]
++  backLayer(sg, lane, ACT(2u), true, NRC_CM_L2, NRC_W2, gradScale, true, 0u);
++  if (t < 64u) {
++    float gb = 0.0;
++    for (uint s = 0u; s < S; ++s) gb += float(sD[s * LD + t]);
++    atomicAdd(grads[NRC_B2 + t], gb * gradScale);
++  }
++  barrier();
++  for (uint i = t; i < S * LD; i += 128u)
++    if (!(sAct[ACT(2u) + i] > float16_t(0.0))) sAct[ACT(3u) + i] = float16_t(0.0);
++  barrier();
++  // layer 1: delta in sAct[3], input a1, delta of a1 (masked with a1) into sD
++  backLayer(sg, lane, ACT(1u), false, NRC_CM_L1, NRC_W1, gradScale, true, 1u);
++  if (t < 64u) {
++    float gb = 0.0;
++    for (uint s = 0u; s < S; ++s) gb += float(sAct[ACT(3u) + s * LD + t]);
++    atomicAdd(grads[NRC_B1 + t], gb * gradScale);
++  }
++  barrier();
++  for (uint i = t; i < S * LD; i += 128u)
++    if (!(sAct[ACT(1u) + i] > float16_t(0.0))) sD[i] = float16_t(0.0);
++  barrier();
++  // layer 0: delta in sD, input a0 (encoding), delta of the encoding into sAct[2] (no mask)
++  backLayer(sg, lane, ACT(0u), true, NRC_CM_L0, NRC_W0, gradScale, true, 2u);
++  if (t < 64u) {
++    float gb = 0.0;
++    for (uint s = 0u; s < S; ++s) gb += float(sD[s * LD + t]);
++    atomicAdd(grads[NRC_B0 + t], gb * gradScale);
++  }
++  barrier();
++
++  // Hash grid gradients: sAct[2] row s, inputs 2l+f = dL/dfeature (unscaled).
++  for (uint task = t; task < S * NRC_HASH_LEVELS; task += 128u) {
++    uint s = task / NRC_HASH_LEVELS;
++    uint level = task % NRC_HASH_LEVELS;
++    vec2 dFeat = vec2(float(sAct[ACT(2u) + s * LD + 2u * level]), float(sAct[ACT(2u) + s * LD + 2u * level + 1u])) * gradScale;
++    if (dFeat == vec2(0.0))
++      continue;
++    uvec3 c0;
++    vec3 f;
++    nrcCell(level, sPos[s], c0, f);
++    for (uint corner = 0u; corner < 8u; ++corner) {
++      uvec3 o = uvec3(corner & 1u, (corner >> 1) & 1u, (corner >> 2) & 1u);
++      vec3 w3 = mix(vec3(1.0) - f, f, vec3(o));
++      float wgt = w3.x * w3.y * w3.z;
++      if (wgt == 0.0)
++        continue;
++      uint e = NRC_HASH_BASE + 2u * nrcHashEntry(level, c0 + o);
++      atomicAdd(grads[e], wgt * dFeat.x);
++      atomicAdd(grads[e + 1u], wgt * dFeat.y);
++    }
++  }
++}
+diff --git a/src/dxvk/rtx_render/rtx_nrc_context.cpp b/src/dxvk/rtx_render/rtx_nrc_context.cpp
+index ad2125d8..827b3ca8 100644
+--- a/src/dxvk/rtx_render/rtx_nrc_context.cpp
++++ b/src/dxvk/rtx_render/rtx_nrc_context.cpp
+@@ -22,6 +22,9 @@
+ #include "rtx_nrc_context.h"
+ #include "dxvk_device.h"
+ #include "rtx_nsight_capture.h"
++#ifndef _WIN32
++#include "nrc_linux/nrc_linux_backend.h"
++#endif
+ 
+ #include <sstream>
+ #include <string>
+@@ -295,6 +298,14 @@ namespace dxvk {
+ 
+     if (nativeDevice != nullptr && nativeGPU != nullptr) {
+       assert(m_nrcContext == nullptr);
++#ifndef _WIN32
++      // NV-DXVK start: Linux, independent NRC on Tensor Cores (stage 6)
++      nrc::SetLinuxDeviceCooperativeMatrixEnabled(
++        m_device->features().khrCooperativeMatrix.cooperativeMatrix == VK_TRUE &&
++        m_device->features().vulkan12Features.vulkanMemoryModel == VK_TRUE &&
++        m_device->features().vulkan12Features.vulkanMemoryModelDeviceScope == VK_TRUE);
++      // NV-DXVK end
++#endif
+       status = nrc::vulkan::Context::Create(nativeDevice, nativeGPU, apiInstance, m_nrcContext);
+       if (status != nrc::Status::OK) {
+         ONCE(Logger::err(str::format("[RTX Neural Radiance Cache] Failed to create NRC context. Reason: ", getNrcStatusErrorMessage(status))));
+diff --git a/src/dxvk/rtx_render/rtx_nrc_linux.cpp b/src/dxvk/rtx_render/rtx_nrc_linux.cpp
+index 691b7a1c..49c8e296 100644
+--- a/src/dxvk/rtx_render/rtx_nrc_linux.cpp
++++ b/src/dxvk/rtx_render/rtx_nrc_linux.cpp
+@@ -46,6 +46,7 @@
+ #include <cstdlib>
+ #include <cstdio>
+ #include <cstring>
++#include <atomic>
+ #include <mutex>
+ #include <string>
+ #include <vector>
+@@ -56,6 +57,10 @@
+ #include "nrc_linux/nrc_linux_init.h"
+ #include "nrc_linux/nrc_linux_resolve.h"
+ #include "nrc_linux/nrc_linux_train.h"
++#include "nrc_linux/nrc_linux_pack.h"
++#include "nrc_linux/nrc_linux_infer_cm.h"
++#include "nrc_linux/nrc_linux_train_cm.h"
++#include "nrc_linux/nrc_linux_backend.h"
+ 
+ namespace nrc {
+ 
+@@ -199,7 +204,18 @@ namespace {
+     void* mapped = nullptr;
+   };
+ 
+-  enum PipelineId { kInit, kInfer, kBuildRecords, kTrain, kAdam, kResolve, kPipelineCount };
++  enum PipelineId { kInit, kInfer, kBuildRecords, kTrain, kAdam, kResolve, kPack, kInferCm, kTrainCm, kPipelineCount };
++  constexpr uint32_t kFirstCmPipeline = kPack;
++
++  // Cooperative-matrix (Tensor Core) backend, see nrc_linux_cm_common.glsl.
++  constexpr uint32_t kCmSetHalfs = 13312;
++  constexpr uint32_t kCmSetBias = 4096;
++  constexpr uint32_t kCmPackElements = 2 * kCmSetHalfs + 2 * kCmSetBias;
++  constexpr uint32_t kCmTrainSamplesPerGroup = 64;
++
++  // Set by the caller (Remix) before Context::Create: the VkDevice has VK_KHR_cooperative_matrix
++  // and the Vulkan memory model enabled. Standalone users that do not call it keep the fp32 backend.
++  std::atomic<bool> g_deviceHasCooperativeMatrix { false };
+ 
+   // Descriptor sets referencing one generation of caller buffers. Retired
+   // generations are destroyed once no frame in flight can use them.
+@@ -285,6 +301,7 @@ namespace {
+       }
+       m_vk.getPhysicalDeviceMemoryProperties(m_gpu, &m_memProps);
+ 
++      selectBackend();
+       if (!createLayouts() || !createPipelines())
+         return Status::InternalError;
+ 
+@@ -294,7 +311,9 @@ namespace {
+           return Status::OutOfMemory;
+       }
+       if (!createBuffer(m_netState, sizeof(NetState), false) ||
+-          !createBuffer(m_lossReadback, kLossRing * 2 * sizeof(uint32_t), true))
++          !createBuffer(m_lossReadback, kLossRing * 2 * sizeof(uint32_t), true) ||
++          !createBuffer(m_cmWeights, VkDeviceSize(2) * kCmSetHalfs * sizeof(uint16_t), false) ||
++          !createBuffer(m_cmBias, VkDeviceSize(2) * kCmSetBias * sizeof(float), false))
+         return Status::OutOfMemory;
+       std::memset(m_lossReadback.mapped, 0, size_t(m_lossReadback.size));
+ 
+@@ -431,8 +450,13 @@ namespace {
+         pc.paramCount = m_paramCount;
+         dispatch(cmd, kInit, m_generations.back().mainSet, pc, ceilDiv(m_paramCount, 64));
+         m_pendingInit = false;
++        m_cmPacked = false;
+         logMessage(LogLevel::Info, "network (re)initialised, finest grid resolution " + std::to_string(m_net.levelRes[kHashLevels - 1]));
+       }
++      if (m_useCm && !m_cmPacked) {
++        barrier(cmd);
++        pack(cmd, m_generations.back().mainSet);
++      }
+       const vulkan::BufferInfo& counter = m_buffers[BufferIdx::Counter];
+       m_vk.vkCmdFillBuffer(cmd, counter.resource, counter.allocatedOffset, 2 * sizeof(uint32_t), 0);
+       barrier(cmd);
+@@ -463,7 +487,7 @@ namespace {
+       if (doQuery) {
+         PushConstants pc = basePush();
+         pc.flags |= kFlagUseEma;
+-        dispatch(cmd, kInfer, set, pc, ceilDiv(m_queryCap, 64));
++        dispatch(cmd, m_useCm ? kInferCm : kInfer, set, pc, ceilDiv(m_queryCap, 64));
+         barrier(cmd);
+         profileMark(cmd, kMarkInfer);
+ 
+@@ -506,7 +530,10 @@ namespace {
+           pc.batchSize = kBatchSize;
+           if (computeLoss)
+             pc.flags |= kFlagComputeLoss;
+-          dispatch(cmd, kTrain, set, pc, kBatchSize / kTrainSamplesPerGroup);
++          if (m_useCm)
++            dispatch(cmd, kTrainCm, set, pc, kBatchSize / kCmTrainSamplesPerGroup);
++          else
++            dispatch(cmd, kTrain, set, pc, kBatchSize / kTrainSamplesPerGroup);
+           barrier(cmd);
+           profileMark(cmd, kMarkTrain);
+           pc.adamCorr1 = 1.f - std::pow(0.9f, float(std::min<uint64_t>(m_adamStep, 10000)));
+@@ -514,6 +541,8 @@ namespace {
+           pc.paramCount = m_paramCount;
+           dispatch(cmd, kAdam, set, pc, ceilDiv(m_paramCount, 64));
+           barrier(cmd);
++          if (m_useCm)
++            pack(cmd, set);  // fp16 copies of the updated raw and EMA weights
+           profileMark(cmd, kMarkAdam);
+         }
+       }
+@@ -648,6 +677,9 @@ namespace {
+     std::array<VkPipeline, kPipelineCount> m_pipelines {};
+ 
+     OwnedBuffer m_params, m_paramsEma, m_grads, m_adamM, m_adamV, m_netState, m_lossReadback;
++    OwnedBuffer m_cmWeights, m_cmBias;
++    bool m_useCm = false;            // cooperative-matrix (Tensor Core) backend active
++    bool m_cmPacked = false;         // fp16 weights match the fp32 master weights
+     std::vector<Generation> m_generations;
+ 
+     ContextSettings m_settings {};
+@@ -777,6 +809,45 @@ namespace {
+       m_paramCount = kHashBase + 2 * offset;
+     }
+ 
++    void pack(VkCommandBuffer cmd, VkDescriptorSet set) {
++      PushConstants pc = basePush();
++      dispatch(cmd, kPack, set, pc, ceilDiv(kCmPackElements, 64));
++      barrier(cmd);
++      m_cmPacked = true;
++    }
++
++    // Backend selection: RTX_NRC_LINUX_BACKEND=fp32 forces the fp32 reference; =tensor (or unset)
++    // uses Tensor Cores when the device has VK_KHR_cooperative_matrix enabled with a 16x16x16
++    // fp16 x fp16 + fp32 subgroup configuration.
++    void selectBackend() {
++      const char* env = std::getenv("RTX_NRC_LINUX_BACKEND");
++      const std::string want = env ? env : "auto";
++      bool supported = false;
++      if (g_deviceHasCooperativeMatrix.load()) {
++        auto getProps = reinterpret_cast<PFN_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR>(
++          m_vk.getInstanceProcAddr(m_instance, "vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR"));
++        if (getProps) {
++          uint32_t count = 0;
++          getProps(m_gpu, &count, nullptr);
++          std::vector<VkCooperativeMatrixPropertiesKHR> props(count);
++          for (auto& p : props) {
++            p = {};
++            p.sType = VK_STRUCTURE_TYPE_COOPERATIVE_MATRIX_PROPERTIES_KHR;
++          }
++          getProps(m_gpu, &count, props.data());
++          for (const auto& p : props)
++            supported |= p.MSize == 16 && p.NSize == 16 && p.KSize == 16 && p.scope == VK_SCOPE_SUBGROUP_KHR &&
++                         p.AType == VK_COMPONENT_TYPE_FLOAT16_KHR && p.BType == VK_COMPONENT_TYPE_FLOAT16_KHR &&
++                         p.CType == VK_COMPONENT_TYPE_FLOAT32_KHR && p.ResultType == VK_COMPONENT_TYPE_FLOAT32_KHR;
++        }
++      }
++      m_useCm = supported && want != "fp32";
++      logMessage(LogLevel::Info, std::string("backend: ") + (m_useCm ? "Tensor Cores (cooperative matrix, fp16 x fp16 + fp32)" : "fp32") +
++                                 " (requested " + want + ", Tensor Core configuration " + (supported ? "available" : "not available") + ")");
++      if (want == "tensor" && !supported)
++        logMessage(LogLevel::Warning, "RTX_NRC_LINUX_BACKEND=tensor requested but the device has no usable cooperative-matrix configuration");
++    }
++
+     PushConstants basePush() const {
+       PushConstants pc {};
+       pc.frameDim[0] = m_settings.frameDimensions.x;
+@@ -882,7 +953,7 @@ namespace {
+     }
+ 
+     bool createLayouts() {
+-      std::array<VkDescriptorSetLayoutBinding, 15> bindings {};
++      std::array<VkDescriptorSetLayoutBinding, 17> bindings {};
+       for (uint32_t i = 0; i < bindings.size(); ++i) {
+         bindings[i].binding = i;
+         bindings[i].descriptorType = i == 14 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+@@ -912,8 +983,13 @@ namespace {
+         { nrc_linux_train, sizeof(nrc_linux_train), "train" },
+         { nrc_linux_adam, sizeof(nrc_linux_adam), "adam" },
+         { nrc_linux_resolve, sizeof(nrc_linux_resolve), "resolve" },
++        { nrc_linux_pack, sizeof(nrc_linux_pack), "pack" },
++        { nrc_linux_infer_cm, sizeof(nrc_linux_infer_cm), "infer_cm" },
++        { nrc_linux_train_cm, sizeof(nrc_linux_train_cm), "train_cm" },
+       } };
+       for (uint32_t i = 0; i < kPipelineCount; ++i) {
++        if (i >= kFirstCmPipeline && !m_useCm)
++          continue; // the cooperative-matrix shaders need device features that may be absent
+         VkShaderModuleCreateInfo moduleInfo { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
+         moduleInfo.codeSize = code[i].size;
+         moduleInfo.pCode = code[i].data;
+@@ -929,6 +1005,18 @@ namespace {
+         const VkResult r = m_vk.vkCreateComputePipelines(m_device, VK_NULL_HANDLE, 1, &info, nullptr, &m_pipelines[i]);
+         m_vk.vkDestroyShaderModule(m_device, module, nullptr);
+         if (r != VK_SUCCESS) {
++          if (i >= kFirstCmPipeline) {
++            // fall back to the fp32 backend instead of failing the cache
++            logMessage(LogLevel::Warning, std::string("could not create the Tensor Core pipeline ") + code[i].name +
++                                          "; using the fp32 backend");
++            for (uint32_t j = kFirstCmPipeline; j < kPipelineCount; ++j) {
++              if (m_pipelines[j])
++                m_vk.vkDestroyPipeline(m_device, m_pipelines[j], nullptr);
++              m_pipelines[j] = VK_NULL_HANDLE;
++            }
++            m_useCm = false;
++            return true;
++          }
+           logMessage(LogLevel::Error, std::string("could not create the compute pipeline ") + code[i].name);
+           return false;
+         }
+@@ -942,7 +1030,7 @@ namespace {
+ 
+       Generation gen;
+       VkDescriptorPoolSize sizes[2] = {
+-        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 14 * (1 + kResolveRing) },
++        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 16 * (1 + kResolveRing) },
+         { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1 + kResolveRing },
+       };
+       VkDescriptorPoolCreateInfo poolInfo { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
+@@ -966,7 +1054,7 @@ namespace {
+       for (uint32_t i = 0; i < kResolveRing; ++i)
+         gen.resolveSets[i] = sets[1 + i];
+ 
+-      std::array<VkDescriptorBufferInfo, 14> infos;
++      std::array<VkDescriptorBufferInfo, 16> infos;
+       for (uint32_t i = 0; i < 8; ++i) {
+         const vulkan::BufferInfo& b = m_buffers.buffers[i];
+         infos[i] = { b.resource, b.allocatedOffset, b.allocatedSize };
+@@ -974,6 +1062,8 @@ namespace {
+       const OwnedBuffer* own[6] = { &m_params, &m_paramsEma, &m_grads, &m_adamM, &m_adamV, &m_netState };
+       for (uint32_t i = 0; i < 6; ++i)
+         infos[8 + i] = { own[i]->buffer, 0, VK_WHOLE_SIZE };
++      infos[14] = { m_cmWeights.buffer, 0, VK_WHOLE_SIZE };   // binding 15
++      infos[15] = { m_cmBias.buffer, 0, VK_WHOLE_SIZE };      // binding 16
+ 
+       std::vector<VkWriteDescriptorSet> writes;
+       writes.reserve(sets.size() * infos.size());
+@@ -981,7 +1071,7 @@ namespace {
+         for (uint32_t i = 0; i < infos.size(); ++i) {
+           VkWriteDescriptorSet w { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+           w.dstSet = set;
+-          w.dstBinding = i;
++          w.dstBinding = i < 14 ? i : i + 1;  // binding 14 is the resolve output image
+           w.descriptorCount = 1;
+           w.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+           w.pBufferInfo = &infos[i];
+@@ -1008,7 +1098,8 @@ namespace {
+         m_vk.vkDestroyPipelineLayout(m_device, m_pipelineLayout, nullptr);
+       if (m_setLayout)
+         m_vk.vkDestroyDescriptorSetLayout(m_device, m_setLayout, nullptr);
+-      for (OwnedBuffer* b : { &m_params, &m_paramsEma, &m_grads, &m_adamM, &m_adamV, &m_netState, &m_lossReadback })
++      for (OwnedBuffer* b : { &m_params, &m_paramsEma, &m_grads, &m_adamM, &m_adamV, &m_netState, &m_lossReadback,
++                              &m_cmWeights, &m_cmBias })
+         destroyBuffer(*b);
+       if (m_queryPool)
+         m_vk.vkDestroyQueryPool(m_device, m_queryPool, nullptr);
+@@ -1153,4 +1244,9 @@ VkBufferUsageFlags Context::GetBufferUsageFlags(AllocationInfo const&) const {
+ }
+ 
+ } // namespace vulkan
++
++void SetLinuxDeviceCooperativeMatrixEnabled(bool enabled) {
++  g_deviceHasCooperativeMatrix.store(enabled);
++}
++
+ } // namespace nrc

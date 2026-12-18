@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Fri, 18 Dec 2026 15:05:58 +0100
+Subject: [PATCH 63/71] NRD: copy aliased radiance inputs by default
+ (RTX_NRD_COPY_INPUT=0 disables); release unused copies; log copy creation
+
+---
+ src/dxvk/rtx_render/rtx_nrd_context.cpp | 19 ++++++++++++++++---
+ 1 file changed, 16 insertions(+), 3 deletions(-)
+
+diff --git a/src/dxvk/rtx_render/rtx_nrd_context.cpp b/src/dxvk/rtx_render/rtx_nrd_context.cpp
+index a6b01b48..fddfb275 100644
+--- a/src/dxvk/rtx_render/rtx_nrd_context.cpp
++++ b/src/dxvk/rtx_render/rtx_nrd_context.cpp
+@@ -735,8 +735,9 @@ namespace dxvk {
+     // Remix denoises in place: IN_*_RADIANCE_HITDIST and OUT_*_RADIANCE_HITDIST are the same texture.
+     // RELAX's pre-pass reads neighbouring input texels (pre-pass blur radius > 0, by default the
+     // specular one of the direct-light denoiser) while writing the output in the same dispatch,
+-    // so the result depends on GPU thread scheduling. RTX_NRD_COPY_INPUT=1 gives NRD a copy of
+-    // each aliased input taken before the dispatches.
++    // so the result depends on GPU thread scheduling. NRD therefore reads a copy of each aliased
++    // input taken before the dispatches. On by default; RTX_NRD_COPY_INPUT=0 restores the in-place
++    // inputs (diagnostics only).
+     DxvkDenoise::Input inputs = inputsArg;
+ 
+     m_settings.m_resetHistory |= inputs.reset;
+@@ -748,7 +749,8 @@ namespace dxvk {
+ 
+     // After prepareResources: a resolution change there calls destroyResources(), which also
+     // releases the input copies.
+-    static const bool copyInput = env::getEnvVar("RTX_NRD_COPY_INPUT") == "1";
++    static const bool copyInput = env::getEnvVar("RTX_NRD_COPY_INPUT") != "0";
++    bool usedCopy[2] = { false, false };
+     if (copyInput && m_settings.m_denoiserDesc.denoiser != nrd::Denoiser::REFERENCE) {
+       const Resources::Resource* src[2] = { inputsArg.diffuse_hitT, inputsArg.specular_hitT };
+       const Resources::Resource* dst[2] = { outputs.diffuse_hitT, outputs.specular_hitT };
+@@ -761,11 +763,22 @@ namespace dxvk {
+             m_inputCopy[k].image->info().format != info.format) {
+           m_inputCopy[k] = Resources::createImageResource(ctx, k ? "NRD specular input copy" : "NRD diffuse input copy",
+                                                           info.extent, info.format);
++          Logger::info(str::format("[RTX] NRD ", k ? "specular" : "diffuse", " input copy created: ",
++                                   info.extent.width, "x", info.extent.height));
+         }
+         const VkImageSubresourceLayers layers = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+         ctx->copyImage(m_inputCopy[k].image, layers, VkOffset3D { 0, 0, 0 },
+                        src[k]->image, layers, VkOffset3D { 0, 0, 0 }, info.extent);
+         (k ? inputs.specular_hitT : inputs.diffuse_hitT) = &m_inputCopy[k];
++        usedCopy[k] = true;
++      }
++    }
++    // A copy that is no longer needed (inputs not aliased any more, reference mode, copy disabled)
++    // is released instead of being kept for the lifetime of the context.
++    for (int k = 0; k < 2; ++k) {
++      if (!usedCopy[k] && m_inputCopy[k].isValid()) {
++        Logger::info(str::format("[RTX] NRD ", k ? "specular" : "diffuse", " input copy released"));
++        m_inputCopy[k].reset();
+       }
+     }
+ 

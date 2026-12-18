@@ -1,0 +1,126 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Fri, 18 Dec 2026 17:46:29 +0100
+Subject: [PATCH 70/71] Independent NRC (Linux): optional adaptive
+ self-training attenuation (RTX_NRC_LINUX_ADAPTIVE_ATTENUATION=1, off by
+ default)
+
+The runtime's selfTrainingAttenuation is scaled by 0.5 after a network reset or when the training
+loss jumps above its slow average (stale predictions), and rises back to the configured value
+over 25 frames once the loss has settled. Shares the loss trend with the adaptive iterations.
+---
+ src/dxvk/rtx_render/rtx_nrc_linux.cpp | 46 ++++++++++++++++++++++-----
+ 1 file changed, 38 insertions(+), 8 deletions(-)
+
+diff --git a/src/dxvk/rtx_render/rtx_nrc_linux.cpp b/src/dxvk/rtx_render/rtx_nrc_linux.cpp
+index e343d7f2..134ff846 100644
+--- a/src/dxvk/rtx_render/rtx_nrc_linux.cpp
++++ b/src/dxvk/rtx_render/rtx_nrc_linux.cpp
+@@ -401,6 +401,8 @@ namespace {
+         m_pendingInit = true;
+         m_adamStep = 0;
+         ++m_seed;
++        m_lossFast = m_lossSlow = 0.f;  // a new network: the loss trend and attenuation start over
++        m_attScale = kAttFloor;
+       }
+       m_configured = true;
+ 
+@@ -481,15 +483,34 @@ namespace {
+     // (read back kLossRing frames late) drives the iteration count between 1 and the runtime's
+     // count. A loss that rises above its slow average (scene or lighting change, camera cut) restores
+     // the full count for kAdaptHold frames; a loss that has settled halves the count step by step.
+-    void updateAdaptiveIterations(float loss) {
++    // Returns false while there is no trend yet (first valid loss) or the loss is unusable.
++    bool updateLossTrend(float loss) {
+       if (!(loss > 0.f) || !std::isfinite(loss))
+-        return;
++        return false;
+       if (m_lossSlow <= 0.f) {
+         m_lossFast = m_lossSlow = loss;
+-        return;
++        return false;
+       }
+       m_lossFast = 0.7f * m_lossFast + 0.3f * loss;
+       m_lossSlow = 0.97f * m_lossSlow + 0.03f * loss;
++      return true;
++    }
++
++    // Adaptive self-training attenuation (stage 6, RTX_NRC_LINUX_ADAPTIVE_ATTENUATION=1). Self-training
++    // feeds the cache's own prediction back as the tail of short training paths; while the network
++    // has not converged, or right after a change that made its predictions stale, that feedback
++    // carries the prediction error into the targets. The configured attenuation is therefore scaled
++    // by m_attScale: kAttFloor after a network reset or when the training loss jumps above its slow
++    // average (same detector as the adaptive iterations), rising by kAttRise per frame back to 1
++    // once the loss has settled. With the option off the runtime's value is used unchanged.
++    void updateAdaptiveAttenuation(bool haveTrend) {
++      if (haveTrend && m_lossFast > 1.15f * m_lossSlow)
++        m_attScale = kAttFloor;
++      else if (haveTrend)
++        m_attScale = std::min(1.f, m_attScale + kAttRise);
++    }
++
++    void updateAdaptiveIterations() {
+       const uint32_t full = std::clamp(std::max(m_frame.numTrainingIterations, 1u), 1u, 16u);
+       if (m_lossFast > 1.15f * m_lossSlow) {
+         m_adaptiveIterations = full;
+@@ -537,7 +558,7 @@ namespace {
+         }
+       }
+ 
+-      const bool computeLoss = lossOut != nullptr || m_traceFile != nullptr || m_adaptive;
++      const bool computeLoss = lossOut != nullptr || m_traceFile != nullptr || m_adaptive || m_adaptiveAtt;
+       if (computeLoss) {
+         m_vk.vkCmdFillBuffer(cmd, m_netState.buffer, offsetof(NetState, lossSum), 2 * sizeof(uint32_t), 0);
+         barrier(cmd);
+@@ -572,7 +593,7 @@ namespace {
+         }
+       }
+ 
+-      if (computeLoss && (lossOut || m_adaptive)) {
++      if (computeLoss && (lossOut || m_adaptive || m_adaptiveAtt)) {
+         const uint32_t slot = uint32_t(m_frameIndex % kLossRing);
+         VkBufferCopy copy { offsetof(NetState, lossSum), slot * 2 * sizeof(uint32_t), 2 * sizeof(uint32_t) };
+         m_vk.vkCmdCopyBuffer(cmd, m_netState.buffer, m_lossReadback.buffer, 1, &copy);
+@@ -585,8 +606,11 @@ namespace {
+         const float loss = data[1] ? sum / float(data[1]) : 0.f;
+         if (lossOut)
+           *lossOut = loss;
+-        if (m_adaptive)
+-          updateAdaptiveIterations(loss);
++        const bool haveTrend = (m_adaptive || m_adaptiveAtt) && updateLossTrend(loss);
++        if (m_adaptive && haveTrend)
++          updateAdaptiveIterations();
++        if (m_adaptiveAtt)
++          updateAdaptiveAttenuation(haveTrend);
+       }
+       if (m_traceFile)
+         traceFrame(cmd, doQuery);
+@@ -713,6 +737,10 @@ namespace {
+     uint32_t m_adaptiveIterations = 16;
+     uint64_t m_adaptHoldUntil = 0;
+     float m_lossFast = 0.f, m_lossSlow = 0.f;
++    bool m_adaptiveAtt = [] { const char* e = std::getenv("RTX_NRC_LINUX_ADAPTIVE_ATTENUATION"); return e && e[0] == '1'; }();
++    static constexpr float kAttFloor = 0.5f;
++    static constexpr float kAttRise = 0.02f;  // 25 frames from the floor back to the configured value
++    float m_attScale = kAttFloor;
+     bool m_cmPacked = false;         // fp16 weights match the fp32 master weights
+     std::vector<Generation> m_generations;
+ 
+@@ -880,6 +908,8 @@ namespace {
+                                  " (requested " + want + ", Tensor Core configuration " + (supported ? "available" : "not available") + ")");
+       if (m_adaptive)
+         logMessage(LogLevel::Info, "adaptive training iterations enabled (RTX_NRC_LINUX_ADAPTIVE_ITERATIONS=1)");
++      if (m_adaptiveAtt)
++        logMessage(LogLevel::Info, "adaptive self-training attenuation enabled (RTX_NRC_LINUX_ADAPTIVE_ATTENUATION=1)");
+       if (want == "tensor" && !supported)
+         logMessage(LogLevel::Warning, "RTX_NRC_LINUX_BACKEND=tensor requested but the device has no usable cooperative-matrix configuration");
+     }
+@@ -907,7 +937,7 @@ namespace {
+       pc.adamCorr1 = 1.f;
+       pc.adamCorr2 = 1.f;
+       pc.emaDecay = kEmaDecay;
+-      pc.selfTrainAtt = m_frame.selfTrainingAttenuation;
++      pc.selfTrainAtt = m_frame.selfTrainingAttenuation * (m_adaptiveAtt ? m_attScale : 1.f);
+       pc.propPrimary = m_frame.proportionPrimarySegmentsToTrainOn;
+       pc.propTertiary = m_frame.proportionTertiaryPlusSegmentsToTrainOn;
+       pc.propUnbiasedSelfTrain = m_frame.proportionUnbiasedToSelfTrain;
