@@ -12,6 +12,9 @@ One Toolkit session with the Remix project RTX_PROJECT_PATH in the StageCraft co
 Every 30 s it prints one SOAK line: elapsed seconds, phase, RSS and peak RSS (kB), glibc heap in
 use (mallinfo2), open descriptors, threads, and the counts of reopens/switches so far.
 GPU memory is sampled from outside by the run script.
+Isolation switches (stage 7 attribution of the growth in the work phase):
+  RTX_SOAK_EDITS=0          no USD edits in the work phase (only rendering)
+  RTX_SOAK_DELEGATE=storm   the viewport renders with Storm instead of HdRemix
 """
 
 import asyncio
@@ -31,10 +34,13 @@ WORK_MIN = float(os.environ.get("RTX_SOAK_WORK_MIN", "60"))
 REOPEN_MIN = float(os.environ.get("RTX_SOAK_REOPEN_MIN", "60"))
 SWITCH_MIN = float(os.environ.get("RTX_SOAK_SWITCH_MIN", "30"))
 PERIOD = float(os.environ.get("RTX_SOAK_REOPEN_PERIOD_S", "120"))
+EDITS = os.environ.get("RTX_SOAK_EDITS", "1") != "0"
+DELEGATE_NAME = os.environ.get("RTX_SOAK_DELEGATE", "remix")
 REMIX = "HdRemixRendererPlugin"
 STORM = "HdStormRendererPlugin"
 START = time.time()
 STATE = {"phase": "start", "reopens": 0, "switches": 0, "edits": 0}
+MAIN = "HdStormRendererPlugin" if DELEGATE_NAME == "storm" else "HdRemixRendererPlugin"
 
 
 class _MallInfo2(ctypes.Structure):
@@ -124,15 +130,17 @@ async def main() -> None:
         print("SOAK FAIL no viewport", flush=True)
         APP.post_uncancellable_quit(1)
         return
-    if viewport.render_mode != REMIX:
-        viewport.set_hd_engine("pxr", REMIX)
+    if viewport.render_mode != MAIN:
+        viewport.set_hd_engine("pxr", MAIN)
     await frames(120)
+    print(f"SOAK config edits={int(EDITS)} delegate={viewport.render_mode}", flush=True)
 
     STATE["phase"] = "work"
     end = time.time() + WORK_MIN * 60
     step = 0
     while time.time() < end:
-        edit_scene(usd_context.get_stage(), step)
+        if EDITS:
+            edit_scene(usd_context.get_stage(), step)
         step += 1
         await frames(60)
 
