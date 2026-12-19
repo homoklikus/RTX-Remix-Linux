@@ -36,6 +36,12 @@ export PM_PACKAGES_ROOT="${PM_PACKAGES_ROOT:-$RTX_REMIX_DATA_DIR/packman}"
 # Kit/Omniverse: cache pobranych rozszerzeń z rejestru.
 export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
 
+# HdRemix: cache przekonwertowanych tekstur (.kmg). Domyslnie runtime uzywa
+# $XDG_CACHE_HOME/hdremix-linux/textures (do etapu 7: /tmp, czyli tmpfs w RAM
+# i bez limitu). Skrypty projektu trzymaja go w .data. Limit:
+# HDREMIX_TEXTURE_CACHE_MAX_MB (domyslnie 2048).
+export HDREMIX_TEXTURE_CACHE_DIR="${HDREMIX_TEXTURE_CACHE_DIR:-$RTX_REMIX_DATA_DIR/cache/hdremix-textures}"
+
 # Wymuszenie karty NVIDIA (system ma też iGPU AMD, Kit potrafi wybrać RADV).
 export RTX_REMIX_GPU="${RTX_REMIX_GPU:-0}"
 if command -v nvidia-smi >/dev/null 2>&1; then
