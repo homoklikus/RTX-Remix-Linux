@@ -72,7 +72,12 @@ for src, dst, names in (
         (".data/diag/safety-100b-20261218", "startup", ["results.tsv", "stats.txt", "hdremix.sha256"]),
         (".data/diag/startup-compare3-20261218", "startup/stage6-comparison", ["results.tsv", "summary.txt"]),
         (".data/diag/stability-startup-20261218", "startup/stability-loop", ["runs.csv", "summary.txt"]),
-        (".data/diag/memory-soak-20261218", "memory", ["summary.txt", "soak.txt", "gpu.csv", "environment.txt"])):
+        (".data/diag/memory-soak-20261218", "memory", ["summary.txt", "soak.txt", "gpu.csv", "environment.txt"]),
+        (".data/diag/safety-recheck-20261219", "startup/recheck-20261219", ["results.tsv", "stats.txt", "summary.txt", "crash-stacks.txt"]),
+        (".data/diag/memory-soak-attrib-20261219/remix-noedit", "memory/attribution/hdremix-noedit", ["summary.txt"]),
+        (".data/diag/memory-soak-attrib-20261219/remix-edit", "memory/attribution/hdremix-edit", ["summary.txt"]),
+        (".data/diag/memory-soak-attrib-20261219/storm-edit", "memory/attribution/storm-edit", ["summary.txt"]),
+        (".data/diag/memory-soak-attrib-20261219/storm-noedit", "memory/attribution/storm-noedit", ["summary.txt"])):
     for nme in names:
         p = os.path.join(root, src, nme)
         if os.path.exists(p):

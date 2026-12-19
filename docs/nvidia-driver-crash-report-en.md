@@ -371,6 +371,29 @@ Limiting that start-up compilation (one thread, or no prewarm) gave 0 crashes in
 compiling, this points at concurrent OpenGL use and multi-threaded Vulkan pipeline creation in one
 process. We have not identified the mechanism.
 
+**Compile throttle study (stage 7, 2026-12-18/19).** The port now limits DXVK pipeline
+compilation in Kit + HdRemix (`startup`: one compiling thread until the start-up queue has
+drained, then all threads; `always`: one thread for the whole session). Results
+(`startup/`, `startup/recheck-20261219/`):
+
+| Series | Mode | Runs (Toolkit starts) | SIGSEGV (glcore) |
+|---|---|---|---|
+| 2026-12-18, state cache about 9,600 entries | `startup` | 50 (100) | 0 |
+| 2026-12-18, same | `always` | 15 (30) | 0 |
+| 2026-12-19, state cache 23,275 entries, rebuilt plugin | `startup` | 23 (46) | 1 |
+| 2026-12-19, same | `always` | 20 (40) | 1 |
+| stage 6, no limit | 10 threads | 27 (54) | 6 |
+
+- In the 2026-12-18 `startup` series the throttle was released in only 458 of 2,450 devices
+  (most test devices were destroyed before start-up compilation finished); on 2026-12-19 it was
+  released in 888 of 946.
+- The 2026-12-19 `always` crash (core 2222846) happened during the creation of a new device with
+  a single compiling thread; the `startup` crash (core 2127698) shortly after the throttle was
+  released. Same signature: `libnvidia-glcore + 0xe7224d <- +0xe428fc <- +0xa024d4`
+  (`startup/recheck-20261219/crash-stacks.txt`).
+- Conclusion: limiting pipeline-compilation concurrency lowers the crash rate but does not remove
+  it, even with one compiler thread. The workaround is incomplete; the crash remains open.
+
 ## Host memory retained per device lifecycle by ray tracing pipeline compilation (2026-12-18)
 
 A separate issue from the crashes above, found while measuring memory in repeated device
