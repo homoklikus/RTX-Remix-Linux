@@ -31,8 +31,14 @@ async def capture(viewport, out_dir: str, name: str) -> None:
     path = os.path.join(out_dir, name)
     cap = vp_util.capture_viewport_to_file(viewport, path)
     await cap.wait_for_result()
-    await frames(10)
-    size = os.path.getsize(path) if os.path.exists(path) else 0
+    # The file is written after the capture result; wait until its size stops changing.
+    size, last = 0, -1
+    for _ in range(300):
+        await frames(1)
+        size = os.path.getsize(path) if os.path.exists(path) else 0
+        if size > 0 and size == last:
+            break
+        last = size
     print(f"PROBE captured {name} {size} resolution {tuple(viewport.resolution)}", flush=True)
 
 
@@ -63,6 +69,9 @@ async def main() -> None:
     await frames(30)
 
     print("PROBE STEP 1 select NRC", flush=True)
+    # The window size does not set the render resolution (it follows the app default, 1920x1080),
+    # and a resolution set right after the window is created is overridden while Remix starts.
+    viewport.resolution = (960, 540)
     settings.set(f"{_BASE}/overrideCaptureIntegrator", True)
     settings.set(f"{_BASE}/integrateIndirectMode", 0)
     await frames(5)

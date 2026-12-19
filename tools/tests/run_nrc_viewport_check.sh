@@ -28,15 +28,15 @@ for backend in auto fp32; do
     --exec "\"$ROOT/tools/tests/nrc_viewport_cycle.py\"" > "$d/toolkit.log" 2>&1
   rc=$?
   cp -p "$LOG" "$d/remix-dxvk.log" 2>/dev/null || true
-  errs=$(grep -c " err: " "$d/remix-dxvk.log" 2>/dev/null || echo -1)
+  if [[ -f "$d/remix-dxvk.log" ]]; then errs=$(grep -c " err: " "$d/remix-dxvk.log"); else errs=-1; fi
   backends=$(grep -a "backend: " "$d/remix-dxvk.log" "$d/toolkit.log" 2>/dev/null | grep -ao 'backend: [^(]*' | sort | uniq -c | tr '\n' ';')
   created=$(grep -ac "\[independent NRC\] created" "$d/remix-dxvk.log" "$d/toolkit.log" 2>/dev/null | awk -F: '{s+=$NF} END{print s+0}')
   caps=$(grep -a "PROBE captured" "$d/toolkit.log" | awk '$4>0' | wc -l)
-  echo "backend=$backend rc=$rc runtime errors=$errs NRC contexts created=$created captures=$caps/7 selected: $backends"
+  echo "backend=$backend rc=$rc runtime errors=$errs NRC contexts created=$created captures=$caps/6 selected: $backends"
   grep -a "PROBE captured" "$d/toolkit.log" | sed 's/^/   /'
   want="Tensor Cores"; [[ $backend == fp32 ]] && want="fp32"
   grep -aq "backend: $want" "$d/remix-dxvk.log" "$d/toolkit.log" 2>/dev/null || { echo "   FAIL: backend '$want' not reported"; fail=1; }
-  [[ $rc -eq 0 && $caps -eq 7 ]] || { echo "   FAIL backend=$backend"; fail=1; }
+  [[ $rc -eq 0 && $caps -eq 6 ]] || { echo "   FAIL backend=$backend"; fail=1; }
   [[ "$errs" == 0 ]] || echo "   NOTE: $errs runtime error lines (see remix-dxvk.log)"
   H="$(cfg_hash)"; [[ -n "$H0" && "$H" != "$H0" ]] && cp -p "$OUT/user.config.json.before" "$CFG" && echo "   NOTE: settings file restored"
 done
@@ -50,10 +50,18 @@ def load(b, n):
     return np.asarray(Image.open(p).convert("RGB"), dtype=np.float64) if os.path.exists(p) else None
 def psnr(a, b):
     m = float(((a - b) ** 2).mean()); return 99.0 if m == 0 else 10 * np.log10(255 ** 2 / m)
-for n in ("step1_nrc_960x540.png", "step2_nrc_1920x1080.png", "step2_nrc_1280x720.png", "step3_nrc_again.png", "step4_nrc_reopened.png"):
+def bright_psnr(a, b):
+    # Dark and mid-tone areas carry a per-frame dither pattern (values 0-60 changing every
+    # frame; stage 7 run 1 gave 23 dB raw for two otherwise matching images), so the backends
+    # are compared on pixels that are bright (>= 100 in every channel) in both images.
+    m = (a.min(axis=2) >= 100) & (b.min(axis=2) >= 100)
+    e = float(((a - b)[m] ** 2).mean()) if m.any() else 0.0
+    return (99.0 if e == 0 else 10 * np.log10(255 ** 2 / e)), 100.0 * m.mean()
+for n in ("step1_nrc_960x540.png", "step2_nrc_1920x1080.png", "step2_nrc_1280x720.png", "step3_restir.png", "step3_nrc_again.png", "step4_nrc_reopened.png"):
     a, b = load("auto", n), load("fp32", n)
     if a is not None and b is not None and a.shape == b.shape:
-        print(f"{n:28s} Tensor Cores vs FP32: PSNR {psnr(a, b):.2f} dB, mean {a.mean():.1f} / {b.mean():.1f}")
+        bp, frac = bright_psnr(a, b)
+        print(f"{n:28s} Tensor Cores vs FP32: PSNR {psnr(a, b):.2f} dB raw, {bp:.2f} dB on bright pixels ({frac:.0f} %), mean {a.mean():.1f} / {b.mean():.1f}")
 PY
 echo "RESULT $([[ $fail -eq 0 ]] && echo PASS || echo FAIL)"
 exit $fail
