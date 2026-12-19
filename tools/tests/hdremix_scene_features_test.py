@@ -31,6 +31,18 @@ def check(condition: bool, message: str) -> None:
         FAILURES.append(message)
 
 
+def _dump_stacks(tag: str) -> None:
+    import importlib.util
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "hang_diag", os.path.join(os.path.dirname(os.path.abspath(__file__)), "hang_diag.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        mod.dump_stacks(os.environ.get("RTX_VP_OUT", "/tmp"), tag)
+    except Exception as exc:  # pylint: disable=broad-except
+        print(f"PROBE hang stacks failed: {exc}", flush=True)
+
+
 async def frames(count: int) -> None:
     for _ in range(count):
         await app.next_update_async()
@@ -238,7 +250,11 @@ async def capture(viewport, name: str) -> str:
     if os.path.exists(path):
         os.remove(path)
     cap = vp_util.capture_viewport_to_file(viewport, path)
-    await asyncio.wait_for(cap.wait_for_result(), timeout=30)
+    try:
+        await asyncio.wait_for(cap.wait_for_result(), timeout=30)
+    except asyncio.TimeoutError:
+        _dump_stacks("capture-timeout")
+        raise
     for _ in range(50):
         if os.path.exists(path) and os.path.getsize(path) > 0:
             break

@@ -59,6 +59,18 @@ def _hdremix_compile_count():
     return _HDREMIX_COUNT() if _HDREMIX_COUNT else None
 
 
+def _dump_stacks(tag: str) -> None:
+    import importlib.util
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "hang_diag", os.path.join(os.path.dirname(os.path.abspath(__file__)), "hang_diag.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        mod.dump_stacks(os.environ.get("RTX_VP_OUT", "/tmp"), tag)
+    except Exception as exc:  # pylint: disable=broad-except
+        print(f"PROBE hang stacks failed: {exc}", flush=True)
+
+
 async def wait_shader_compilation(name: str, timeout_frames: int = 3000, settle_frames: int = 40) -> None:
     """Waits while HdRemix compiles shaders. If compilation was in flight, a further
     `settle_frames` path-traced frames follow, the number of frames the test's fixed waits
@@ -200,7 +212,11 @@ async def main() -> None:
         if os.path.exists(out):
             os.remove(out)
         cap = vp_util.capture_viewport_to_file(viewport, out)
-        await asyncio.wait_for(cap.wait_for_result(), timeout=30)
+        try:
+            await asyncio.wait_for(cap.wait_for_result(), timeout=30)
+        except asyncio.TimeoutError:
+            _dump_stacks("capture-timeout")
+            raise
         for _ in range(50):
             if os.path.exists(out) and os.path.getsize(out) > 0:
                 break
