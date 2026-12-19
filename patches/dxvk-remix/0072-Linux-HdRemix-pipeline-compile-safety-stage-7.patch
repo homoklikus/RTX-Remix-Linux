@@ -1,0 +1,327 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Fri, 18 Dec 2026 21:51:39 +0100
+Subject: [PATCH 72/76] Linux HdRemix: pipeline compile safety (stage 7)
+
+DXVK state cache: optional compile throttle (off by default; startup = one compiling worker until
+the start-up compilation has drained, then all workers; always = one compiling worker). Set by a
+host before device creation. HdRemix (Linux) selects it from RTX_HDREMIX_COMPILE_SAFETY
+(default always, the temporary limit approved for stage 7); the offscreen and windowed renderers
+never set it. Starting HdRemix in Kit while Kit renders with OpenGL crashed the NVIDIA driver in
+6 of 27 Toolkit runs with 10 compiling threads and in 0 of 24 with one.
+HDREMIX_DEBUG_FRAMES=1 logs one line per rendered frame (scene version, timings).
+---
+ src/dxvk/dxvk_state_cache.cpp        | 92 ++++++++++++++++++++++++++--
+ src/dxvk/dxvk_state_cache.h          | 32 ++++++++++
+ src/hdremix-linux/hdremixRuntime.cpp | 56 +++++++++++++++++
+ src/hdremix-linux/hdremixRuntime.h   |  1 +
+ 4 files changed, 177 insertions(+), 4 deletions(-)
+
+diff --git a/src/dxvk/dxvk_state_cache.cpp b/src/dxvk/dxvk_state_cache.cpp
+index efa69199..bc3ef101 100644
+--- a/src/dxvk/dxvk_state_cache.cpp
++++ b/src/dxvk/dxvk_state_cache.cpp
+@@ -170,6 +170,37 @@ namespace dxvk {
+   }
+ 
+ 
++  // NV-DXVK start: compile throttle (Linux port, stage 7)
++  namespace {
++    std::atomic<uint32_t> g_throttleMode  = { uint32_t(DxvkCompileThrottleMode::Off) };
++    std::atomic<uint32_t> g_throttleLimit = { 1 };
++    std::atomic<double>   g_throttleMaxSeconds = { 120.0 };
++    constexpr double      kThrottleMinSeconds = 5.0;   // lower bound of the start-up time limit
++    constexpr double      kThrottleSettleSeconds = 2.0;
++  }
++
++  void DxvkStateCache::setCompileThrottle(DxvkCompileThrottleMode mode, uint32_t maxConcurrent, double startupMaxSeconds) {
++    g_throttleMode.store(uint32_t(mode));
++    g_throttleLimit.store(std::max(1u, maxConcurrent));
++    g_throttleMaxSeconds.store(std::max(kThrottleMinSeconds, startupMaxSeconds));
++  }
++
++  bool DxvkStateCache::throttleActive() const {
++    if (m_throttleMode == DxvkCompileThrottleMode::Always)
++      return true;
++    return m_throttleMode == DxvkCompileThrottleMode::Startup && !m_throttleReleased.load();
++  }
++
++  void DxvkStateCache::releaseStartupThrottle(const char* reason) {
++    if (m_throttleMode != DxvkCompileThrottleMode::Startup || m_throttleReleased.exchange(true))
++      return;
++    const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - m_throttleStart).count();
++    Logger::info(str::format("DXVK: start-up compile throttle released after ", s, " s (", reason, "), all compiler threads active"));
++    std::lock_guard<dxvk::mutex> lock(m_throttleLock);
++    m_throttleCond.notify_all();
++  }
++  // NV-DXVK end
++
+   DxvkStateCache::DxvkStateCache(
+     const DxvkDevice*           device,
+           DxvkPipelineManager*  pipeManager,
+@@ -217,6 +248,18 @@ namespace dxvk {
+       numWorkers = device->config().numCompilerThreads;
+     
+     Logger::info(str::format("DXVK: Using ", numWorkers, " compiler threads"));
++
++    // NV-DXVK start: compile throttle (Linux port, stage 7)
++    m_throttleMode = DxvkCompileThrottleMode(g_throttleMode.load());
++    m_throttleLimit = g_throttleLimit.load();
++    m_throttleMaxSeconds = g_throttleMaxSeconds.load();
++    m_throttleStart = std::chrono::steady_clock::now();
++    if (m_throttleMode == DxvkCompileThrottleMode::Startup)
++      Logger::info(str::format("DXVK: start-up compile throttle: at most ", m_throttleLimit,
++                               " compiling threads until the start-up queue has drained (at most ", m_throttleMaxSeconds, " s)"));
++    else if (m_throttleMode == DxvkCompileThrottleMode::Always)
++      Logger::info(str::format("DXVK: compile throttle: at most ", m_throttleLimit, " compiling threads (safe mode)"));
++    // NV-DXVK end
+     
+     // Start the worker threads and the file writer
+     m_workerBusy.store(numWorkers);
+@@ -407,6 +450,11 @@ namespace dxvk {
+       m_workerCond.notify_all();
+       m_writerCond.notify_all();
+     }
++    // NV-DXVK start: compile throttle (Linux port, stage 7)
++    { std::lock_guard<dxvk::mutex> lock(m_throttleLock);
++      m_throttleCond.notify_all();
++    }
++    // NV-DXVK end
+ 
+     for (auto& worker : m_workerThreads)
+       worker.join();
+@@ -1050,10 +1098,20 @@ namespace dxvk {
+ 
+         if (m_workerQueue.empty()) {
+           m_workerBusy -= 1;
+-          m_workerCond.wait(lock, [this] () {
+-            return m_workerQueue.size()
+-                || m_stopThreads.load();
+-          });
++          // NV-DXVK start: compile throttle (Linux port, stage 7): the start-up phase ends when the
++          // queue stays empty for kThrottleSettleSeconds after pipelines have been compiled (the
++          // state cache file and the shaders registered at start-up arrive in bursts).
++          const auto hasWork = [this] () { return m_workerQueue.size() || m_stopThreads.load(); };
++          if (m_throttleMode == DxvkCompileThrottleMode::Startup && !m_throttleReleased.load()
++           && m_throttleProcessed.load() > 0) {
++            if (!m_workerCond.wait_for(lock, std::chrono::duration<double>(kThrottleSettleSeconds), hasWork)) {
++              releaseStartupThrottle("start-up queue drained");
++              m_workerCond.wait(lock, hasWork);
++            }
++          } else {
++            m_workerCond.wait(lock, hasWork);
++          }
++          // NV-DXVK end
+ 
+           if (!m_workerQueue.empty())
+             m_workerBusy += 1;
+@@ -1066,8 +1124,34 @@ namespace dxvk {
+         m_workerQueue.pop();
+       }
+ 
++      // NV-DXVK start: compile throttle (Linux port, stage 7)
++      bool throttled = false;
++      if (throttleActive()) {
++        if (m_throttleMode == DxvkCompileThrottleMode::Startup
++         && std::chrono::duration<double>(std::chrono::steady_clock::now() - m_throttleStart).count() >= m_throttleMaxSeconds)
++          releaseStartupThrottle("time limit");
++        std::unique_lock<dxvk::mutex> lock(m_throttleLock);
++        m_throttleCond.wait(lock, [this] () {
++          return m_throttleRunning < m_throttleLimit || !throttleActive() || m_stopThreads.load();
++        });
++        if (throttleActive() && !m_stopThreads.load()) {
++          ++m_throttleRunning;
++          throttled = true;
++        }
++      }
++      // NV-DXVK end
++
+       compilePipelines(item);
+ 
++      // NV-DXVK start: compile throttle (Linux port, stage 7)
++      m_throttleProcessed.fetch_add(1);
++      if (throttled) {
++        std::lock_guard<dxvk::mutex> lock(m_throttleLock);
++        --m_throttleRunning;
++        m_throttleCond.notify_all();
++      }
++      // NV-DXVK end
++
+ // NV-DXVK start
+       if (item.isRemixShader) {
+         --m_workerCompilingRemixShaders;
+diff --git a/src/dxvk/dxvk_state_cache.h b/src/dxvk/dxvk_state_cache.h
+index dc211ffd..dca7e2c2 100644
+--- a/src/dxvk/dxvk_state_cache.h
++++ b/src/dxvk/dxvk_state_cache.h
+@@ -22,6 +22,7 @@
+ #pragma once
+ 
+ #include <atomic>
++#include <chrono>
+ #include <condition_variable>
+ #include <fstream>
+ #include <mutex>
+@@ -47,10 +48,28 @@ namespace dxvk {
+    * of time instead of compiling them on the first
+    * draw.
+    */
++  // NV-DXVK start: compile throttle (Linux port, stage 7)
++  /**
++   * \brief Limits how many state cache workers compile at the same time
++   *
++   * Off: no limit (default). Startup: at most \c maxConcurrent workers compile until the start-up
++   * phase ends, i.e. the worker queue stays empty for 2 seconds after pipelines have been compiled,
++   * or after \c startupMaxSeconds; then all workers compile again. Always: the limit stays.
++   * Set by a host before the device is created (HdRemix in Omniverse Kit on Linux, where
++   * parallel ray tracing pipeline creation at start-up crashed the NVIDIA driver while Kit used
++   * OpenGL in the same process). Other hosts leave it off.
++   */
++  enum class DxvkCompileThrottleMode : uint32_t { Off, Startup, Always };
++  // NV-DXVK end
++
+   class DxvkStateCache : public RcObject {
+ 
+   public:
+ 
++    // NV-DXVK start: compile throttle (Linux port, stage 7)
++    static void setCompileThrottle(DxvkCompileThrottleMode mode, uint32_t maxConcurrent, double startupMaxSeconds);
++    // NV-DXVK end
++
+     DxvkStateCache(
+       const DxvkDevice*           device,
+             DxvkPipelineManager*  pipeManager,
+@@ -184,6 +203,19 @@ namespace dxvk {
+     std::unordered_set<size_t>        m_workerItemsInFlight;  // stores hashes for work items in the queue
+     // NV-DXVK end
+     std::atomic<uint32_t>             m_workerBusy;
++    // NV-DXVK start: compile throttle (Linux port, stage 7)
++    DxvkCompileThrottleMode           m_throttleMode = DxvkCompileThrottleMode::Off;
++    uint32_t                          m_throttleLimit = 0;
++    double                            m_throttleMaxSeconds = 0.0;
++    std::chrono::steady_clock::time_point m_throttleStart;
++    std::atomic<bool>                 m_throttleReleased = { false };
++    std::atomic<uint64_t>             m_throttleProcessed = { 0 };
++    uint32_t                          m_throttleRunning = 0;          // guarded by m_throttleLock
++    dxvk::mutex                       m_throttleLock;
++    dxvk::condition_variable          m_throttleCond;
++    bool throttleActive() const;
++    void releaseStartupThrottle(const char* reason);
++    // NV-DXVK end
+     // NV-DXVK start
+     // Number of queued Remix shader compilations. Without explicit
+     // initialization std::atomic<uint32_t> has an indeterminate value
+diff --git a/src/hdremix-linux/hdremixRuntime.cpp b/src/hdremix-linux/hdremixRuntime.cpp
+index 833801ea..17b3a5d1 100644
+--- a/src/hdremix-linux/hdremixRuntime.cpp
++++ b/src/hdremix-linux/hdremixRuntime.cpp
+@@ -35,6 +35,7 @@
+ #include <stb_image.h>
+ 
+ #include "dxvk_native_runtime.h"
++#include "dxvk_state_cache.h"
+ #include "rtx_initializer.h"
+ #include "util/log/log.h"
+ 
+@@ -1413,6 +1414,42 @@ bool Runtime::recordDepthCopy() {
+     return true;
+ }
+ 
++// Compile throttle of the DXVK state cache in Omniverse Kit (stage 7). Starting HdRemix in Kit
++// while Kit renders with OpenGL in the same process crashed the NVIDIA 620.70 driver in one of
++// its threads (libnvidia-glcore + 0xe7234b) in 6 of 27 Toolkit runs when the state cache compiled
++// on 10 threads; with one compiling thread: 0 of 24 (docs/etap-6.md section 6).
++// RTX_HDREMIX_COMPILE_SAFETY selects the mode (the Toolkit sets it from its settings):
++//   startup  one compiling thread until the start-up compilation has drained (queue empty for
++//            2 s after pipelines were compiled, at most RTX_HDREMIX_COMPILE_SAFETY_SECONDS), then all threads
++//   always   one compiling thread for the whole session (safe mode)
++//   off      no limit (DXVK default; the offscreen and windowed renderers never set a limit)
++// RTX_HDREMIX_COMPILE_SAFETY_SECONDS bounds the start-up phase (default 120 s).
++static void configureCompileThrottle() {
++    std::string mode = "always";  // temporary default approved for stage 7
++    if (const char* env = std::getenv("RTX_HDREMIX_COMPILE_SAFETY")) {
++        if (*env) mode = env;
++    }
++    std::transform(mode.begin(), mode.end(), mode.begin(), [](unsigned char c) {
++        return static_cast<char>(std::tolower(c));
++    });
++    double seconds = 120.0;
++    if (const char* env = std::getenv("RTX_HDREMIX_COMPILE_SAFETY_SECONDS")) {
++        const double v = std::atof(env);
++        if (v > 0.0) seconds = v;
++    }
++    dxvk::DxvkCompileThrottleMode m = dxvk::DxvkCompileThrottleMode::Always;
++    if (mode == "off" || mode == "0") {
++        m = dxvk::DxvkCompileThrottleMode::Off;
++    } else if (mode == "startup") {
++        m = dxvk::DxvkCompileThrottleMode::Startup;
++    } else if (mode != "always" && mode != "safe" && mode != "1") {
++        dxvk::Logger::warn("[HdRemix] unknown RTX_HDREMIX_COMPILE_SAFETY value '" + mode + "', using 'always'");
++        mode = "always";
++    }
++    dxvk::DxvkStateCache::setCompileThrottle(m, 1, seconds);
++    dxvk::Logger::info("[HdRemix] pipeline compile safety: " + mode);
++}
++
+ bool Runtime::initialize(std::string* error) {
+     if (m_initialized) {
+         return true;
+@@ -1435,6 +1472,7 @@ bool Runtime::initialize(std::string* error) {
+         }
+         const dxvk::DxvkDeviceFeatures features =
+             dxvk::createNativeDeviceFeatures(*m_adapter);
++        configureCompileThrottle();
+         m_device = m_adapter->createDevice(m_instance, features);
+         if (m_device == nullptr) {
+             if (error) *error = "failed to create DxvkDevice";
+@@ -2731,6 +2769,22 @@ bool Runtime::readbackTarget(std::vector<uint8_t>& rgbaBottomUp,
+     return true;
+ }
+ 
++// HDREMIX_DEBUG_FRAMES=1 (stage 7, Aftermath investigation): one line per rendered frame with the
++// scene version the frame was built from, so a viewport that does not follow a USD edit can be
++// told apart from a scene that did not change.
++void Runtime::logFrameDebug(const SceneSnapshot& scene, uint64_t frameId, const char* path) const {
++    static const bool enabled = [] { const char* e = std::getenv("HDREMIX_DEBUG_FRAMES"); return e && *e == '1'; }();
++    if (!enabled) {
++        return;
++    }
++    std::fprintf(stderr, "[HdRemix] frame %llu id %llu scene version %llu materials %zu meshes %zu lights %zu "
++                 "path %s target %.2f ms render %.2f ms sync %.2f ms transfer %.2f ms\n",
++                 static_cast<unsigned long long>(m_frame), static_cast<unsigned long long>(frameId),
++                 static_cast<unsigned long long>(scene.version), scene.materials.size(), scene.meshes.size(),
++                 scene.lights.size(), path, double(m_timings.targetMs), double(m_timings.renderMs),
++                 double(m_timings.syncWaitMs), double(m_timings.transferMs));
++}
++
+ bool Runtime::renderFrame(const SceneSnapshot& scene,
+                           const CameraState& camera,
+                           std::vector<uint8_t>& rgbaBottomUp,
+@@ -2849,6 +2903,7 @@ bool Runtime::renderFrame(const SceneSnapshot& scene,
+             m_depthFrameValid = blitFlipped(m_depthGl);
+         }
+         m_timings.transferMs = elapsedMs(blitStart, std::chrono::steady_clock::now());
++        logFrameDebug(scene, frameId, "gpu");
+         ++m_frame;
+         return true;
+     }
+@@ -2860,6 +2915,7 @@ bool Runtime::renderFrame(const SceneSnapshot& scene,
+     const auto flushEnd = std::chrono::steady_clock::now();
+     m_timings.renderMs = elapsedMs(afterTarget, flushStart);
+     m_timings.syncWaitMs = elapsedMs(flushStart, flushEnd);
++    logFrameDebug(scene, frameId, "cpu");
+     ++m_frame;
+ 
+     return readbackTarget(rgbaBottomUp, &m_timings.syncWaitMs,
+diff --git a/src/hdremix-linux/hdremixRuntime.h b/src/hdremix-linux/hdremixRuntime.h
+index 245034d2..1bd97438 100644
+--- a/src/hdremix-linux/hdremixRuntime.h
++++ b/src/hdremix-linux/hdremixRuntime.h
+@@ -78,6 +78,7 @@ public:
+     const std::vector<float>& depthPixelsBottomUp() const { return m_depthPixels; }
+ 
+ private:
++    void logFrameDebug(const SceneSnapshot& scene, uint64_t frameId, const char* path) const;
+     struct TextureSlot {
+         std::string path;
+         remixapi_TextureHandle handle = nullptr;

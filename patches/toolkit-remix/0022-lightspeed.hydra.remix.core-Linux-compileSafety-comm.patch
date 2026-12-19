@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RTX Remix Linux port <port@localhost>
+Date: Sat, 19 Dec 2026 16:06:53 +0100
+Subject: [PATCH 22/22] lightspeed.hydra.remix.core (Linux): compileSafety
+ comment with the stage 7 recheck (the limit lowers the driver crash rate,
+ does not remove it)
+
+---
+ .../lightspeed.hydra.remix.core/config/extension.toml        | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/source/extensions/lightspeed.hydra.remix.core/config/extension.toml b/source/extensions/lightspeed.hydra.remix.core/config/extension.toml
+index fd38c1d..0dcd522 100644
+--- a/source/extensions/lightspeed.hydra.remix.core/config/extension.toml
++++ b/source/extensions/lightspeed.hydra.remix.core/config/extension.toml
+@@ -69,8 +69,9 @@ startupTimeoutFrames = 500
+ # Linux only: pipeline compile safety of the native HdRemix (RTX_HDREMIX_COMPILE_SAFETY, set before
+ # HdRemix.so loads unless already set in the environment). "always": one compiling thread for the
+ # whole session (safe mode); "startup": one compiling thread until the start-up compilation has
+-# drained, then all threads (default since stage 7: 100 Toolkit starts without a crash); "off": no
+-# limit. Not used on Windows.
++# drained, then all threads (default since stage 7); "off": no limit. Both limits lower the rate of
++# the NVIDIA driver start-up crash but do not remove it (stage 7: no limit 6 crashes in 27 test
++# runs, "startup" 1 in 73, "always" 1 in 35). Not used on Windows.
+ compileSafety = "startup"
+ 
+ [[env]]

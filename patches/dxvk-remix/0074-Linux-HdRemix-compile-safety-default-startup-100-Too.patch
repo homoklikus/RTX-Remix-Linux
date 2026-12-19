@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Sat, 19 Dec 2026 03:04:22 +0100
+Subject: [PATCH 74/76] Linux HdRemix: compile safety default startup (100
+ Toolkit starts without a crash in stage 7); always stays the manual safe mode
+
+---
+ src/hdremix-linux/hdremixRuntime.cpp | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/src/hdremix-linux/hdremixRuntime.cpp b/src/hdremix-linux/hdremixRuntime.cpp
+index 8ecc637f..6c6afa6a 100644
+--- a/src/hdremix-linux/hdremixRuntime.cpp
++++ b/src/hdremix-linux/hdremixRuntime.cpp
+@@ -1425,7 +1425,9 @@ bool Runtime::recordDepthCopy() {
+ //   off      no limit (DXVK default; the offscreen and windowed renderers never set a limit)
+ // RTX_HDREMIX_COMPILE_SAFETY_SECONDS bounds the start-up phase (default 120 s).
+ static void configureCompileThrottle() {
+-    std::string mode = "always";  // temporary default approved for stage 7
++    // Default "startup" since stage 7 (100 Toolkit starts without a crash; "always" was the
++    // temporary limit before). The Toolkit passes its compileSafety setting.
++    std::string mode = "startup";
+     if (const char* env = std::getenv("RTX_HDREMIX_COMPILE_SAFETY")) {
+         if (*env) mode = env;
+     }

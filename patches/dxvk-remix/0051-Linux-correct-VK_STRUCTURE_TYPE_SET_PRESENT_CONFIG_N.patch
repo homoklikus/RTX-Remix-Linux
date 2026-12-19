@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Wed, 16 Dec 2026 21:52:39 +0100
-Subject: [PATCH 51/71] Linux: correct VK_STRUCTURE_TYPE_SET_PRESENT_CONFIG_NV
+Subject: [PATCH 51/76] Linux: correct VK_STRUCTURE_TYPE_SET_PRESENT_CONFIG_NV
  fallback (present metering)
 
 The structure type of VK_NV_present_metering is a beta enum value

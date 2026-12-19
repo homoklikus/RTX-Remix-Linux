@@ -356,7 +356,7 @@ Sprawdzenie: `tools/patches/apply_packman_patches.py --check --strict`.
 ## 13. Znane blokady i ograniczenia
 
 > Stan z etapu I. Punkty 1 i 2 zostały rozwiązane natywnymi bibliotekami (`HdRemix.so`, `usdg.so`,
-> `RemixCategories.so`). Aktualna lista funkcji niedostępnych na Linuksie: `docs/etap-6.md` §8.
+> `RemixCategories.so`). Aktualna lista funkcji niedostępnych na Linuksie: `docs/etap-7.md` §7.
 
 1. **HdRemix (renderer viewportu 3D)** — pakiet `rtx-remix-hdremix` zawiera
    wyłącznie biblioteki Windows (`HdRemix.dll`, `d3d9*.dll`, DLSS). Obejście:
@@ -378,7 +378,7 @@ Sprawdzenie: `tools/patches/apply_packman_patches.py --check --strict`.
 | Start aplikacji headless | `app ready`, 0 błędów |
 | Pełne GUI (okno) | działa, ekran startowy i lista projektów |
 | Viewport 3D (Storm) | działa, render scen i modeli |
-| Viewport HdRemix | **działa** natywnie (`HdRemix.so`, etapy III–VI); rzadkie awarie sterownika przy starcie, zob. `docs/etap-6.md` §6 |
+| Viewport HdRemix | **działa** natywnie (`HdRemix.so`, etapy III–VII); rzadkie awarie sterownika przy starcie (A1), ograniczane trybem `compileSafety`, nieusunięte, zob. `docs/etap-7.md` §1 i §9 |
 | Schematy USD (`ParticleSystemAPI`) | działają |
 | Zaznaczanie i manipulatory | działają |
 | Import modeli (FBX→USD) | działa |
@@ -396,9 +396,9 @@ Sprawdzenie: `tools/patches/apply_packman_patches.py --check --strict`.
 | ComfyUI | połączenie i workflow działają; generowanie wymaga modeli |
 | Natywny RemixCategories | **działa** (`RemixCategories.so`, TfType zarejestrowany) |
 | Natywny USDG | **działa** (`usdg.so`, format `usdg` + resolver; własny pakiet 83,9 MB, odczyt i SHA-256 zweryfikowane) |
-| Natywny rdzeń dxvk-remix | **191 modułów kompiluje się natywnie, 0 błędów**; shadery RTX z oryginalnego Slang NVIDIA |
+| Natywny rdzeń dxvk-remix | **191 modułów kompiluje się natywnie, 0 błędów**; shadery RTX z oryginalnego Slang NVIDIA (przez Wine, domyślnie); natywny publiczny Slang jako alternatywa, `docs/etap-7.md` §6 |
 | Natywna inicjalizacja Vulkan | **działa** — RTX 5090, `VkDevice` + kolejka, `dlopen(RTLD_NOW)` OK |
-| Natywny renderer RTX / HdRemix.so | **działa** — runtime, NRD, DLSS SR/RR/FG, niezależny NRC (FP32 i rdzenie Tensor); pełne porównanie z Windows: `docs/etap-6.md` §8 |
+| Natywny renderer RTX / HdRemix.so | **działa** — runtime, NRD, DLSS SR/RR/FG, niezależny NRC (FP32 i rdzenie Tensor); pełne porównanie z Windows: `docs/etap-7.md` §7 |
 
 ## 15. Odtworzenie środowiska
 

@@ -1,0 +1,134 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Sat, 19 Dec 2026 09:28:19 +0100
+Subject: [PATCH 75/76] hdremix-linux: move texture cache out of /tmp, cap its
+ size
+
+The converted-texture cache (.kmg) lived in /tmp/hdremix_linux_textures
+with no size limit. /tmp is a RAM-backed tmpfs on many distributions;
+after the stage 7 test series it held 1.3 GB in 2097 files and, together
+with other users of /tmp, filled it so that a compiler run failed with
+ENOSPC.
+
+The cache now lives in HDREMIX_TEXTURE_CACHE_DIR, else
+$XDG_CACHE_HOME/hdremix-linux/textures or ~/.cache/hdremix-linux/textures,
+falling back to the temp directory. Once per process it is trimmed,
+oldest files first, to 75 % of HDREMIX_TEXTURE_CACHE_MAX_MB (default
+2048) when it exceeds that limit.
+---
+ src/hdremix-linux/hdremixRuntime.cpp | 81 +++++++++++++++++++++++++---
+ 1 file changed, 75 insertions(+), 6 deletions(-)
+
+diff --git a/src/hdremix-linux/hdremixRuntime.cpp b/src/hdremix-linux/hdremixRuntime.cpp
+index 6c6afa6a..a2a3e498 100644
+--- a/src/hdremix-linux/hdremixRuntime.cpp
++++ b/src/hdremix-linux/hdremixRuntime.cpp
+@@ -114,6 +114,78 @@ inline uint64_t hashStrings(std::initializer_list<std::string> values, uint64_t
+     return h;
+ }
+ 
++// Directory for converted textures (.kmg). Until stage 7 this was
++// /tmp/hdremix_linux_textures: on many distributions /tmp is a RAM-backed
++// tmpfs, and the cache had no size limit (1.3 GB / 2097 files after the
++// stage 7 test series). It now lives in the user cache directory and is
++// trimmed once per process to HDREMIX_TEXTURE_CACHE_MAX_MB (default 2048).
++//   HDREMIX_TEXTURE_CACHE_DIR    explicit directory
++//   $XDG_CACHE_HOME or ~/.cache  -> <dir>/hdremix-linux/textures
++//   fallback                     -> <temp>/hdremix_linux_textures
++void trimTextureCache(const std::filesystem::path& dir) {
++    uint64_t maxMb = 2048;
++    if (const char* env = std::getenv("HDREMIX_TEXTURE_CACHE_MAX_MB")) {
++        const long long v = std::atoll(env);
++        if (v > 0) maxMb = static_cast<uint64_t>(v);
++    }
++    const uint64_t limit = maxMb * 1024ull * 1024ull;
++    struct Entry { std::filesystem::file_time_type time; uint64_t size; std::filesystem::path path; };
++    std::vector<Entry> entries;
++    uint64_t total = 0;
++    std::error_code ec;
++    for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
++        std::error_code fec;
++        if (!it->is_regular_file(fec) || it->path().extension() != ".kmg") continue;
++        if (it->path().filename() == "white_dome.kmg") continue;
++        const uint64_t size = it->file_size(fec);
++        if (fec) continue;
++        const auto time = it->last_write_time(fec);
++        if (fec) continue;
++        entries.push_back({time, size, it->path()});
++        total += size;
++    }
++    if (total <= limit) return;
++    std::sort(entries.begin(), entries.end(),
++              [](const Entry& a, const Entry& b) { return a.time < b.time; });
++    const uint64_t target = limit - limit / 4;
++    uint64_t removedBytes = 0;
++    size_t removedFiles = 0;
++    for (const Entry& e : entries) {
++        if (total <= target) break;
++        std::error_code rec;
++        if (std::filesystem::remove(e.path, rec)) {
++            total -= e.size;
++            removedBytes += e.size;
++            ++removedFiles;
++        }
++    }
++    dxvk::Logger::info(dxvk::str::format("[HdRemix] texture cache trimmed: ", removedFiles,
++                                         " files, ", removedBytes / (1024 * 1024), " MB"));
++}
++
++std::filesystem::path textureCacheDir() {
++    static std::mutex mutex;
++    static std::filesystem::path cached;
++    std::lock_guard<std::mutex> lock(mutex);
++    if (!cached.empty()) return cached;
++    std::error_code ec;
++    std::filesystem::path dir;
++    if (const char* env = std::getenv("HDREMIX_TEXTURE_CACHE_DIR"); env && *env) {
++        dir = env;
++    } else if (const char* xdg = std::getenv("XDG_CACHE_HOME"); xdg && *xdg && xdg[0] == '/') {
++        dir = std::filesystem::path(xdg) / "hdremix-linux" / "textures";
++    } else if (const char* home = std::getenv("HOME"); home && *home) {
++        dir = std::filesystem::path(home) / ".cache" / "hdremix-linux" / "textures";
++    }
++    if (dir.empty() || (!std::filesystem::create_directories(dir, ec) && ec)) {
++        dir = std::filesystem::temp_directory_path(ec) / "hdremix_linux_textures";
++        std::filesystem::create_directories(dir, ec);
++    }
++    trimTextureCache(dir);
++    cached = dir;
++    return cached;
++}
++
+ void appendU32(std::vector<uint8_t>& out, uint32_t value) {
+     out.push_back(static_cast<uint8_t>(value & 0xff));
+     out.push_back(static_cast<uint8_t>((value >> 8) & 0xff));
+@@ -168,8 +240,7 @@ bool convertImageToKmg(const std::string& sourcePath,
+          std::to_string(static_cast<int64_t>(writeTime.time_since_epoch().count())),
+          std::to_string(fileSize),
+          srgb ? "srgb" : "linear"});
+-    std::filesystem::path cacheDir =
+-        std::filesystem::temp_directory_path(ec) / "hdremix_linux_textures";
++    std::filesystem::path cacheDir = textureCacheDir();
+     std::filesystem::create_directories(cacheDir, ec);
+ 
+     std::vector<unsigned char> rawBytes;
+@@ -477,8 +548,7 @@ bool composeAlbedoTextureAlpha(const std::string& albedoPath,
+          std::to_string(fileSize),
+          std::to_string(opacityConstant),
+          srgb ? "srgb" : "linear", "compose_alpha"});
+-    std::filesystem::path cacheDir =
+-        std::filesystem::temp_directory_path(ec) / "hdremix_linux_textures";
++    std::filesystem::path cacheDir = textureCacheDir();
+     std::filesystem::create_directories(cacheDir, ec);
+     const std::filesystem::path kmgPath =
+         cacheDir / (std::to_string(cacheKey) + ".kmg");
+@@ -639,8 +709,7 @@ std::string ensureWhiteDomeTextureFile() {
+         return cachedPath;
+     }
+     std::error_code ec;
+-    std::filesystem::path dir =
+-        std::filesystem::temp_directory_path(ec) / "hdremix_linux_textures";
++    std::filesystem::path dir = textureCacheDir();
+     std::filesystem::create_directories(dir, ec);
+     const std::filesystem::path path = dir / "white_dome.kmg";
+     if (!std::filesystem::is_regular_file(path, ec)) {

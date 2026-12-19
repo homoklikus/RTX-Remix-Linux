@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Sat, 19 Dec 2026 16:06:53 +0100
+Subject: [PATCH 76/76] Linux HdRemix: correct the compile-safety comment with
+ the stage 7 recheck
+
+The limit lowers the driver crash rate but does not remove it: no limit
+6 crashes in 27 runs, startup 1 in 73, always 1 in 35. The comment of
+976a605d said 100 starts without a crash, which the recheck contradicts.
+---
+ src/hdremix-linux/hdremixRuntime.cpp | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/src/hdremix-linux/hdremixRuntime.cpp b/src/hdremix-linux/hdremixRuntime.cpp
+index a2a3e498..5b82d27f 100644
+--- a/src/hdremix-linux/hdremixRuntime.cpp
++++ b/src/hdremix-linux/hdremixRuntime.cpp
+@@ -1494,8 +1494,11 @@ bool Runtime::recordDepthCopy() {
+ //   off      no limit (DXVK default; the offscreen and windowed renderers never set a limit)
+ // RTX_HDREMIX_COMPILE_SAFETY_SECONDS bounds the start-up phase (default 120 s).
+ static void configureCompileThrottle() {
+-    // Default "startup" since stage 7 (100 Toolkit starts without a crash; "always" was the
+-    // temporary limit before). The Toolkit passes its compileSafety setting.
++    // Default "startup" since stage 7. Both limits lower the rate of the driver start-up crash
++    // (glcore +0xe7224d/+0xe7234b) but do not remove it: no limit 6 crashes in 27 test runs,
++    // "startup" 1 in 73 and "always" (one thread all session) 1 in 35 (docs/etap-7.md, section 1).
++    // "startup" keeps all compiler threads after initialisation. The Toolkit passes its
++    // compileSafety setting.
+     std::string mode = "startup";
+     if (const char* env = std::getenv("RTX_HDREMIX_COMPILE_SAFETY")) {
+         if (*env) mode = env;

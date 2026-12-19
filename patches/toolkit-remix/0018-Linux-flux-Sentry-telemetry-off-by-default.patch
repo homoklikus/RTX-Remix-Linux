@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: RTX Remix Linux port <port@localhost>
 Date: Wed, 16 Dec 2026 12:19:43 +0100
-Subject: [PATCH 18/19] Linux: flux Sentry telemetry off by default
+Subject: [PATCH 18/22] Linux: flux Sentry telemetry off by default
 
 On linux-x86_64 omni.flux.telemetry.core starts disabled; users opt in with
 --/exts/omni.flux.telemetry.core/enabled=true. Kernel privacy settings are

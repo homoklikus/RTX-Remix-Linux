@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RTX Remix Linux port <port@localhost>
+Date: Sat, 19 Dec 2026 03:04:22 +0100
+Subject: [PATCH 21/22] lightspeed.hydra.remix.core (Linux): compileSafety
+ default startup; always is the manual safe mode
+
+---
+ .../lightspeed.hydra.remix.core/config/extension.toml        | 5 +++--
+ .../lightspeed/hydra/remix/core/extension.py                 | 4 ++--
+ 2 files changed, 5 insertions(+), 4 deletions(-)
+
+diff --git a/source/extensions/lightspeed.hydra.remix.core/config/extension.toml b/source/extensions/lightspeed.hydra.remix.core/config/extension.toml
+index a9fae3e..fd38c1d 100644
+--- a/source/extensions/lightspeed.hydra.remix.core/config/extension.toml
++++ b/source/extensions/lightspeed.hydra.remix.core/config/extension.toml
+@@ -69,8 +69,9 @@ startupTimeoutFrames = 500
+ # Linux only: pipeline compile safety of the native HdRemix (RTX_HDREMIX_COMPILE_SAFETY, set before
+ # HdRemix.so loads unless already set in the environment). "always": one compiling thread for the
+ # whole session (safe mode); "startup": one compiling thread until the start-up compilation has
+-# drained, then all threads; "off": no limit. Not used on Windows.
+-compileSafety = "always"
++# drained, then all threads (default since stage 7: 100 Toolkit starts without a crash); "off": no
++# limit. Not used on Windows.
++compileSafety = "startup"
+ 
+ [[env]]
+ name = "PXR_PLUGINPATH_NAME"
+diff --git a/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/extension.py b/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/extension.py
+index dc3de62..6e67c2c 100644
+--- a/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/extension.py
++++ b/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/extension.py
+@@ -304,9 +304,9 @@ class HdRemixFinalizer(omni.ext.IExt):
+                 f"{os.environ[COMPILE_SAFETY_ENV_VAR]}"
+             )
+             return
+-        value = str(carb.settings.get_settings().get(COMPILE_SAFETY_SETTING) or "always").strip().lower()
++        value = str(carb.settings.get_settings().get(COMPILE_SAFETY_SETTING) or "startup").strip().lower()
+         if value not in COMPILE_SAFETY_VALUES:
+-            carb.log_warn(f"[lightspeed.hydra.remix.core] Unknown compileSafety '{value}', using 'always'")
++            carb.log_warn(f"[lightspeed.hydra.remix.core] Unknown compileSafety '{value}', using 'always' (safe mode)")
+             value = "always"
+         os.environ[COMPILE_SAFETY_ENV_VAR] = value
+         carb.log_info(f"[lightspeed.hydra.remix.core] Pipeline compile safety: {value}")

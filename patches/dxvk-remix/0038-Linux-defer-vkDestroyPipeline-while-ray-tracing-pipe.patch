@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Wed, 16 Dec 2026 07:48:25 +0100
-Subject: [PATCH 38/71] Linux: defer vkDestroyPipeline while ray tracing
+Subject: [PATCH 38/76] Linux: defer vkDestroyPipeline while ray tracing
  pipelines are being created
 
 NVIDIA 620.70 (Linux) corrupts memory when pipelines are destroyed while other

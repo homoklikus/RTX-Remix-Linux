@@ -847,3 +847,29 @@ Nic nie opublikowano. Wszystkie szkice czekają na decyzję użytkownika.
 5 wariantów próbkowania) dały identyczne bufory rezerwuarów, oświetlenie bezpośrednie i obraz
 końcowy. Ta sama binarka i konfiguracja 17.12 dawała 7 różnych obrazów na 12. Przyczyny w kodzie
 nie wskazano. Pozycja pozostaje w 7.6 jako nieodtwarzalna. Łatki nie zaproponowano.
+
+## 9. Aktualizacja etapu 7 (2026-12-19)
+
+Szczegóły: `docs/etap-7.md`.
+
+### 9.1. Kod NVIDIA RTX Remix
+
+| Znalezisko | Miejsce | Skutek | Poprawka | Pewność |
+|---|---|---|---|---|
+| Podczas asynchronicznej kompilacji shaderów runtime pomija path tracing i zostawia poprzedni obraz | `rtx_context.cpp` (`asyncShaderCompilationActive`) | po edycji sceny viewport pokazuje starą klatkę, dopóki trwa kompilacja; zachowanie zamierzone, ale niewidoczne dla użytkownika i testów (porażka aftermath_kit z etapu 6, test `depth` w etapie 7) | brak zmiany runtime'u; eksport `hdremix_shadercompilationcount()`, testy czekają na koniec kompilacji | wysoka (log klatek: wersja sceny rośnie, `compiling 1`, render 0,3–0,8 ms) |
+| Wynik konfiguracji nrd_orbit zależy od stanu GPU (temperatura, taktowanie) | ścieżka NRD/RTXDI | PSNR względem średniej 70–72 dB przy starcie ≥ 48 °C, ok. 79 dB przy ≤ 47 °C (Spearman −0,44) | granice regresji z rozkładu i warunek temperatury (`reference-stage7-nrdorbit-v1`) | wysoka co do zjawiska; mechanizm nieustalony |
+
+### 9.2. Sterownik NVIDIA (kod zamknięty)
+
+| Znalezisko | Dowód | Pewność przypisania |
+|---|---|---|
+| A1: SIGSEGV w wątku sterownika przy starcie urządzenia (`libnvidia-glcore + 0xe7224d/+0xe7234b`) występuje także przy jednym wątku kompilacji i w rendererze okienkowym | Toolkit: bez ograniczenia 6/27, `startup` 1/73, `always` 1/35; renderer okienkowy 2 awarie w 2 przebiegach `fg_quality` (19.12), wcześniej 0; stosy w pakiecie v6 | wysoka co do miejsca (wątek sterownika, ten sam stos); mechanizm nieznany |
+
+### 9.3. Błędy portu (nasze)
+
+| Znalezisko | Skutek | Poprawka |
+|---|---|---|
+| Cache przekonwertowanych tekstur HdRemix w `/tmp` bez limitu | 1,3 GB w tmpfs (RAM); zapełniony `/tmp` przerwał budowę (ENOSPC) | `3408915a`: katalog cache użytkownika, limit 2048 MB |
+| Testy HdRemix robiły zrzuty po stałej liczbie klatek | fałszywe porażki przy dłuższej kompilacji | czekanie na koniec kompilacji i 40 klatek zbieżności (`51fb1cd`, `6078464`, `a52272d`) |
+| Test NRC w viewporcie: rozdzielczość, odczyt rozmiaru zrzutu, porównanie całych obrazów z ditheringiem | fałszywe porażki | `383d7af` |
+
