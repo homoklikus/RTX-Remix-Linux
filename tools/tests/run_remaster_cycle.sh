@@ -8,6 +8,8 @@
 #                the mod (DXVK_DUMP_SCREENSHOT_FRAME), the two must differ
 # Works on a copy of the stage V test game in the output directory; nothing else is changed.
 # Usage: tools/tests/run_remaster_cycle.sh [out dir]
+#   CYCLE_ONLY_PLAYBACK=1  only step 4, on the game copy and package of an earlier run in [out dir]
+#   CYCLE_SCREENSHOT_FRAME runtime frame of the playback screenshots (default 600)
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 OUT="${1:-$ROOT/.data/tmp/remaster-cycle-$(date +%Y%m%d-%H%M%S)}"
@@ -22,6 +24,7 @@ if [[ -z "${DISPLAY:-}" ]]; then xw="$(pgrep -a Xwayland | grep -oE ' :[0-9]+' |
 fail=0
 step() { echo "CYCLE $1 $2 ${3:-}"; [[ "$2" == PASS ]] || fail=1; }
 
+if [[ -z "${CYCLE_ONLY_PLAYBACK:-}" ]]; then
 echo "== 1. capture (Wine)"
 rsync -a --exclude 'playback_*' --exclude 'rtx-remix/captures/*' --exclude 'rtx-remix/logs/*' \
   --exclude 'rtx-remix/mods/*' "$SRC_GAME/" "$G/"
@@ -85,6 +88,7 @@ CYCLE_OUT="$OUT/toolkit" CYCLE_REMIX_DIR="$G/rtx-remix" CYCLE_CAPTURE="$CAPTURE"
   --exec "\"$ROOT/tools/tests/remaster_cycle_toolkit.py\"" > "$OUT/toolkit.log" 2>&1
 grep -h '^CYCLE ' "$OUT/toolkit.log" | sed 's/^CYCLE /CYCLE toolkit:/'
 grep -q '^CYCLE RESULT PASS' "$OUT/toolkit.log" || fail=1
+fi
 
 echo "== 4. playback (Wine, original runtime)"
 PKG="$OUT/toolkit/package"
@@ -92,26 +96,31 @@ if [[ -n "$(find "$PKG" -name 'mod.usd*' 2>/dev/null)" ]]; then
   MODS="$G/rtx-remix/mods"; mkdir -p "$MODS"
   # The project wizard linked the project into mods/; the packaged mod replaces that link in the copy.
   [[ -L "$MODS/Stage8Remaster" ]] && mv "$MODS/Stage8Remaster" "$OUT/mods-link-Stage8Remaster"
-  cp -r "$PKG" "$MODS/Stage8Remaster"
+  [[ -d "$MODS/Stage8Remaster" ]] || cp -r "$PKG" "$MODS/Stage8Remaster"
   for v in mod base; do
     conf_backup="$OUT/rtx.conf.before-$v"; cp -p "$G/rtx.conf" "$conf_backup"
     [[ $v == base ]] && echo "rtx.enableReplacementAssets = False" >> "$G/rtx.conf"
-    rm -f "$G"/rtx-remix/screenshots/*.dds 2>/dev/null
-    DXVK_DUMP_SCREENSHOT_FRAME=300 "$ROOT/tools/game/remix_wine_run.sh" --prefix "$PREFIX" --timeout 240 \
-      "$G/RemixSample.exe" > "$OUT/playback-$v.log" 2>&1
+    # The runtime writes Screenshots/ next to the game; one attempt more if no screenshot appeared.
+    for attempt in 1 2; do
+      mkdir -p "$G/Screenshots"; find "$G/Screenshots" -maxdepth 1 -name 'rtxImagePostTonemapping*.dds' -exec mv -t "$OUT" {} + 2>/dev/null
+      DXVK_DUMP_SCREENSHOT_FRAME="${CYCLE_SCREENSHOT_FRAME:-600}" "$ROOT/tools/game/remix_wine_run.sh" --prefix "$PREFIX" \
+        --timeout 240 "$G/RemixSample.exe" > "$OUT/playback-$v-$attempt.log" 2>&1
+      shot="$(find "$G/Screenshots" -maxdepth 1 -name 'rtxImagePostTonemapping*.dds' | sort | tail -1)"
+      [[ -n "$shot" ]] && { mv "$shot" "$OUT/playback-$v.dds"; break; }
+      echo "playback $v attempt $attempt: no screenshot"
+    done
     cp -p "$conf_backup" "$G/rtx.conf"
-    shot="$(find "$G" -name 'rtxImagePostTonemapping*.dds' -newer "$conf_backup" | head -1)"
-    [[ -n "$shot" ]] && cp -p "$shot" "$OUT/playback-$v.dds"
   done
-  python3 - "$OUT/playback-mod.dds" "$OUT/playback-base.dds" "$OUT" > "$OUT/playback-compare.txt" 2>&1 <<'PY'
+  python3 - "$OUT/playback-mod.dds" "$OUT/playback-base.dds" "$OUT" "$ROOT/tools/diag" > "$OUT/playback-compare.txt" 2>&1 <<'PY'
 import sys
-from PIL import Image
+sys.path.insert(0, sys.argv[4])
 import numpy as np
-a = np.asarray(Image.open(sys.argv[1]).convert("RGB"), dtype=np.float64)
-b = np.asarray(Image.open(sys.argv[2]).convert("RGB"), dtype=np.float64)
-Image.open(sys.argv[1]).convert("RGB").save(sys.argv[3] + "/playback-mod.png")
-Image.open(sys.argv[2]).convert("RGB").save(sys.argv[3] + "/playback-base.png")
-d = np.abs(a - b).mean(axis=2)
+from PIL import Image
+from dds_to_png import read
+a, b = read(sys.argv[1]), read(sys.argv[2])
+Image.fromarray(a).save(sys.argv[3] + "/playback-mod.png")
+Image.fromarray(b).save(sys.argv[3] + "/playback-base.png")
+d = np.abs(a.astype(np.float64) - b.astype(np.float64)).mean(axis=2)
 print(f"mean abs difference {d.mean():.3f}, pixels differing > 10: {(d > 10).mean() * 100:.2f} %")
 sys.exit(0 if (d > 10).mean() > 0.001 else 1)
 PY

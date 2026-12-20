@@ -20,6 +20,9 @@ Stage 8 (owners of the growth independent of HdRemix):
   RTX_SOAK_STAGE=0          no project is opened in the work phase
   RTX_SOAK_EDIT_MODE=commands  edits go through omni.kit.commands (ChangeProperty, undo history)
   RTX_SOAK_TRACEMALLOC=1    Python allocation growth by source line every 10 minutes (TRACEMALLOC lines)
+  RTX_SOAK_JEPROF=<dir>     with jemalloc preloaded (LD_PRELOAD, MALLOC_CONF=prof:true): a heap profile
+                            (native allocation stacks) every RTX_SOAK_JEPROF_PERIOD_S seconds (default 300)
+                            and jemalloc's allocated bytes in each SOAK line (je_kb)
 """
 
 import asyncio
@@ -46,6 +49,8 @@ VIEWPORT_UPDATES = os.environ.get("RTX_SOAK_VIEWPORT", "1") != "0"   # 0: viewpo
 OPEN_STAGE = os.environ.get("RTX_SOAK_STAGE", "1") != "0"            # 0: no project is opened (Kit + UI + empty stage)
 EDIT_MODE = os.environ.get("RTX_SOAK_EDIT_MODE", "usd")             # usd: direct USD API; commands: omni.kit.commands (undo history)
 TRACEMALLOC = os.environ.get("RTX_SOAK_TRACEMALLOC", "0") == "1"     # Python allocation owners every 10 min
+JEPROF_DIR = os.environ.get("RTX_SOAK_JEPROF", "")                   # native heap profiles (jemalloc)
+JEPROF_PERIOD = float(os.environ.get("RTX_SOAK_JEPROF_PERIOD_S", "300"))
 REMIX = "HdRemixRendererPlugin"
 STORM = "HdStormRendererPlugin"
 START = time.time()
@@ -60,6 +65,34 @@ class _MallInfo2(ctypes.Structure):
 
 _libc = ctypes.CDLL("libc.so.6")
 _libc.mallinfo2.restype = _MallInfo2
+_je = None
+if JEPROF_DIR:
+    try:
+        _je = ctypes.CDLL("libjemalloc.so.2", mode=os.RTLD_NOLOAD | os.RTLD_GLOBAL)
+        _je.mallctl.argtypes = [ctypes.c_char_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t), ctypes.c_void_p, ctypes.c_size_t]
+    except OSError:
+        print("SOAK jemalloc not preloaded, no heap profiles", flush=True)
+        _je = None
+
+
+def je_allocated_kb() -> int:
+    if _je is None:
+        return -1
+    epoch = ctypes.c_uint64(1)
+    _je.mallctl(b"epoch", None, None, ctypes.byref(epoch), ctypes.sizeof(epoch))
+    val = ctypes.c_size_t(0)
+    size = ctypes.c_size_t(ctypes.sizeof(val))
+    _je.mallctl(b"stats.allocated", ctypes.byref(val), ctypes.byref(size), None, 0)
+    return val.value // 1024
+
+
+def je_dump(tag: str) -> None:
+    if _je is None:
+        return
+    path = os.path.join(JEPROF_DIR, f"heap-{tag}.prof").encode()
+    ptr = ctypes.c_char_p(path)
+    rc = _je.mallctl(b"prof.dump", None, None, ctypes.byref(ptr), ctypes.sizeof(ptr))
+    print(f"SOAK jeprof dump {path.decode()} rc={rc}", flush=True)
 
 
 def report() -> None:
@@ -72,7 +105,8 @@ def report() -> None:
     heap_kb = (mi.uordblks + mi.hblkhd) // 1024
     print(f"SOAK t={time.time() - START:.0f} phase={STATE['phase']} rss_kb={status.get('VmRSS')} hwm_kb={status.get('VmHWM')} "
           f"heap_kb={heap_kb} fds={len(os.listdir('/proc/self/fd'))} threads={status.get('Threads')} "
-          f"reopens={STATE['reopens']} switches={STATE['switches']} edits={STATE['edits']}", flush=True)
+          f"reopens={STATE['reopens']} switches={STATE['switches']} edits={STATE['edits']}"
+          + (f" je_kb={je_allocated_kb()}" if _je is not None else ""), flush=True)
 
 
 async def frames(count: int) -> None:
@@ -93,6 +127,14 @@ async def tracemalloc_reporter() -> None:
         for st in stats[:15]:
             frame = st.traceback[0]
             print(f"TRACEMALLOC   {st.size_diff // 1024:+} kB {st.count_diff:+} blocks {frame.filename}:{frame.lineno}", flush=True)
+
+
+async def jeprof_reporter() -> None:
+    n = 0
+    while True:
+        je_dump(f"{n:03d}-t{time.time() - START:.0f}")
+        n += 1
+        await asyncio.sleep(JEPROF_PERIOD)
 
 
 async def reporter() -> None:
@@ -160,6 +202,9 @@ async def main() -> None:
         return
     if TRACEMALLOC:
         asyncio.ensure_future(tracemalloc_reporter())
+    if _je is not None:
+        os.makedirs(JEPROF_DIR, exist_ok=True)
+        asyncio.ensure_future(jeprof_reporter())
     viewport = await viewport_api(context_name)
     if viewport is None:
         print("SOAK FAIL no viewport", flush=True)
@@ -215,6 +260,7 @@ async def main() -> None:
 
     STATE["phase"] = "done"
     report()
+    je_dump("final")
     print("SOAK DONE", flush=True)
     APP.post_uncancellable_quit(0)
 
