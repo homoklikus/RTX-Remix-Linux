@@ -123,7 +123,6 @@ EOF
 
 EXCLUDED=(
   "src/dxvk/rtx_render/rtx_overlay_window.cpp"       # Win32 layered window
-  "src/dxvk/rtx_render/rtx_visible_set_exporter.cpp" # Win32 window classes
   "src/dxvk/rtx_render/rtx_system_info.cpp"          # RtlGetVersion/Windows
   "src/dxvk/rtx_render/rtx_reflex.cpp"               # NVIDIA Reflex (NvLL)
   "src/dxvk/rtx_render/rtx_io.cpp"                   # rtxio.dll (zastapione przez rtx_io_linux.cpp)
@@ -181,6 +180,15 @@ if ! [[ "$JOBS" =~ ^[0-9]+$ ]] || (( JOBS < 1 )); then
   exit 2
 fi
 
+# Stage 8: runtime id of the DXVK state cache (dxvk_state_cache.cpp, "<cache>.meta"). It changes
+# when the shader set changes, so caches of another runtime build are set aside, not merged.
+mkdir -p "$OUT"
+_cache_id="$( { echo "dxvk-remix state cache v12"; (cd "$SHADERS" && find . -type f -name '*.h' -print0 | sort -z | xargs -0 sha256sum); } | sha256sum | cut -c1-16)"
+_cache_hdr="#define RTX_STATE_CACHE_BUILD_ID \"$_cache_id\""
+if [[ "$(cat "$OUT/rtx_state_cache_build_id.h" 2>/dev/null)" != "$_cache_hdr" ]]; then
+  echo "$_cache_hdr" > "$OUT/rtx_state_cache_build_id.h"
+fi
+echo "State cache runtime id: $_cache_id"
 RESULTS="$OUT/compile-results"
 rm -rf "$RESULTS"
 mkdir -p "$RESULTS"
