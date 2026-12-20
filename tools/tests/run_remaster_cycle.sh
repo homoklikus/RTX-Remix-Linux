@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+# Stage 8 full remaster cycle on Linux:
+#   1. capture   Windows test game (RemixSample.exe, original runtime) under Wine, capture on frame 300
+#   2. pbr       ComfyUI PBRify on a CC0 texture (ambientCG Bricks075A, already in ComfyUI's input)
+#   3. toolkit   project, HdRemix render, DDS ingest, edits, save/reopen, render, mod + RTX IO package
+#                (tools/tests/remaster_cycle_toolkit.py)
+#   4. playback  the packaged mod in the original runtime under Wine; screenshot with and without
+#                the mod (DXVK_DUMP_SCREENSHOT_FRAME), the two must differ
+# Works on a copy of the stage V test game in the output directory; nothing else is changed.
+# Usage: tools/tests/run_remaster_cycle.sh [out dir]
+set -uo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+OUT="${1:-$ROOT/.data/tmp/remaster-cycle-$(date +%Y%m%d-%H%M%S)}"
+SRC_GAME="$ROOT/.data/tmp/remaster/game"
+PREFIX="$ROOT/.data/tmp/remaster/wineprefix-staging"
+G="$OUT/game"
+mkdir -p "$OUT"
+source "$ROOT/tools/env.sh" >/dev/null 2>&1
+uid="$(id -u)"; export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$uid}"
+if [[ -z "${DISPLAY:-}" ]]; then xw="$(pgrep -a Xwayland | grep -oE ' :[0-9]+' | head -1 | tr -d ' ')"; [[ -n "$xw" ]] && export DISPLAY="$xw"; fi
+[[ -z "${XAUTHORITY:-}" ]] && XAUTHORITY="$(ls "$XDG_RUNTIME_DIR"/xauth_* 2>/dev/null | head -1)" && export XAUTHORITY
+fail=0
+step() { echo "CYCLE $1 $2 ${3:-}"; [[ "$2" == PASS ]] || fail=1; }
+
+echo "== 1. capture (Wine)"
+rsync -a --exclude 'playback_*' --exclude 'rtx-remix/captures/*' --exclude 'rtx-remix/logs/*' \
+  --exclude 'rtx-remix/mods/*' "$SRC_GAME/" "$G/"
+"$ROOT/tools/game/remix_wine_run.sh" --prefix "$PREFIX" --capture-frame 300 --no-replacements --timeout 300 \
+  "$G/RemixSample.exe" > "$OUT/capture.log" 2>&1
+CAPTURE="$(find "$G/rtx-remix/captures" -maxdepth 1 -name 'capture_*.usd' | sort | tail -1)"
+[[ -n "$CAPTURE" ]] && step capture PASS "$CAPTURE" || step capture FAIL "no capture USD"
+# Capture mode only for the capture run: remove the line remix_wine_run.sh added to the copy.
+sed -i '/^rtx.enableReplacementAssets = False$/d' "$G/rtx.conf"
+
+echo "== 2. pbr (ComfyUI)"
+PY="$RTX_REMIX_DATA_DIR/comfyui/venv/bin/python"; MAIN="$RTX_REMIX_DATA_DIR/comfyui/ComfyUI/main.py"
+PBR="$OUT/pbr"; mkdir -p "$PBR"
+if [[ -x "$PY" && -f "$MAIN" ]]; then
+  "$PY" "$MAIN" --port 8190 > "$OUT/comfyui_server.log" 2>&1 & cpid=$!
+  for _ in $(seq 1 180); do curl -fs http://127.0.0.1:8190/ >/dev/null 2>&1 && break; sleep 1; done
+  python3 - "$ROOT" "$PBR" > "$OUT/pbr.log" 2>&1 <<'PY'
+import json, pathlib, shutil, sys, time, urllib.request, urllib.error
+root, out = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+base = "http://127.0.0.1:8190"
+wf = json.loads((root / "sources/ComfyUI-RTX-Remix/api_workflows/integration_pbrify.json").read_text())
+wf["177"]["inputs"]["image"] = "bricks075a_color.png"
+for node in wf.values():
+    if node.get("class_type") == "RTXRemixDownloadModel":
+        node["inputs"]["force_download"] = False
+req = urllib.request.Request(base + "/prompt", data=json.dumps({"prompt": wf, "client_id": "stage8-cycle"}).encode(),
+                             headers={"Content-Type": "application/json"})
+pid = json.loads(urllib.request.urlopen(req, timeout=30).read())["prompt_id"]
+print("prompt", pid, flush=True)
+deadline = time.time() + 900
+while time.time() < deadline:
+    time.sleep(2)
+    try:
+        hist = json.loads(urllib.request.urlopen(f"{base}/history/{pid}", timeout=10).read())
+    except urllib.error.HTTPError:
+        continue
+    if pid in hist:
+        break
+else:
+    print("timeout"); sys.exit(1)
+comfy_out = root / ".data/comfyui/ComfyUI/output"
+n = 0
+for node in hist[pid].get("outputs", {}).values():
+    for img in node.get("images", []):
+        src = comfy_out / img.get("subfolder", "") / img["filename"]
+        if src.exists():
+            shutil.copy2(src, out / src.name); n += 1
+print("copied", n, sorted(p.name for p in out.iterdir()))
+sys.exit(0 if n else 1)
+PY
+  rc=$?
+  kill "$cpid" 2>/dev/null; wait "$cpid" 2>/dev/null
+  [[ $rc -eq 0 && -n "$(ls "$PBR"/albedo* 2>/dev/null)" ]] && step pbr PASS "$(ls "$PBR" | tr '\n' ' ')" || step pbr FAIL "see pbr.log"
+else
+  step pbr FAIL "ComfyUI not installed in .data/comfyui"
+fi
+
+echo "== 3. toolkit"
+CYCLE_OUT="$OUT/toolkit" CYCLE_REMIX_DIR="$G/rtx-remix" CYCLE_CAPTURE="$CAPTURE" CYCLE_PBR_DIR="$PBR" \
+  timeout 1800 "$ROOT/tools/run-toolkit.sh" --headless --/app/renderer/backend=remix --/crashreporter/enabled=false \
+  --exec "\"$ROOT/tools/tests/remaster_cycle_toolkit.py\"" > "$OUT/toolkit.log" 2>&1
+grep -h '^CYCLE ' "$OUT/toolkit.log" | sed 's/^CYCLE /CYCLE toolkit:/'
+grep -q '^CYCLE RESULT PASS' "$OUT/toolkit.log" || fail=1
+
+echo "== 4. playback (Wine, original runtime)"
+PKG="$OUT/toolkit/package"
+if [[ -n "$(find "$PKG" -name 'mod.usd*' 2>/dev/null)" ]]; then
+  MODS="$G/rtx-remix/mods"; mkdir -p "$MODS"
+  # The project wizard linked the project into mods/; the packaged mod replaces that link in the copy.
+  [[ -L "$MODS/Stage8Remaster" ]] && mv "$MODS/Stage8Remaster" "$OUT/mods-link-Stage8Remaster"
+  cp -r "$PKG" "$MODS/Stage8Remaster"
+  for v in mod base; do
+    conf_backup="$OUT/rtx.conf.before-$v"; cp -p "$G/rtx.conf" "$conf_backup"
+    [[ $v == base ]] && echo "rtx.enableReplacementAssets = False" >> "$G/rtx.conf"
+    rm -f "$G"/rtx-remix/screenshots/*.dds 2>/dev/null
+    DXVK_DUMP_SCREENSHOT_FRAME=300 "$ROOT/tools/game/remix_wine_run.sh" --prefix "$PREFIX" --timeout 240 \
+      "$G/RemixSample.exe" > "$OUT/playback-$v.log" 2>&1
+    cp -p "$conf_backup" "$G/rtx.conf"
+    shot="$(find "$G" -name 'rtxImagePostTonemapping*.dds' -newer "$conf_backup" | head -1)"
+    [[ -n "$shot" ]] && cp -p "$shot" "$OUT/playback-$v.dds"
+  done
+  python3 - "$OUT/playback-mod.dds" "$OUT/playback-base.dds" "$OUT" > "$OUT/playback-compare.txt" 2>&1 <<'PY'
+import sys
+from PIL import Image
+import numpy as np
+a = np.asarray(Image.open(sys.argv[1]).convert("RGB"), dtype=np.float64)
+b = np.asarray(Image.open(sys.argv[2]).convert("RGB"), dtype=np.float64)
+Image.open(sys.argv[1]).convert("RGB").save(sys.argv[3] + "/playback-mod.png")
+Image.open(sys.argv[2]).convert("RGB").save(sys.argv[3] + "/playback-base.png")
+d = np.abs(a - b).mean(axis=2)
+print(f"mean abs difference {d.mean():.3f}, pixels differing > 10: {(d > 10).mean() * 100:.2f} %")
+sys.exit(0 if (d > 10).mean() > 0.001 else 1)
+PY
+  [[ $? -eq 0 ]] && step playback PASS "$(cat "$OUT/playback-compare.txt")" || step playback FAIL "$(cat "$OUT/playback-compare.txt" 2>/dev/null | tail -1)"
+else
+  step playback FAIL "no packaged mod"
+fi
+
+echo "RESULT $([[ $fail -eq 0 ]] && echo PASS || echo FAIL)"
+exit $fail
