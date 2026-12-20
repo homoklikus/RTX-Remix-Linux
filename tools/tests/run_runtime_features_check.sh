@@ -6,6 +6,7 @@
 #   capture  native scene capture (DXVK_RTX_CAPTURE_ENABLE_ON_FRAME) writes a capture USD
 #   visible  visible-set export over @RemixVisibleSetDump answers two requests
 #   message  MessageChannel notification UWM_REMIX_UIACTIVE_MSG reaches @RemixMessageChannelClient
+#   remixapi remixapi_native_CopyRenderingOutput copies the final output into a host image (same as the render)
 # Every check uses its own work directory; the cache check uses its own DXVK_STATE_CACHE_PATH.
 # Usage: tools/tests/run_runtime_features_check.sh [out dir] [offscreen binary]
 set -uo pipefail
@@ -64,6 +65,14 @@ sleep 1
 w="$OUT/message"; prep "$w" "rtx.showUI = 1"; run "$w" 60
 wait "$lp"
 check "MessageChannel notification received" 'grep -q "^UWM_REMIX_UIACTIVE_MSG 1 0" "$OUT/messages.txt"'
+
+echo "== remixapi"
+w="$OUT/remixapi"; prep "$w"; run "$w" 60 OFFSCREEN_REMIXAPI_COPY_TEST="$w/copy.png"
+check "remixapi_native_CopyRenderingOutput (FINAL_COLOR) equals the render" 'grep -q "REMIXAPI_COPY_TEST rc=0 saved=1" "$w/stdout.log" && python3 -c "
+import sys, numpy as np
+from PIL import Image
+a = np.asarray(Image.open(sys.argv[1]).convert(\"RGB\"), dtype=float); b = np.asarray(Image.open(sys.argv[2]).convert(\"RGB\"), dtype=float)
+sys.exit(0 if a.shape == b.shape and np.abs(a - b).max() <= 1 else 1)" "$w/out.png" "$w/copy.png"'
 
 echo "RESULT $([[ $fail -eq 0 ]] && echo PASS || echo FAIL)"
 exit $fail

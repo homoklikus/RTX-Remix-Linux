@@ -38,6 +38,9 @@
 #include <remix/remix_c.h>
 
 extern "C" bool remixapi_dxvk_RegisterNativeDevice(void* dxvkDevice, void* rtxContext);
+// Stage 8: native counterpart of remixapi_dxvk_CopyRenderingOutput (rtx_remix_api.cpp).
+extern "C" remixapi_ErrorCode remixapi_native_CopyRenderingOutput(void* destinationDxvkImage,
+                                                                  remixapi_dxvk_CopyRenderingOutputType type);
 
 namespace {
 
@@ -1250,6 +1253,18 @@ int main(int argc, char** argv) {
       dumpRtxImage(device, context, "/tmp/rtx_cone.png", rt.m_primaryConeRadius.image, 100.f);
       dumpRtxImage(device, context, "/tmp/rtx_flags.png", rt.m_sharedFlags.image, 1.f);
       dumpRtxImage(device, context, "/tmp/rtx_composite.png", rt.m_compositeOutput.image(dxvk::Resources::AccessType::Read), 1.f);
+    }
+
+    // OFFSCREEN_REMIXAPI_COPY_TEST=<png>: copies the final output into a host-created image through
+    // remixapi_native_CopyRenderingOutput and saves that image (stage 8 check of the native API).
+    if (const char* copyPath = std::getenv("OFFSCREEN_REMIXAPI_COPY_TEST")) {
+      dxvk::DxvkImageCreateInfo info = target->info();
+      info.usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+      dxvk::Rc<dxvk::DxvkImage> hostImage = device->createImage(info, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+        dxvk::DxvkMemoryStats::Category::RTXRenderTarget, "Offscreen RemixAPI copy target");
+      const remixapi_ErrorCode rc = remixapi_native_CopyRenderingOutput(hostImage.ptr(), REMIXAPI_DXVK_COPY_RENDERING_OUTPUT_TYPE_FINAL_COLOR);
+      const bool saved = rc == REMIXAPI_ERROR_CODE_SUCCESS && saveTarget(device, context, hostImage, width, height, copyPath);
+      std::printf("REMIXAPI_COPY_TEST rc=%d saved=%d %s\n", int(rc), int(saved), copyPath);
     }
 
     // Odczyt GPU -> CPU.
