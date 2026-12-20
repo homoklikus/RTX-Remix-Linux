@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Wed, 16 Dec 2026 21:52:39 +0100
-Subject: [PATCH 53/76] SHaRC/NRC readback buffers: declare the host stage for
+Subject: [PATCH 53/77] SHaRC/NRC readback buffers: declare the host stage for
  host access
 
 Both buffers declare VK_ACCESS_HOST_READ/WRITE with only the transfer stage,

@@ -77,7 +77,8 @@ for src, dst, names in (
         (".data/diag/memory-soak-attrib-20261219/remix-noedit", "memory/attribution/hdremix-noedit", ["summary.txt"]),
         (".data/diag/memory-soak-attrib-20261219/remix-edit", "memory/attribution/hdremix-edit", ["summary.txt"]),
         (".data/diag/memory-soak-attrib-20261219/storm-edit", "memory/attribution/storm-edit", ["summary.txt"]),
-        (".data/diag/memory-soak-attrib-20261219/storm-noedit", "memory/attribution/storm-noedit", ["summary.txt"])):
+        (".data/diag/memory-soak-attrib-20261219/storm-noedit", "memory/attribution/storm-noedit", ["summary.txt"]),
+        (".data/diag/sky-stencil-fix-20261219", "startup/application-sky-pipeline-bug", ["summary.txt"])):
     for nme in names:
         p = os.path.join(root, src, nme)
         if os.path.exists(p):

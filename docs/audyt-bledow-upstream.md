@@ -858,6 +858,8 @@ Szczegóły: `docs/etap-7.md`.
 |---|---|---|---|---|
 | Podczas asynchronicznej kompilacji shaderów runtime pomija path tracing i zostawia poprzedni obraz | `rtx_context.cpp` (`asyncShaderCompilationActive`) | po edycji sceny viewport pokazuje starą klatkę, dopóki trwa kompilacja; zachowanie zamierzone, ale niewidoczne dla użytkownika i testów (porażka aftermath_kit z etapu 6, test `depth` w etapie 7) | brak zmiany runtime'u; eksport `hdremix_shadercompilationcount()`, testy czekają na koniec kompilacji | wysoka (log klatek: wersja sceny rośnie, `compiling 1`, render 0,3–0,8 ms) |
 | Wynik konfiguracji nrd_orbit zależy od stanu GPU (temperatura, taktowanie) | ścieżka NRD/RTXDI | PSNR względem średniej 70–72 dB przy starcie ≥ 48 °C, ok. 79 dB przy ≤ 47 °C (Spearman −0,44) | granice regresji z rozkładu i warunek temperatury (`reference-stage7-nrdorbit-v1`) | wysoka co do zjawiska; mechanizm nieustalony |
+| Pass nieba nie inicjalizuje stanu stencila: bez końca nowe warianty potoku i wzrost cache stanów DXVK | `rtx_sky_compositor.cpp` (od `25d06ac6`, także `0c86b585`) | cache Toolkitu 35 409 z 35 483 wpisów to ta para shaderów; prewarm przy każdym urządzeniu; wstrzymany path tracing podczas kompilacji (nieaktualny obraz); czas sesji testów Toolkitu 311 s → 153 s po poprawce | `1a08f70b` (`= {}`), szkic `issue-22` + łatka `0017` | wysoka (analiza plików cache, weryfikacja przed/po) |
+
 
 ### 9.2. Sterownik NVIDIA (kod zamknięty)
 

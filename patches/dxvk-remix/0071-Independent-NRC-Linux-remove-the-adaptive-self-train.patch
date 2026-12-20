@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Fri, 18 Dec 2026 17:56:31 +0100
-Subject: [PATCH 71/76] Independent NRC (Linux): remove the adaptive
+Subject: [PATCH 71/77] Independent NRC (Linux): remove the adaptive
  self-training attenuation again
 
 Reverts 51611eed. Measured with the self-training sweep (1280x720, 240 frames, 3 runs, Tensor Core

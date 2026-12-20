@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Fri, 18 Dec 2026 16:03:05 +0100
-Subject: [PATCH 68/76] Independent NRC (Linux): optional loss-driven adaptive
+Subject: [PATCH 68/77] Independent NRC (Linux): optional loss-driven adaptive
  training iterations (RTX_NRC_LINUX_ADAPTIVE_ITERATIONS=1, off by default)
 
 ---

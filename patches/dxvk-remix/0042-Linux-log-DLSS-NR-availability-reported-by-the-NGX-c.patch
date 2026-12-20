@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Wed, 16 Dec 2026 11:51:49 +0100
-Subject: [PATCH 42/76] Linux: log DLSS-NR availability reported by the NGX
+Subject: [PATCH 42/77] Linux: log DLSS-NR availability reported by the NGX
  core
 
 DLSS-NR (NGX feature 18) has only Windows snippets (nvngx_dlssnr.dll,

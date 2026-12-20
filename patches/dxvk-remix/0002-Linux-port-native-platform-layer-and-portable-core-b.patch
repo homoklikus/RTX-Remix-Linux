@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: RTX Remix Linux port <port@localhost>
 Date: Sun, 13 Dec 2026 18:25:16 +0100
-Subject: [PATCH 02/76] Linux port: native platform layer and portable core
+Subject: [PATCH 02/77] Linux port: native platform layer and portable core
  build
 
 - Add a Linux platform layer (util/platform, com_linux.h, d3d9 type shims)

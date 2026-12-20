@@ -493,3 +493,68 @@ wolne miejsce (27 GB na dysku projektu, 8 GB w `/tmp`). Testy pod `systemd-inhib
 - Tagi lokalne `stage-7-complete` w trzech repozytoriach; kopia `git bundle` z sumami SHA-256
   w `backup/20261219-stage7-complete` (`git bundle verify` dla każdego pakietu). Nic nie
   wypchnięto ani nie opublikowano. AppImage nie przygotowywano.
+
+## Po zamknięciu etapu (19–20.12): błąd upstream w passie nieba
+
+Na prośbę użytkownika („kontynuuj”) zbadano otwarte problemy z §9. Dane:
+`.data/diag/windowed-a1-cache-20261219`, `.data/diag/hang-hunt-20261219`,
+`.data/diag/sky-stencil-fix-20261219`.
+
+**Wzrost cache stanów DXVK.**
+
+- Narzędzie `tools/diag/dxvk_state_cache_diff.py` rozkłada plik cache na wpisy.
+- W cache Toolkitu 35 409 z 35 483 wpisów i w cache renderera okienkowego wszystkie 1 395 wpisów
+  to ta sama para shaderów (vertex `59ca6beb…`, fragment `69a1b6f8…`, pass nieba). Wpisy różnią
+  się wyłącznie bajtami stanu stencila.
+- Przy tej samej binarce i scenie cache renderera okienkowego rósł o ok. 4 wpisy na start, a cache
+  Toolkitu urósł w dwa dni z ok. 9 600 do 35 483 wpisów.
+
+**Przyczyna (kategoria B, kod upstream).** `rtx_sky_compositor.cpp` (commit NVIDIA `25d06ac6`,
+także w upstream `0c86b585`) deklaruje `DxvkDepthStencilState depthStencil;` bez inicjalizacji
+i ustawia tylko pola głębi. `stencilOpFront` i `stencilOpBack` zawierają przypadkowe wartości ze
+stosu, a DXVK wlicza je do klucza potoku także przy wyłączonym teście stencila. Pass nieba tworzył
+więc wciąż nowe warianty potoku, które:
+
+- trafiały do cache i były kompilowane przy każdym tworzeniu urządzenia (prewarm);
+- w trakcie pracy wstrzymywały path tracing (`asyncShaderCompilationActive`), co dawało
+  nieaktualny obraz; w dwóch przebiegach szukania zawieszenia `compiling 1` trwało ponad 3000
+  klatek.
+
+**Poprawka:** `DxvkDepthStencilState depthStencil = {};` (dxvk-remix `1a08f70b`), binarki `s7e`.
+Szkic zgłoszenia `docs/upstream-contributions/issues/issue-22-…` i łatka `0017` (niepublikowane).
+
+**Weryfikacja** (stare pliki cache nietknięte, każda próba ze świeżym katalogiem
+`DXVK_STATE_CACHE_PATH`):
+
+| Pomiar | Przed (`s7d`) | Po (`s7e`) |
+|---|---|---|
+| Regresja offscreen | – | identyczna bitowo z referencją, 20/20 powtarzalnych, walidacja Vulkan 0 błędów |
+| Cache renderera okienkowego | +ok. 4 wpisy na start | 1 wpis przez 19 startów |
+| `fg_quality` | porażki „presented counts” w 4 z 6 ewaluacji z dużym cache; 2 awarie A1 w 3 ewaluacjach regresji | 3 ewaluacje: 30/30 konfiguracji PASS, 0 awarii (60 startów) |
+| Cache Toolkitu po 33 sesjach testów (1 617 urządzeń) | rósł do 35 tys. | ok. 60 wpisów |
+| Czas sesji testów Toolkitu (mediana) | 311 s (25 sesji, stary cache) | 153 s (30 sesji) |
+| Czekanie na kompilację przed zrzutem | 330–390 klatek | brak |
+| Awarie A1 / inne błędy w sesjach Toolkitu | 0 / 2 na 25 (`compiling 1` bez końca) | 0 / 0 na 33 |
+
+- Wskaźnik przycięć pierwszych 300 klatek wypada gorzej (> 100 ms: 5,9 zamiast 2,6 na test). Log
+  klatek HdRemix pokazuje, że to jedna klatka ok. 300 ms po każdym otwarciu sceny (co ok. 60
+  klatek testu). Wcześniej przy otwarciu sceny trwała kompilacja, więc pierwsza pełna klatka była
+  odsuwana i niewidoczna w tym oknie. Nie jest to nowe ciągłe przycinanie, ale koszt pierwszej
+  klatki sceny pozostaje do zbadania.
+- Awaria A1: 0 na 33 sesje z poprawką wobec 1 na 73 (`startup`) przed nią. Ta różnica nie jest
+  istotna statystycznie; nie twierdzimy, że poprawka usuwa A1. Zgadza się natomiast z obserwacją,
+  że A1 występuje w czasie intensywnej kompilacji potoków, a poprawka usuwa tysiące zbędnych
+  kompilacji przy starcie.
+- W pakiecie dla NVIDIA (v7) dopisano, że część obciążenia kompilacją przy starcie, przy którym
+  występowała A1, pochodziła z tego błędu aplikacji. Sama awaria w wątku sterownika pozostaje
+  błędem sterownika.
+
+**Inne wyniki po zamknięciu etapu.**
+
+- Seria 6 + 6 ewaluacji `fg_quality` (duży zamrożony cache wobec pustego): porażki „presented
+  counts” tylko z dużym cache (5 na 60 konfiguracji), 1 awaria A1 w wariancie z pustym cache (po
+  kilkunastu startach cache zapełniał się od nowa tym samym błędem).
+- Szukanie zawieszenia (25 sesji, zapis stosów `gdb` przy przekroczeniu czasu zrzutu,
+  `tools/tests/hang_diag.py`): zawieszenia nie odtworzono; 2 przebiegi zawiodły przez
+  niekończącą się kompilację, wyjaśnioną wyżej.
+- `/tmp/hdremix_linux_textures` usunięto za zgodą użytkownika.

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Fri, 18 Dec 2026 21:51:39 +0100
-Subject: [PATCH 72/76] Linux HdRemix: pipeline compile safety (stage 7)
+Subject: [PATCH 72/77] Linux HdRemix: pipeline compile safety (stage 7)
 
 DXVK state cache: optional compile throttle (off by default; startup = one compiling worker until
 the start-up compilation has drained, then all workers; always = one compiling worker). Set by a

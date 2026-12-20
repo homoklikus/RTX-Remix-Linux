@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Sat, 19 Dec 2026 16:06:53 +0100
-Subject: [PATCH 76/76] Linux HdRemix: correct the compile-safety comment with
+Subject: [PATCH 76/77] Linux HdRemix: correct the compile-safety comment with
  the stage 7 recheck
 
 The limit lowers the driver crash rate but does not remove it: no limit

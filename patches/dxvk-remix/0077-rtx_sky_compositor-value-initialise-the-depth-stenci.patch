@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Sat, 19 Dec 2026 22:45:50 +0100
+Subject: [PATCH 77/77] rtx_sky_compositor: value-initialise the depth-stencil
+ state
+
+DxvkDepthStencilState was declared without an initialiser and only the
+depth fields were set; stencilOpFront and stencilOpBack kept stack
+garbage. They are part of the graphics pipeline state key even with the
+stencil test disabled, so the sky compositor pass produced new pipeline
+variants again and again:
+
+- Toolkit state cache: 35,409 of 35,483 entries are this one
+  vertex/fragment shader pair (growth 9,600 -> 35,483 in two days);
+- windowed renderer cache: all 1,395 entries, about 4 new per start;
+- start-up prewarm compiles all of them on every device creation;
+- while a new variant compiles, the runtime skips path tracing
+  (asyncShaderCompilationActive), seen as 'compiling 1' for 3,000+
+  frames in two Toolkit test runs.
+
+Upstream code (25d06ac6, Remix API 0.7).
+---
+ src/dxvk/rtx_render/rtx_sky_compositor.cpp | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/src/dxvk/rtx_render/rtx_sky_compositor.cpp b/src/dxvk/rtx_render/rtx_sky_compositor.cpp
+index b82f6d55..34a8d527 100644
+--- a/src/dxvk/rtx_render/rtx_sky_compositor.cpp
++++ b/src/dxvk/rtx_render/rtx_sky_compositor.cpp
+@@ -118,7 +118,13 @@ void setupSkyRasterTarget(
+   multisample.enableAlphaToCoverage = VK_FALSE;
+   ctx->setMultisampleState(multisample);
+ 
+-  DxvkDepthStencilState depthStencil;
++  // NV-DXVK start (Linux port, stage 7): value-initialise the whole state. stencilOpFront/Back were
++  // left uninitialised; they are part of the graphics pipeline state key even with the stencil
++  // test off, so stack garbage produced a new pipeline (and a new state cache entry) for this
++  // pass again and again: 35,409 of 35,483 entries of the Toolkit state cache were this one
++  // vertex/fragment shader pair, and the runtime kept compiling while it skipped path tracing.
++  DxvkDepthStencilState depthStencil = {};
++  // NV-DXVK end
+   depthStencil.enableDepthTest = false;
+   depthStencil.enableDepthWrite = false;
+   depthStencil.enableStencilTest = VK_FALSE;

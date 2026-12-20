@@ -8,7 +8,7 @@ not published); C and D are listed so that nothing from our side is mistaken for
 
 | # | Finding | Evidence | Workaround in the port | Status |
 |---|---|---|---|---|
-| A1 | Sporadic SIGSEGV in a driver-created thread at start-up: `libnvidia-glcore + 0xe7234b` (Kit + HdRemix) and `libnvidia-eglcore + 0xd5441d` (offscreen) | cores and backtraces in `backtraces/`, statistics in `statistics/`; stand-alone reproducer (destroy while creating ray tracing pipelines through a shared cache) | (1) deferred `vkDestroyPipeline` during ray tracing pipeline creation (stage 4); (2) HdRemix compile safety: one compiling thread during start-up in Kit (stage 7). With 10 compiling threads 6 of 27 Toolkit runs crashed, with one 0 of 24 (Fisher p = 0.016). Stage 7 (`startup/`, `startup/recheck-20261219/`): 0 of 65 runs in a first series, then 1 of 23 (`startup`) and 1 of 20 (`always`, one thread for the whole session) after the state cache grew: the limit lowers the rate but does not remove the crash | open; mechanism unknown, correlated with OpenGL use in the same process |
+| A1 | Sporadic SIGSEGV in a driver-created thread at start-up: `libnvidia-glcore + 0xe7234b` (Kit + HdRemix) and `libnvidia-eglcore + 0xd5441d` (offscreen) | cores and backtraces in `backtraces/`, statistics in `statistics/`; stand-alone reproducer (destroy while creating ray tracing pipelines through a shared cache) | (1) deferred `vkDestroyPipeline` during ray tracing pipeline creation (stage 4); (2) HdRemix compile safety: one compiling thread during start-up in Kit (stage 7). With 10 compiling threads 6 of 27 Toolkit runs crashed, with one 0 of 24 (Fisher p = 0.016). Stage 7 (`startup/`, `startup/recheck-20261219/`): 0 of 65 runs in a first series, then 1 of 23 (`startup`) and 1 of 20 (`always`, one thread for the whole session) after the state cache grew: the limit lowers the rate but does not remove the crash. After the stage: much of the start-up compilation load came from an application bug (B, sky compositor, see section B); with that fix 0 crashes in 33 Toolkit sessions (not significant against 1 in 73) | open; mechanism unknown, correlated with OpenGL use in the same process |
 | A2 | Livelock of all compiler threads in `libnvidia-gpucomp` (`+0x34b6220` / `+0x17f882e`, cyclic list) | reproducer 6 x 250 runs: 2 hangs, both in configurations with OpenGL contexts during compilation; `gdb` stacks | none needed in practice (not seen in the Toolkit) | open |
 | A3 | Host memory allocated by `vkCreateRayTracingPipelinesKHR` is not released by `vkDestroyDevice` (+6.4 MB per create/compile/destroy cycle, 6.5 GB after 1000 cycles) | plain Vulkan reproducer `reproducer-memory/` (no DXVK, no Remix), validation clean, allocation stacks in `libcuda` / `libnvidia-rtcore` / `libnvidia-eglcore`; Toolkit soak in `memory/` | avoid recreating the device (analysed in the stage 7 report) | open |
 | A4 | `vkCmdDecompressMemoryNV` with a corrupted GDeflate payload stalls the queue without `VK_ERROR_DEVICE_LOST` | single observation, not repeated | inputs are validated on the CPU first | for information |
@@ -26,6 +26,10 @@ becomes visible only after compilation (stage 7, Aftermath case; not a driver is
 Open observation: the nrd_orbit output (NRD + ReSTIR GI, moving camera) depends on the GPU state
 (PSNR against the reference mean 70–72 dB in renders started above 47 °C, about 79 dB below),
 which points at a remaining scheduling-dependent race on the GPU; not located.
+
+Stage 7 follow-up (B): the sky compositor left `stencilOpFront/Back` uninitialised, so its pass
+created new pipeline variants without end (35,409 of 35,483 Toolkit state cache entries); every
+device creation prewarmed them. Fixed in the port (`1a08f70b`), upstream draft `issue-22`.
 
 ## C. Linux port (our code)
 

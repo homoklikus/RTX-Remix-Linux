@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Wed, 16 Dec 2026 00:14:20 +0100
-Subject: [PATCH 30/76] HdRemix (Linux): Remix material parameters, skinning
+Subject: [PATCH 30/77] HdRemix (Linux): Remix material parameters, skinning
  and capture state
 
 - hdremixMaterialParams: full AperturePBR_Opacity/_Translucent/_Portal

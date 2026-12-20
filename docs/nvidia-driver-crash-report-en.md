@@ -394,6 +394,16 @@ drained, then all threads; `always`: one thread for the whole session). Results
 - Conclusion: limiting pipeline-compilation concurrency lowers the crash rate but does not remove
   it, even with one compiler thread. The workaround is incomplete; the crash remains open.
 
+**Update 2026-12-20: part of the start-up compile load was our bug.** The application's sky pass
+left its stencil state uninitialised, so it requested new graphics pipeline variants all the time
+(35,409 of 35,483 entries of the Toolkit state cache, 1,395 of 1,395 in the windowed renderer); each
+device creation prewarmed all of them, which is the heavy multi-threaded pipeline creation during
+which the crash occurs. With that fixed (one line in the application), 33 Toolkit test sessions
+(1,617 device creations) had no crash, against 1 in 73 before; this is not statistically
+significant, so we do not claim the crash is gone. The crash itself is still inside a
+driver-created thread and remains a driver issue; the reproducer in `reproducer/` does not depend
+on this application bug.
+
 ## Host memory retained per device lifecycle by ray tracing pipeline compilation (2026-12-18)
 
 A separate issue from the crashes above, found while measuring memory in repeated device
