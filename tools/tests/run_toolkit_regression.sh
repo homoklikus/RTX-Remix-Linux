@@ -2,6 +2,7 @@
 # Regresja Toolkitu na natywnym Linuksie (testy --exec w aplikacji Kit).
 #
 # Uzycie:  tools/tests/run_toolkit_regression.sh [nazwa_testu ...]
+# TOOLKIT_EXTRA_ARGS: dodatkowe argumenty Kitu dla kazdego testu (np. ustawienia --/...=...).
 # Wyniki:  $RTX_TEST_RUN_DIR/toolkit-regression/<test>.log (domyslnie .data/tmp/test-runs/<czas>/), podsumowanie na koncu; wczesniejsze wyniki zostaja.
 #
 # Testy z viewportem potrzebuja sesji graficznej; skrypt przejmuje zmienne
@@ -37,7 +38,7 @@ kit_exec() { # nazwa backend skrypt [dodatkowe argumenty Kitu]
   mkdir -p "$vp"
   echo "== $name (backend=$backend)"
   RTX_VP_OUT="$vp" timeout "${TEST_TIMEOUT:-900}" "$RUN" --headless \
-    --/app/renderer/backend="$backend" --/crashreporter/enabled=false "$@" \
+    --/app/renderer/backend="$backend" --/crashreporter/enabled=false "$@" ${TOOLKIT_EXTRA_ARGS:-} \
     --exec "\"$script\"" > "$OUT/$name.log" 2>&1
   local rc=$?
   # Sukces: kod 0, brak "PROBE FAIL"/Traceback oraz dowod wykonania testu
