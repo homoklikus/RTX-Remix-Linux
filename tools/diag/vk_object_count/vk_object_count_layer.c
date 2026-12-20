@@ -4,7 +4,7 @@
 // A count of live objects that grows with time shows objects the application does not destroy;
 // flat counts with growing driver memory point at memory the driver keeps itself.
 // Build: gcc -O2 -shared -fPIC -o libVkLayer_rtxremix_object_count.so vk_object_count_layer.c -lpthread
-// Use:   VK_ADD_LAYER_PATH=<dir with the json> VK_INSTANCE_LAYERS=VK_LAYER_RTXREMIX_object_count
+// Use:   see build.sh (explicit manifest for plain apps, implicit one for Kit)
 #include <vulkan/vk_layer.h>
 #include <vulkan/vulkan.h>
 
