@@ -22,6 +22,9 @@ prep() { mkdir -p "$1/rtx-remix/captures"; cp -p "$ROOT/rtx-remix/captures/sky_g
 run() { # dir frames [env...]
   local w="$1" frames="$2"; shift 2
   (cd "$w" && env "$@" timeout 300 "$BIN" 640 360 "$frames" "$w/out.png" domyslna domyslne > "$w/stdout.log" 2>&1)
+  local rc=$?; echo "$rc" > "$w/rc"
+  # A crash at start-up (driver issue A1, libnvidia-eglcore) is reported, not hidden.
+  [[ $rc -eq 0 ]] || { echo "FAIL renderer exit $(basename "$w") rc=$rc"; fail=1; }
 }
 
 echo "== cache"
