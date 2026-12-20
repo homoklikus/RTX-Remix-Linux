@@ -40,7 +40,7 @@ def parse(path):
             parts = line.split()
             if len(parts) >= 6 and "x" in parts[1]:
                 lo, hi = (int(x, 16) for x in parts[0].split("-"))
-                maps.append((lo, hi, int(parts[2], 16), parts[5]))
+                maps.append((lo, hi, int(parts[2], 16), " ".join(parts[5:])))
             continue
         if line.startswith("@"):
             stack = tuple(int(x, 16) for x in line[1:].split())

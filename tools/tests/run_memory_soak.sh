@@ -15,7 +15,7 @@ mkdir -p "$OUT"
 { nvidia-smi --query-gpu=name,driver_version --format=csv,noheader; git -C "$ROOT/sources/dxvk-remix" rev-parse --short HEAD;
   sha256sum "$RTX_REMIX_DATA_DIR/native/hdremix/HdRemix.so"; env | grep -E '^RTX_SOAK|^RTX_HDREMIX' ; } > "$OUT/environment.txt"
 RTX_PROJECT_PATH="$PROJECT" RTX_VP_OUT="$OUT/vp" "$ROOT/tools/run-toolkit.sh" --headless --/app/renderer/backend=remix \
-  --/crashreporter/enabled=false --exec "\"$ROOT/tools/tests/memory_soak_cycle.py\"" > "$OUT/kit.log" 2>&1 &
+  --/crashreporter/enabled=false ${SOAK_EXTRA_ARGS:-} --exec "\"$ROOT/tools/tests/memory_soak_cycle.py\"" > "$OUT/kit.log" 2>&1 &
 launcher=$!
 echo "t,kit_pid,gpu_mib" > "$OUT/gpu.csv"
 t0=$SECONDS; kpid=""

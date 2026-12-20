@@ -218,6 +218,10 @@ int main(int argc, char** argv) {
   if (pool) vkDestroyCommandPool(dev, pool, NULL);
   if (shared) vkFreeMemory(dev, shared, NULL);
   vkDestroyDevice(dev, NULL);
+  mi = mallinfo2();
+  printf("REPRO AFTER vkDestroyDevice rss_kb=%ld heap_kb=%zu\n", rss_kb(), (mi.uordblks + mi.hblkhd) / 1024);
   vkDestroyInstance(inst, NULL);
+  mi = mallinfo2();
+  printf("REPRO AFTER vkDestroyInstance rss_kb=%ld heap_kb=%zu\n", rss_kb(), (mi.uordblks + mi.hblkhd) / 1024);
   return 0;
 }
