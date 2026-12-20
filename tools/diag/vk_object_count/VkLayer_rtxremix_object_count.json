@@ -1,0 +1,15 @@
+{
+  "file_format_version": "1.1.2",
+  "layer": {
+    "name": "VK_LAYER_RTXREMIX_object_count",
+    "type": "GLOBAL",
+    "library_path": "./libVkLayer_rtxremix_object_count.so",
+    "api_version": "1.3.309",
+    "implementation_version": "1",
+    "description": "RTX Remix Linux port: counts Vulkan object creation and destruction (diagnostics)",
+    "functions": {
+      "vkGetInstanceProcAddr": "cl_GetInstanceProcAddr",
+      "vkGetDeviceProcAddr": "cl_GetDeviceProcAddr"
+    }
+  }
+}
