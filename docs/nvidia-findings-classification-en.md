@@ -1,4 +1,4 @@
-# Classification of findings (RTX Remix Linux port, status 2026-12-18) — DRAFT, not submitted
+# Classification of findings (RTX Remix Linux port, status 2026-12-21) — DRAFT, not submitted
 
 Each finding belongs to exactly one category. Only category A is addressed to the NVIDIA driver
 team; B lists defects in the open-source RTX Remix code (drafts in `upstream-contributions/`,
@@ -14,6 +14,7 @@ not published); C and D are listed so that nothing from our side is mistaken for
 | A4 | `vkCmdDecompressMemoryNV` with a corrupted GDeflate payload stalls the queue without `VK_ERROR_DEVICE_LOST` | single observation, not repeated | inputs are validated on the CPU first | for information |
 | A5 | Wayland FIFO present blocks in `vkQueuePresentKHR` on the first frame | `upstream-contributions/issues/issue-17` | MAILBOX on Wayland | open |
 | A6 | NGX `Init`/`Shutdown1` cycles leak 6 `eventfd` per cycle | `issue-18` | NGX initialised lazily once | open |
+| A7 | Host memory grows with every `vkQueueSubmit` (about 19 bytes per submit in a minimal program, about 37 in Kit) and is released only by `vkDestroyDevice`; Omniverse Kit (one device per session, about 2,000 submits per second while idle) grows by about 280 MB/h | plain Vulkan reproducer `tools/diag/vk_gl_interop_repro.c` (`submit` mode): linear over 2.4 million submits, independent of rate, owner `libnvidia-eglcore` (jemalloc); Kit: owner `libnvidia-glcore` called from `libcarb.graphics-vulkan`, live Vulkan object counts constant (`tools/diag/vk_object_count/`); report draft `nvidia-driver-submit-memory-report-en.md` | optional: limit Kit's main loop (60 Hz: 2,003 → 852 submits/s, 280 → 107 MB/h) | open (stage 8) |
 
 ## B. Open-source RTX Remix code (dxvk-remix, toolkit-remix) — upstream drafts, not published
 
