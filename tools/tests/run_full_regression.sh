@@ -45,6 +45,8 @@ step stage5_validation "$ROOT/tools/tests/run_stage5_validation.sh"
 step pipeline_lifetime "$ROOT/tools/native/run_pipeline_lifetime_test.sh"
 step rtxio_project     "$ROOT/tools/tests/run_rtxio_project_test.sh"
 step toolkit_nrc       "$ROOT/tools/tests/run_toolkit_nrc_test.sh"
+step runtime_features  "$ROOT/tools/tests/run_runtime_features_check.sh" "$RTX_TEST_RUN_DIR/runtime-features"
+step remaster_cycle    "$ROOT/tools/tests/run_remaster_cycle.sh" "$RTX_TEST_RUN_DIR/remaster-cycle"
 step nrc_sanitizers    "$ROOT/tools/native/run_nrc_sanitizers.sh" "$RTX_TEST_RUN_DIR/nrc-sanitizers"
 
 # Kit unit tests of every extension touched by the port.
