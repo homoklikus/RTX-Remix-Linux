@@ -1,5 +1,8 @@
 # DRAFT — NVIDIA Linux driver report (not submitted)
 
+> Superseded for submission by the three separate reports in `docs/nvidia/` (A1, A3, A7). Kept as the
+> historical combined draft.
+
 > Status: draft prepared for the project owner. It has **not** been sent to NVIDIA, and no core
 > dump has been shared. Core dumps contain process memory (paths, environment, scene data) and
 > must only be attached after the owner reviews them. Sections marked *[to fill]* need a decision

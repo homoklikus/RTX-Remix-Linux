@@ -1,5 +1,7 @@
 # Host memory grows with every vkQueueSubmit until vkDestroyDevice (Linux 620.70.10) — DRAFT, not submitted
 
+> Superseded by `docs/nvidia/A7-submit-memory-en.md` (same content, part of the set of three reports).
+
 Status: draft prepared during stage 8 of the RTX Remix Linux port. Nothing has been sent.
 Classification: finding A7 in `nvidia-findings-classification-en.md`.
 
