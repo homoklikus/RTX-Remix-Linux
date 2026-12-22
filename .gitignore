@@ -16,3 +16,5 @@ rtx-remix/
 
 # Lokalne kopie zapasowe (git bundle / format-patch) - nie wersjonowane.
 backup/
+*.dxvk-cache.meta
+*.dxvk-cache.prev
