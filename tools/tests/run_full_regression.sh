@@ -67,7 +67,7 @@ for e in "${EXTS[@]}"; do
 done
 echo
 echo "== Summary ($OUT)"
-for k in posix lifecycle offscreen hdremix_plugin asset_packages rtxio_roundtrip rtxio_gpu_probe rtxio_load aftermath_linux dlfg toolkit aftermath_kit nrc_linux nrc_eval upscaler_eval privacy hdremix_hotreload fg_quality openxr_sim stage5_validation pipeline_lifetime rtxio_project toolkit_nrc nrc_sanitizers; do
+for k in posix lifecycle offscreen hdremix_plugin asset_packages rtxio_roundtrip rtxio_gpu_probe rtxio_load aftermath_linux dlfg toolkit aftermath_kit nrc_linux nrc_eval upscaler_eval privacy hdremix_hotreload fg_quality openxr_sim stage5_validation pipeline_lifetime rtxio_project toolkit_nrc runtime_features remaster_cycle nrc_sanitizers; do
   echo "$k: ${R[$k]}"
 done
 grep -E "^(remix_features|scene_features|depth|integration|rtx_|ai_settings|l10n|texture_tools|rtxio|usdg|services|comfyui) " "$OUT/toolkit.log" | sed 's/^/  /'
