@@ -1102,7 +1102,11 @@ int main(int argc, char** argv) {
     }
 
     std::vector<double> measuredFrameMs;
-    measuredFrameMs.reserve(frameCount > warmupFrames ? frameCount - warmupFrames : 0);
+    // OFFSCREEN_NO_FRAME_STATS=1: keep no per-frame times (long memory runs, stage 9: the vector
+    // would grow by 8 bytes per frame and be counted as renderer memory).
+    const bool keepFrameStats = std::getenv("OFFSCREEN_NO_FRAME_STATS") == nullptr;
+    if (keepFrameStats)
+      measuredFrameMs.reserve(frameCount > warmupFrames ? frameCount - warmupFrames : 0);
     for (uint32_t frame = 0; frame < frameCount; ++frame) {
       const auto frameStart = std::chrono::steady_clock::now();
       for (const ConfigSwitch& c : configSwitches) {
@@ -1215,7 +1219,8 @@ int main(int argc, char** argv) {
       }
       const double frameMs = std::chrono::duration<double, std::milli>(frameEnd - frameStart).count();
       if (frame >= warmupFrames) {
-        measuredFrameMs.push_back(frameMs);
+        if (keepFrameStats)
+          measuredFrameMs.push_back(frameMs);
         if (std::getenv("OFFSCREEN_BENCHMARK_TRACE") != nullptr) {
           std::printf("BENCH_TRACE frame=%u ms=%.4f\n", frame + 1, frameMs);
         }
