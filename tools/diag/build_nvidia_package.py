@@ -14,6 +14,8 @@ Collects, into <out>/ (default .data/nvidia-report-package-<date>):
   statistics/               crash loop tables and statistics
   validation/               validation-layer log excerpts of the run that crashed under validation
   environment.txt           GPU, driver, kernel, distribution, Vulkan ICDs (no host or user names)
+  reproducer-submit-memory/ stage 8: host memory per vkQueueSubmit (A7), plain Vulkan reproducer,
+                            results, allocation owners, Kit heap profiles and Vulkan object counts
   PRIVACY-CHECK.txt         remaining matches of the privacy patterns (must be empty)
 Anonymisation: project root -> <project>, home -> <home>, user and host names -> <user>/<host>,
 e-mail addresses, IPv4 addresses, long hex tokens and environment-variable dumps are removed.
@@ -119,6 +121,32 @@ if os.path.exists(p):
         q = os.path.join(rd, "owners", tag + ".txt")
         if os.path.exists(q):  # top stacks only: the full dump lists every live allocation site
             write(os.path.join(mem, "results", "allocation-stacks-" + tag + ".txt"), "".join(open(q, errors="replace").readlines()[:400]))
+
+# Stage 8: host memory grows with every vkQueueSubmit until vkDestroyDevice (A7). Plain Vulkan
+# reproducer, its results and allocation owners, and the Kit evidence (heap profiles, live Vulkan
+# object counts, main-loop limit).
+sub = os.path.join(out, "reproducer-submit-memory")
+for f in ["tools/diag/vk_gl_interop_repro.c", "docs/nvidia-driver-submit-memory-report-en.md"]:
+    p = os.path.join(root, f)
+    if os.path.exists(p):
+        write(os.path.join(sub, os.path.basename(f)), open(p).read())
+for f in glob.glob(os.path.join(root, "tools/diag/vk_object_count/*")):
+    if os.path.isfile(f):
+        write(os.path.join(sub, "vk_object_count_layer", os.path.basename(f)), open(f).read())
+dr = os.path.join(root, ".data/diag/stage8-20261220/driver-repro")
+for f in ["submit-2000.txt", "submit-200.txt", "import-100.txt", "submit-destroy.txt", "jeprof-diff-5-35.txt", "driver.txt"]:
+    p = os.path.join(dr, f)
+    if os.path.exists(p):
+        write(os.path.join(sub, "results", f), open(p, errors="replace").read())
+mi = os.path.join(root, ".data/diag/stage8-20261220/memory-isolation")
+for d, names in (("F-je-nostage", ["summary.txt", "soak.txt", "jeprof-diff-001-004.txt"]),
+                 ("G-je-noviewport", ["summary.txt", "soak.txt", "jeprof-diff-001-004.txt"]),
+                 ("H-vkcount-nostage", ["summary.txt", "soak.txt", "vkcount.txt"]),
+                 ("I-vkcount-nostage-mainloop60", ["soak.txt", "vkcount.txt"])):
+    for nme in names:
+        p = os.path.join(mi, d, nme)
+        if os.path.exists(p):
+            write(os.path.join(sub, "kit-evidence", d, nme), open(p, errors="replace").read())
 
 n = 0
 for p in sorted(glob.glob(os.path.join(root, ".data/diag/cores/coredump-info.*.txt"))):
