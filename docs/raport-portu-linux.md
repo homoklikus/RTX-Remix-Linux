@@ -356,7 +356,8 @@ Sprawdzenie: `tools/patches/apply_packman_patches.py --check --strict`.
 ## 13. Znane blokady i ograniczenia
 
 > Stan z etapu I. Punkty 1 i 2 zostały rozwiązane natywnymi bibliotekami (`HdRemix.so`, `usdg.so`,
-> `RemixCategories.so`). Aktualna lista funkcji niedostępnych na Linuksie: `docs/etap-7.md` §7.
+> `RemixCategories.so`). Aktualna lista funkcji niedostępnych na Linuksie i ograniczeń (projekt /
+> sterownik / komponenty zamknięte): `docs/etap-8.md` §6.
 
 1. **HdRemix (renderer viewportu 3D)** — pakiet `rtx-remix-hdremix` zawiera
    wyłącznie biblioteki Windows (`HdRemix.dll`, `d3d9*.dll`, DLSS). Obejście:
@@ -378,7 +379,8 @@ Sprawdzenie: `tools/patches/apply_packman_patches.py --check --strict`.
 | Start aplikacji headless | `app ready`, 0 błędów |
 | Pełne GUI (okno) | działa, ekran startowy i lista projektów |
 | Viewport 3D (Storm) | działa, render scen i modeli |
-| Viewport HdRemix | **działa** natywnie (`HdRemix.so`, etapy III–VII); rzadkie awarie sterownika przy starcie (A1), ograniczane trybem `compileSafety`, nieusunięte, zob. `docs/etap-7.md` §1 i §9 |
+| Viewport HdRemix | **działa** natywnie (`HdRemix.so`, etapy III–VIII); rzadkie awarie sterownika przy starcie (A1), ograniczane trybem `compileSafety`, nieusunięte (2 w pełnej regresji etapu 8), zob. `docs/etap-7.md` §1 i `docs/etap-8.md` §4; opcjonalna pula urządzeń (`RTX_HDREMIX_DEVICE_POOL=1`) |
+| Pamięć długiej sesji Toolkitu | rośnie ok. 280 MB/h w trybie bez okna: błąd sterownika 620.70.10 (pamięć hosta na każde `vkQueueSubmit`, A7), nie Kit ani port; zob. `docs/etap-8.md` §3 |
 | Schematy USD (`ParticleSystemAPI`) | działają |
 | Zaznaczanie i manipulatory | działają |
 | Import modeli (FBX→USD) | działa |
@@ -387,13 +389,17 @@ Sprawdzenie: `tools/patches/apply_packman_patches.py --check --strict`.
 | REST API (`:8011`) | działa, 40 tras |
 | MCP (`:18014`) | działa, 35 narzędzi |
 | Poprawki Packman | automatyczne i idempotentne |
-| Integracja ComfyUI | rozszerzenia startują; pełny przebieg do weryfikacji |
-| Lokalizacja interfejsu (EN/PL) | działa: 100 % katalogu (1575/1575), patrz `docs/lokalizacja.md` |
+| Integracja ComfyUI | **działa**: PBRify w pełnym cyklu remasterowania (`tools/tests/run_remaster_cycle.sh`) |
+| Lokalizacja interfejsu (EN/PL) | działa: 100 % katalogu (1693/1693), patrz `docs/lokalizacja.md` |
 | Polskie znaki diakrytyczne | działają (dołączone czcionki + mapowanie glifów) |
 | REST API / MCP w trybie PL | działa (`/status`, 35 narzędzi MCP) |
 | Renderer Omniverse RTX | **działa** (path tracing, PBR, cienie) — patrz `docs/etap-ii.md` |
 | Wybór renderera w GUI | menu „Mechanizm renderowania”, zapis wyboru, restart |
-| ComfyUI | połączenie i workflow działają; generowanie wymaga modeli |
+| ComfyUI | połączenie, workflow i generowanie PBR działają (etap 8) |
+| Pełny cykl remasterowania | **działa**: przechwycenie gry Windows pod Wine → projekt → edycje → PBR z ComfyUI → zapis/odczyt → mod z RTX IO → gra z modem pod Wine (etap 8 §5) |
+| Cache potoków | wersjonowany (identyfikator runtime, stary plik → `.prev`), limit wariantów, czyszczenie z ustawień (etap 8 §1) |
+| Eksport widocznego zbioru, MessageChannel, RemixAPI (kopia obrazu) | **działają** na Linuksie (gniazda abstrakcyjne zamiast okien Windows), etap 8 §2 |
+| DLSS-NR, OpenVR (natywnie) | brak: DLSS-NR to zamknięty model bez SDK dla Linuksa; OpenVR przez OpenComposite nieprzetestowane |
 | Natywny RemixCategories | **działa** (`RemixCategories.so`, TfType zarejestrowany) |
 | Natywny USDG | **działa** (`usdg.so`, format `usdg` + resolver; własny pakiet 83,9 MB, odczyt i SHA-256 zweryfikowane) |
 | Natywny rdzeń dxvk-remix | **191 modułów kompiluje się natywnie, 0 błędów**; shadery RTX z oryginalnego Slang NVIDIA (przez Wine, domyślnie); natywny publiczny Slang jako alternatywa, `docs/etap-7.md` §6 |

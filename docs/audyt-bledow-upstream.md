@@ -875,3 +875,28 @@ Szczegóły: `docs/etap-7.md`.
 | Testy HdRemix robiły zrzuty po stałej liczbie klatek | fałszywe porażki przy dłuższej kompilacji | czekanie na koniec kompilacji i 40 klatek zbieżności (`51fb1cd`, `6078464`, `a52272d`) |
 | Test NRC w viewporcie: rozdzielczość, odczyt rozmiaru zrzutu, porównanie całych obrazów z ditheringiem | fałszywe porażki | `383d7af` |
 
+
+## 10. Aktualizacja etapu 8 (2026-12-22)
+
+Szczegóły: `docs/etap-8.md`. Uwaga: historia wszystkich gałęzi została w etapie 8 przepisana
+(usunięcie nazwy użytkownika); skróty commitów w sekcjach 1–9 odnoszą się do historii sprzed
+przepisania, mapowanie w `.data/tmp/filter-branch.log`.
+
+### 10.1. Kod NVIDIA RTX Remix
+
+Brak nowych błędów w otwartym kodzie. Poprawka sky compositora (sekcja 9.1) jest w gałęzi
+`stage-8`; po niej i po resecie cache plik `kit.dxvk-cache` był stały przez 2,5 h (46 wpisów).
+
+### 10.2. Sterownik NVIDIA (kod zamknięty)
+
+| Znalezisko | Dowód | Pewność przypisania |
+|---|---|---|
+| A7: pamięć hosta rośnie o ok. 19 B na każde `vkQueueSubmit` i wraca dopiero przy `vkDestroyDevice`; Kit (ok. 2 000 submitów/s bez okna) rośnie ok. 280 MB/h | minimalny program Vulkan bez Kita i Remixa (`tools/diag/vk_gl_interop_repro.c`): liniowo przez 2,4 mln submitów, zależnie tylko od ich liczby; właściciel `libnvidia-eglcore` (jemalloc); w Kicie właściciel `libnvidia-glcore`, liczba żywych obiektów Vulkan stała | wysoka (reprodukcja bez kodu aplikacji) |
+| A1: dwie awarie w pełnej regresji etapu 8 (Toolkit `remix_features`, `fg_quality` wayland fg2), sygnatury `glcore + 0xe7224d / + 0xe7234b`; powtórzenie obu kroków zaliczone | `coredump-info.858676.txt`, `coredump-info.876463.txt`, pakiet NVIDIA v8 | jak w sekcji 9.2 |
+
+### 10.3. Błędy portu (nasze)
+
+| Znalezisko | Skutek | Poprawka |
+|---|---|---|
+| Porównanie zrzutów w cyklu remasterowania nie czytało DDS float16 | fałszywy FAIL | `tools/diag/dds_to_png.py` |
+| Zestawienie pełnej regresji nie wypisywało nowych kroków | wyniki tylko w logu | `465460f` |
