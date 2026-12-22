@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RTX Remix Linux port <port@localhost>
+Date: Tue, 22 Dec 2026 12:19:00 +0100
+Subject: [PATCH 26/28] Linux main-loop limit: RTX_KIT_MAIN_LOOP_LIMIT
+ overrides the preference for one process (tests)
+
+---
+ .../lightspeed/hdremix/renderer_settings/main_loop_limit.py  | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/main_loop_limit.py b/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/main_loop_limit.py
+index 8844a28..a89180b 100644
+--- a/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/main_loop_limit.py
++++ b/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/main_loop_limit.py
+@@ -23,6 +23,7 @@ each ``vkQueueSubmit`` leaves a little host memory behind until the Vulkan devic
+ grow. The limit also saves energy. Windows keeps Kit's own configuration: nothing here runs there.
+ """
+ 
++import os
+ import sys
+ 
+ import carb
+@@ -35,6 +36,8 @@ KIT_RATE_LIMIT_FREQUENCY = "/app/runLoops/main/rateLimitFrequency"
+ # (value stored in the persistent setting, label). 0 means no limit.
+ MAIN_LOOP_LIMIT_CHOICES = ((30, "30 Hz"), (60, "60 Hz (default)"), (120, "120 Hz"), (0, "Unlimited"))
+ DEFAULT_MAIN_LOOP_LIMIT = 60
++# Tests set the limit for one process without touching the user's persistent preference.
++ENV_OVERRIDE = "RTX_KIT_MAIN_LOOP_LIMIT"
+ 
+ 
+ def is_supported() -> bool:
+@@ -71,7 +74,7 @@ def apply_main_loop_limit(settings=None, value=None) -> int | None:
+         return None
+     settings = settings or carb.settings.get_settings()
+     if value is None:
+-        value = settings.get(SETTINGS_MAIN_LOOP_LIMIT)
++        value = os.environ.get(ENV_OVERRIDE) or settings.get(SETTINGS_MAIN_LOOP_LIMIT)
+     value = coerce_limit(value)
+     if value > 0:
+         settings.set(KIT_RATE_LIMIT_FREQUENCY, value)

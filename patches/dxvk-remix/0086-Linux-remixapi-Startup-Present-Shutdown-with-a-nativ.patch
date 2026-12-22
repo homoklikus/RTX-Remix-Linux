@@ -1,0 +1,425 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Tue, 22 Dec 2026 13:18:36 +0100
+Subject: [PATCH 86/87] Linux remixapi: Startup/Present/Shutdown with a native
+ X11/Wayland window (remixapi_LinuxWindow), hwndOverride, headless output
+ through dxvk_GetExternalSwapchain
+
+---
+ public/include/remix/remix_c.h        |  22 ++
+ src/dxvk/rtx_render/rtx_remix_api.cpp | 343 +++++++++++++++++++++++++-
+ 2 files changed, 356 insertions(+), 9 deletions(-)
+
+diff --git a/public/include/remix/remix_c.h b/public/include/remix/remix_c.h
+index c8d3422f..1a3d4ba7 100644
+--- a/public/include/remix/remix_c.h
++++ b/public/include/remix/remix_c.h
+@@ -246,6 +246,28 @@ extern "C" {
+     remixapi_Bool       combineGuiInFinalColor;
+   } remixapi_StartupInfo;
+ 
++#ifndef _WIN32
++  // NV-DXVK start: Linux port. A native window for remixapi_StartupInfo::hwnd and
++  // remixapi_PresentInfo::hwndOverride: pass a pointer to this struct cast to remixapi_HWND.
++  // The struct must stay valid while the runtime uses the window (until Shutdown, or until
++  // another window is passed in hwndOverride). Update width/height when the window is resized;
++  // Present recreates the swapchain when they change.
++  typedef enum remixapi_LinuxWindowPlatform {
++    REMIXAPI_LINUX_WINDOW_PLATFORM_X11 = 0,
++    REMIXAPI_LINUX_WINDOW_PLATFORM_WAYLAND = 1,
++  } remixapi_LinuxWindowPlatform;
++
++  typedef struct remixapi_LinuxWindow {
++    remixapi_LinuxWindowPlatform platform;
++    void*                        display;         // Display* (X11) or wl_display* (Wayland)
++    unsigned long                x11Window;       // Window (X11)
++    void*                        waylandSurface;  // wl_surface* (Wayland)
++    uint32_t                     width;           // client area in pixels
++    uint32_t                     height;
++  } remixapi_LinuxWindow;
++  // NV-DXVK end
++#endif
++
+   typedef remixapi_ErrorCode(REMIXAPI_PTR* PFN_remixapi_Startup)(const remixapi_StartupInfo* info);
+   typedef remixapi_ErrorCode(REMIXAPI_PTR* PFN_remixapi_Shutdown)(void);
+ 
+diff --git a/src/dxvk/rtx_render/rtx_remix_api.cpp b/src/dxvk/rtx_render/rtx_remix_api.cpp
+index cf9f8074..bb1cf494 100644
+--- a/src/dxvk/rtx_render/rtx_remix_api.cpp
++++ b/src/dxvk/rtx_render/rtx_remix_api.cpp
+@@ -51,6 +51,15 @@
+ #include "../../d3d9/d3d9_swapchain.h"
+ #else
+ #include "rtx_remix_api_device.h"
++#ifndef _WIN32
++#include "rtx_context.h"
++#include "../dxvk_native_runtime.h"
++#include "../dxvk_swapchain_blitter.h"
++#include "../../vulkan/vulkan_presenter.h"
++#include "../../vulkan/vulkan_window_linux.h"
++#include <cstdlib>
++#include <vector>
++#endif
+ #endif
+ 
+ #ifdef _WIN32
+@@ -2572,27 +2581,342 @@ namespace {
+   }
+ 
+ #else
+-  // Linux: no D3D9 and no swapchain. The native host registers DxvkDevice + RtxContext
+-  // through remixapi_dxvk_RegisterNativeDevice, and frames (endFrame/injectRTX)
+-  // are driven by the host renderer itself.
+-  remixapi_ErrorCode REMIXAPI_CALL remixapi_Startup(const remixapi_StartupInfo*) {
+-    dxvk::Logger::err("remixapi: Startup requires D3D9 (Windows); on Linux use remixapi_dxvk_RegisterNativeDevice");
+-    return REMIXAPI_ERROR_CODE_GENERAL_FAILURE;
++  // NV-DXVK start: Linux port, stage 9. remixapi_Startup creates its own DxvkDevice and
++  // RtxContext (as the native renderers do) and registers them like a host would with
++  // remixapi_dxvk_RegisterNativeDevice. With a window (remixapi_LinuxWindow* in hwnd),
++  // Present renders the frame and presents it through a Vulkan swapchain on X11 or Wayland.
++  // Without a window, or with forceNoVkSwapchain, Present renders into an image that
++  // dxvk_GetExternalSwapchain returns. Hosts that register their own device keep the old
++  // behaviour: Present only checks the registration, the host finishes the frame itself.
++  namespace native_startup {
++    struct State {
++      dxvk::Rc<dxvk::DxvkInstance> instance;
++      dxvk::Rc<dxvk::DxvkAdapter> adapter;
++      dxvk::Rc<dxvk::DxvkDevice> device;
++      dxvk::Rc<dxvk::RtxContext> context;
++      dxvk::Rc<dxvk::vk::Presenter> presenter;
++      dxvk::Rc<dxvk::DxvkSwapchainBlitter> blitter;
++      dxvk::Rc<dxvk::DxvkContext> blitContext;
++      dxvk::Rc<dxvk::DxvkImage> target;
++      dxvk::Rc<dxvk::DxvkImageView> targetView;
++      std::vector<dxvk::Rc<dxvk::DxvkImageView>> swapViews;
++      dxvk::linux_wsi::WindowHandle windowHandle;
++      const remixapi_LinuxWindow* window = nullptr;
++      bool forceNoSwapchain = false;
++      uint32_t width = 0;        // output size (the swapchain extent when there is one)
++      uint32_t height = 0;
++      uint32_t requestedWidth = 0;   // window size the swapchain was created for
++      uint32_t requestedHeight = 0;
++    };
++    State* s_state = nullptr;
++
++    dxvk::Rc<dxvk::DxvkImage> createTarget(const dxvk::Rc<dxvk::DxvkDevice>& device, uint32_t w, uint32_t h) {
++      dxvk::DxvkImageCreateInfo info = {};
++      info.type = VK_IMAGE_TYPE_2D;
++      info.format = VK_FORMAT_B8G8R8A8_SRGB;
++      info.flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;  // read through a UNORM view by the blit
++      info.sampleCount = VK_SAMPLE_COUNT_1_BIT;
++      info.extent = { w, h, 1 };
++      info.numLayers = 1;
++      info.mipLevels = 1;
++      info.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT
++                 | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
++      info.stages = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
++                  | VK_PIPELINE_STAGE_TRANSFER_BIT;
++      info.access = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
++                  | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
++      info.tiling = VK_IMAGE_TILING_OPTIMAL;
++      info.layout = VK_IMAGE_LAYOUT_UNDEFINED;
++      return device->createImage(info, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
++                                 dxvk::DxvkMemoryStats::Category::RTXBuffer, "remixapi Startup output");
++    }
++
++    dxvk::Rc<dxvk::DxvkImageView> createSwapView(const dxvk::Rc<dxvk::DxvkDevice>& device,
++                                                 VkImage image, VkFormat format, VkExtent2D extent) {
++      dxvk::DxvkImageCreateInfo info = {};
++      info.type = VK_IMAGE_TYPE_2D;
++      info.format = format;
++      info.sampleCount = VK_SAMPLE_COUNT_1_BIT;
++      info.extent = { extent.width, extent.height, 1 };
++      info.numLayers = 1;
++      info.mipLevels = 1;
++      info.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
++      info.tiling = VK_IMAGE_TILING_OPTIMAL;
++      info.layout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
++      info.shared = VK_TRUE;
++      dxvk::DxvkImageViewCreateInfo view = {};
++      view.type = VK_IMAGE_VIEW_TYPE_2D;
++      view.format = format;
++      view.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
++      view.aspect = VK_IMAGE_ASPECT_COLOR_BIT;
++      view.numLevels = 1;
++      view.numLayers = 1;
++      return device->createImageView(device->createImageFromVkImage(info, image), view);
++    }
++
++    dxvk::vk::PresenterDesc presenterDesc(uint32_t w, uint32_t h, bool wayland) {
++      dxvk::vk::PresenterDesc desc = {};
++      desc.imageExtent = { std::max(w, 1u), std::max(h, 1u) };
++      desc.imageCount = 3;
++      // The output is sRGB-encoded already: prefer UNORM so the blit does not encode twice.
++      const VkSurfaceFormatKHR formats[] = {
++        { VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR },
++        { VK_FORMAT_B8G8R8A8_SRGB, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR },
++        { VK_FORMAT_R8G8B8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR },
++        { VK_FORMAT_R8G8B8A8_SRGB, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR },
++      };
++      desc.numFormats = 4;
++      for (uint32_t i = 0; i < 4; ++i) desc.formats[i] = formats[i];
++      // Wayland: MAILBOX first, FIFO can block the first present on NVIDIA 620.70 (see the
++      // windowed renderer). RTX_WSI_VSYNC=1 forces FIFO, =0 forces MAILBOX.
++      bool mailbox = wayland;
++      if (const char* vsync = std::getenv("RTX_WSI_VSYNC")) mailbox = std::strcmp(vsync, "0") == 0;
++      const VkPresentModeKHR fifoFirst[] = { VK_PRESENT_MODE_FIFO_KHR, VK_PRESENT_MODE_MAILBOX_KHR,
++                                             VK_PRESENT_MODE_IMMEDIATE_KHR, VK_PRESENT_MODE_FIFO_RELAXED_KHR };
++      const VkPresentModeKHR mailboxFirst[] = { VK_PRESENT_MODE_MAILBOX_KHR, VK_PRESENT_MODE_IMMEDIATE_KHR,
++                                                VK_PRESENT_MODE_FIFO_KHR, VK_PRESENT_MODE_FIFO_RELAXED_KHR };
++      desc.numPresentModes = 4;
++      for (uint32_t i = 0; i < 4; ++i) desc.presentModes[i] = mailbox ? mailboxFirst[i] : fifoFirst[i];
++      desc.fullScreenExclusive = VK_FULL_SCREEN_EXCLUSIVE_DISALLOWED_EXT;
++      return desc;
++    }
++
++    void rebuildTarget(State& st, uint32_t w, uint32_t h) {
++      st.width = std::max(w, 1u);
++      st.height = std::max(h, 1u);
++      st.targetView = nullptr;
++      st.target = createTarget(st.device, st.width, st.height);
++      st.context->changeImageLayout(st.target, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
++      const bool swapSrgb = st.presenter != nullptr && st.presenter->hasSwapChain() &&
++        (st.presenter->info().format.format == VK_FORMAT_B8G8R8A8_SRGB ||
++         st.presenter->info().format.format == VK_FORMAT_R8G8B8A8_SRGB);
++      dxvk::DxvkImageViewCreateInfo view = {};
++      view.type = VK_IMAGE_VIEW_TYPE_2D;
++      view.format = swapSrgb ? VK_FORMAT_B8G8R8A8_SRGB : VK_FORMAT_B8G8R8A8_UNORM;
++      view.usage = VK_IMAGE_USAGE_SAMPLED_BIT;
++      view.aspect = VK_IMAGE_ASPECT_COLOR_BIT;
++      view.numLevels = 1;
++      view.numLayers = 1;
++      st.targetView = st.device->createImageView(st.target, view);
++      st.context->resetScreenResolution({ st.width, st.height, 1 });
++    }
++
++    // (Re)creates the swapchain for st.window at its current size, then the views and target.
++    bool rebuildSwapchain(State& st) {
++      st.device->waitForIdle();
++      st.swapViews.clear();
++      const bool wayland = st.window->platform == REMIXAPI_LINUX_WINDOW_PLATFORM_WAYLAND;
++      st.requestedWidth = st.window->width;
++      st.requestedHeight = st.window->height;
++      const dxvk::vk::PresenterDesc desc = presenterDesc(st.window->width, st.window->height, wayland);
++      if (st.presenter == nullptr) {
++        st.windowHandle = {};
++        st.windowHandle.platform = wayland ? dxvk::linux_wsi::Platform::Wayland : dxvk::linux_wsi::Platform::X11;
++        st.windowHandle.display = st.window->display;
++        st.windowHandle.x11Window = st.window->x11Window;
++        st.windowHandle.waylandSurface = st.window->waylandSurface;
++        dxvk::vk::PresenterDevice presenterDevice;
++        presenterDevice.queueFamily = st.device->queues().graphics.queueFamily;
++        presenterDevice.queue = st.device->queues().graphics.queueHandle;
++        presenterDevice.adapter = st.adapter->handle();
++        presenterDevice.features.fullScreenExclusive = false;
++        presenterDevice.features.lowLatency = false;
++        st.presenter = new dxvk::vk::Presenter(reinterpret_cast<HWND>(&st.windowHandle),
++          st.instance->vki(), st.device->vkd(), presenterDevice, desc);
++      } else if (st.presenter->recreateSwapChain(desc) != VK_SUCCESS) {
++        dxvk::Logger::warn("remixapi: recreating the swapchain failed");
++      }
++      uint32_t w = st.window->width, h = st.window->height;
++      if (st.presenter->hasSwapChain()) {
++        const dxvk::vk::PresenterInfo info = st.presenter->info();
++        for (uint32_t i = 0; i < info.imageCount; ++i) {
++          st.swapViews.push_back(createSwapView(st.device, st.presenter->getImage(i).image,
++                                                info.format.format, info.imageExtent));
++        }
++        if (info.imageExtent.width > 0 && info.imageExtent.height > 0) {
++          w = info.imageExtent.width;
++          h = info.imageExtent.height;
++        }
++      }
++      rebuildTarget(st, w, h);
++      return st.presenter->hasSwapChain() && !st.swapViews.empty();
++    }
++
++    void destroy(State* st) {
++      if (!st) return;
++      if (st->device != nullptr) st->device->waitForIdle();
++      st->swapViews.clear();
++      st->targetView = nullptr;
++      st->target = nullptr;
++      st->blitter = nullptr;
++      st->blitContext = nullptr;
++      st->presenter = nullptr;
++      remixapi_dxvk_RegisterNativeDevice(nullptr, nullptr);
++      if (st->device != nullptr) dxvk::shutdownNativeRuntime(st->device);
++      st->context = nullptr;
++      st->device = nullptr;
++      st->adapter = nullptr;
++      st->instance = nullptr;
++      delete st;
++    }
++  } // namespace native_startup
++
++  remixapi_ErrorCode REMIXAPI_CALL remixapi_Startup(const remixapi_StartupInfo* info) {
++    using namespace native_startup;
++    if (!info || info->sType != REMIXAPI_STRUCT_TYPE_STARTUP_INFO) {
++      return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
++    }
++    if (s_state || tryAsDxvk()) {
++      return REMIXAPI_ERROR_CODE_ALREADY_EXISTS;
++    }
++    const auto* window = reinterpret_cast<const remixapi_LinuxWindow*>(info->hwnd);
++    if (window && window->platform != REMIXAPI_LINUX_WINDOW_PLATFORM_X11 &&
++        window->platform != REMIXAPI_LINUX_WINDOW_PLATFORM_WAYLAND) {
++      return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
++    }
++    if (info->disableSrgbConversionForOutput || info->editorModeEnabled || info->combineGuiInFinalColor) {
++      dxvk::Logger::warn("remixapi: Startup on Linux ignores disableSrgbConversionForOutput, "
++                         "editorModeEnabled and combineGuiInFinalColor (D3D9 swapchain options)");
++    }
++    auto* st = new State();
++    try {
++      st->instance = new dxvk::DxvkInstance();
++      if (st->instance->adapterCount() == 0) {
++        dxvk::Logger::err("remixapi: Startup found no Vulkan adapter");
++        destroy(st);
++        return REMIXAPI_ERROR_CODE_GENERAL_FAILURE;
++      }
++      st->adapter = st->instance->enumAdapters(0);
++      st->device = st->adapter->createDevice(st->instance, dxvk::createNativeDeviceFeatures(*st->adapter));
++      if (st->device == nullptr) {
++        destroy(st);
++        return REMIXAPI_ERROR_CODE_GENERAL_FAILURE;
++      }
++      st->context = new dxvk::RtxContext(st->device);
++      st->context->beginRecording(st->device->createCommandList());
++      st->forceNoSwapchain = info->forceNoVkSwapchain || window == nullptr;
++      st->window = st->forceNoSwapchain ? nullptr : window;
++      if (st->window) {
++        st->blitter = new dxvk::DxvkSwapchainBlitter(st->device);
++        st->blitContext = new dxvk::DxvkContext(st->device);
++        rebuildSwapchain(*st);
++      } else {
++        rebuildTarget(*st, window ? window->width : 1280, window ? window->height : 720);
++      }
++      if (!remixapi_dxvk_RegisterNativeDevice(st->device.ptr(), static_cast<dxvk::DxvkContext*>(st->context.ptr()))) {
++        destroy(st);
++        return REMIXAPI_ERROR_CODE_GENERAL_FAILURE;
++      }
++    } catch (const dxvk::DxvkError& e) {
++      dxvk::Logger::err(dxvk::str::format("remixapi: Startup failed: ", e.message()));
++      destroy(st);
++      return REMIXAPI_ERROR_CODE_GENERAL_FAILURE;
++    }
++    s_state = st;
++    return REMIXAPI_ERROR_CODE_SUCCESS;
+   }
+ 
+   remixapi_ErrorCode REMIXAPI_CALL remixapi_Shutdown(void) {
++    if (native_startup::s_state) {
++      native_startup::State* st = native_startup::s_state;
++      native_startup::s_state = nullptr;
++      native_startup::destroy(st);
++      std::lock_guard lock { s_mutex };
++      s_retainedLightIds.clear();
++      s_retainedLights.clear();
++      return REMIXAPI_ERROR_CODE_SUCCESS;
++    }
+     remixapi_dxvk_RegisterNativeDevice(nullptr, nullptr);
+     return REMIXAPI_ERROR_CODE_SUCCESS;
+   }
+ 
+-  remixapi_ErrorCode REMIXAPI_CALL remixapi_Present(const remixapi_PresentInfo*) {
+-    // On Linux the host finishes the frame (RtxContext::endFrame + submit),
+-    // so Present only validates the registration.
++  remixapi_ErrorCode REMIXAPI_CALL remixapi_Present(const remixapi_PresentInfo* info) {
++    using namespace native_startup;
++    if (!tryAsDxvk()) {
++      return REMIXAPI_ERROR_CODE_REMIX_DEVICE_WAS_NOT_REGISTERED;
++    }
++    State* st = s_state;
++    if (!st) {
++      // A host registered its own device and finishes the frame itself.
++      return REMIXAPI_ERROR_CODE_SUCCESS;
++    }
++    if (info && info->sType != REMIXAPI_STRUCT_TYPE_PRESENT_INFO) {
++      return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
++    }
++    if (info && info->hwndOverride && !st->forceNoSwapchain) {
++      const auto* window = reinterpret_cast<const remixapi_LinuxWindow*>(info->hwndOverride);
++      if (window != st->window) {
++        // Another window: a new surface and swapchain.
++        st->device->waitForIdle();
++        st->swapViews.clear();
++        st->presenter = nullptr;
++        st->window = window;
++        rebuildSwapchain(*st);
++      }
++    }
++    if (st->window && (st->window->width != st->requestedWidth || st->window->height != st->requestedHeight ||
++                       !st->presenter->hasSwapChain())) {
++      if (st->window->width == 0 || st->window->height == 0) {
++        return REMIXAPI_ERROR_CODE_SUCCESS;  // minimised: nothing to present
++      }
++      rebuildSwapchain(*st);
++    }
++
++    st->context->endFrame(st->device->getCurrentFrameId(), st->target, true);
++    st->context->flushCommandList();
++    st->device->waitForIdle();
++    if (!st->window || !st->presenter->hasSwapChain() || st->swapViews.empty()) {
++      return REMIXAPI_ERROR_CODE_SUCCESS;
++    }
++
++    dxvk::vk::PresenterSync sync = {};
++    uint32_t imageIndex = 0;
++    VkResult result = st->presenter->acquireNextImage(sync, imageIndex, false);
++    if (result == VK_ERROR_OUT_OF_DATE_KHR || imageIndex >= st->swapViews.size()) {
++      rebuildSwapchain(*st);  // the frame is dropped, the next one uses the new swapchain
++      return REMIXAPI_ERROR_CODE_SUCCESS;
++    }
++    if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
++      dxvk::Logger::err(dxvk::str::format("remixapi: acquireNextImage: ", result));
++      return REMIXAPI_ERROR_CODE_GENERAL_FAILURE;
++    }
++    const auto swapInfo = st->presenter->info();
++    st->blitContext->beginRecording(st->device->createCommandList());
++    st->blitter->presentImage(st->blitContext.ptr(), st->swapViews[imageIndex],
++      { {0, 0}, { swapInfo.imageExtent.width, swapInfo.imageExtent.height } },
++      st->targetView, { {0, 0}, { st->width, st->height } });
++    st->device->submitCommandList(st->blitContext->endRecording(), sync.acquire, sync.present);
++    dxvk::DxvkSubmitStatus status;
++    st->device->presentImage(st->device->getCurrentFrameId(), false, imageIndex, st->presenter, &status);
++    result = st->device->waitForSubmission(&status);
++    if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR) {
++      rebuildSwapchain(*st);
++    } else if (result != VK_SUCCESS) {
++      dxvk::Logger::warn(dxvk::str::format("remixapi: present: ", result));
++    }
++    return REMIXAPI_ERROR_CODE_SUCCESS;
++  }
++
++  // Linux: the output image of remixapi_Startup without a swapchain. Present waits for the
++  // frame on the CPU, so the semaphores are not needed and are returned as 0.
++  remixapi_ErrorCode REMIXAPI_CALL remixapi_dxvk_GetExternalSwapchain(
++    uint64_t* out_vkImage, uint64_t* out_vkSemaphoreRenderingDone, uint64_t* out_vkSemaphoreResumeSemaphore) {
++    if (!out_vkImage || !out_vkSemaphoreRenderingDone || !out_vkSemaphoreResumeSemaphore) {
++      return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
++    }
+     if (!tryAsDxvk()) {
+       return REMIXAPI_ERROR_CODE_REMIX_DEVICE_WAS_NOT_REGISTERED;
+     }
++    native_startup::State* st = native_startup::s_state;
++    if (!st || !st->forceNoSwapchain || st->target == nullptr) {
++      return REMIXAPI_ERROR_CODE_GENERAL_FAILURE;
++    }
++    *out_vkImage = reinterpret_cast<uint64_t>(st->target->handle());
++    *out_vkSemaphoreRenderingDone = 0;
++    *out_vkSemaphoreResumeSemaphore = 0;
+     return REMIXAPI_ERROR_CODE_SUCCESS;
+   }
++  // NV-DXVK end
+ 
+   // NV-DXVK start: native equivalents of the D3D9-only dxvk_* entry points (Linux port, stage 8)
+   remixapi_ErrorCode REMIXAPI_CALL remixapi_dxvk_SetDefaultOutput(
+@@ -2698,6 +3022,7 @@ extern "C"
+       interf.SetConfigVariable = remixapi_SetConfigVariable;
+ #ifndef _WIN32
+       interf.dxvk_SetDefaultOutput = remixapi_dxvk_SetDefaultOutput;  // NV-DXVK: native (stage 8)
++      interf.dxvk_GetExternalSwapchain = remixapi_dxvk_GetExternalSwapchain;  // NV-DXVK: native (stage 9)
+ #endif
+ #ifdef _WIN32
+       interf.dxvk_CreateD3D9 = remixapi_dxvk_CreateD3D9_legacy;

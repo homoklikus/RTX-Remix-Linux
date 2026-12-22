@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Wed, 16 Dec 2026 00:14:10 +0100
-Subject: [PATCH 28/82] Fix AsyncRunner starting its worker before its mutexes
+Subject: [PATCH 28/87] Fix AsyncRunner starting its worker before its mutexes
  exist
 
 AsyncRunner::m_thread was declared before m_texturesToProcess_mutex and the

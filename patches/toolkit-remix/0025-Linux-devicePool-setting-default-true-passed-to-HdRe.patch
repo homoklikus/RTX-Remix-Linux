@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RTX Remix Linux port <port@localhost>
+Date: Tue, 22 Dec 2026 12:05:26 +0100
+Subject: [PATCH 25/28] Linux: devicePool setting (default true) passed to
+ HdRemix.so as RTX_HDREMIX_DEVICE_POOL
+
+---
+ .../config/extension.toml                        |  4 ++++
+ .../lightspeed/hydra/remix/core/extension.py     | 16 ++++++++++++++++
+ 2 files changed, 20 insertions(+)
+
+diff --git a/source/extensions/lightspeed.hydra.remix.core/config/extension.toml b/source/extensions/lightspeed.hydra.remix.core/config/extension.toml
+index 0dcd522..4012338 100644
+--- a/source/extensions/lightspeed.hydra.remix.core/config/extension.toml
++++ b/source/extensions/lightspeed.hydra.remix.core/config/extension.toml
+@@ -73,6 +73,10 @@ startupTimeoutFrames = 500
+ # the NVIDIA driver start-up crash but do not remove it (stage 7: no limit 6 crashes in 27 test
+ # runs, "startup" 1 in 73, "always" 1 in 35). Not used on Windows.
+ compileSafety = "startup"
++# Linux only: keep one HdRemix Vulkan device and reuse it for the next stage/project (stage 9:
++# verified, on by default). false = a new device per render delegate, as before. The environment
++# variable RTX_HDREMIX_DEVICE_POOL wins when set. Not used on Windows.
++devicePool = true
+ 
+ [[env]]
+ name = "PXR_PLUGINPATH_NAME"
+diff --git a/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/extension.py b/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/extension.py
+index 244da3d..0960512 100644
+--- a/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/extension.py
++++ b/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/extension.py
+@@ -42,6 +42,9 @@ from .renderer_ui import RendererMenu
+ COMPILE_SAFETY_ENV_VAR = "RTX_HDREMIX_COMPILE_SAFETY"
+ COMPILE_SAFETY_SETTING = "/exts/lightspeed.hydra.remix/compileSafety"
+ COMPILE_SAFETY_VALUES = ("always", "startup", "off")
++# Stage 9: HdRemix device pool (one Vulkan device reused across stages/projects), on by default.
++DEVICE_POOL_ENV_VAR = "RTX_HDREMIX_DEVICE_POOL"
++DEVICE_POOL_SETTING = "/exts/lightspeed.hydra.remix/devicePool"
+ # Stage 8: "Clear Pipeline Cache on Next Start" (Edit > Preferences > HdRemix Renderer). The request
+ # is stored persistently and applied here, before HdRemix.so creates its first device: the runtime
+ # moves the DXVK state cache aside once per process (DXVK_STATE_CACHE_RESET=1).
+@@ -266,6 +269,7 @@ class HdRemixFinalizer(omni.ext.IExt):
+         """Loads HdRemix.so and registers the USD plugin on Linux."""
+         self._apply_state_cache_reset_linux()
+         self._apply_compile_safety_linux()
++        self._apply_device_pool_linux()
+         hdremix_dir = get_hdremix_plugin_dir(ext_id)
+         if not hdremix_dir:
+             ext_path = omni.kit.app.get_app().get_extension_manager().get_extension_path(ext_id)
+@@ -327,6 +331,18 @@ class HdRemixFinalizer(omni.ext.IExt):
+         os.environ[COMPILE_SAFETY_ENV_VAR] = value
+         carb.log_info(f"[lightspeed.hydra.remix.core] Pipeline compile safety: {value}")
+ 
++    @staticmethod
++    def _apply_device_pool_linux():
++        """Passes the device pool setting to HdRemix.so (Linux only). An existing
++        RTX_HDREMIX_DEVICE_POOL environment value (manual choice) wins over the setting."""
++        if os.environ.get(DEVICE_POOL_ENV_VAR):
++            carb.log_info(f"[lightspeed.hydra.remix.core] Device pool from the environment: {os.environ[DEVICE_POOL_ENV_VAR]}")
++            return
++        value = carb.settings.get_settings().get(DEVICE_POOL_SETTING)
++        enabled = True if value is None else bool(value)
++        os.environ[DEVICE_POOL_ENV_VAR] = "1" if enabled else "0"
++        carb.log_info(f"[lightspeed.hydra.remix.core] Device pool: {'on' if enabled else 'off'}")
++
+     def on_shutdown(self):
+         carb.log_info("[lightspeed.hydra.remix.core] Shutdown")
+         if self._backend_task is not None:

@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Tue, 22 Dec 2026 06:38:10 +0100
+Subject: [PATCH 83/87] Linux HdRemix device pool: reset temporal history when
+ a pooled device starts a new scene (RtxContext::requestHistoryReset, inline)
+
+---
+ src/dxvk/rtx_render/rtx_context.h    | 8 ++++++++
+ src/hdremix-linux/hdremixRuntime.cpp | 5 ++++-
+ 2 files changed, 12 insertions(+), 1 deletion(-)
+
+diff --git a/src/dxvk/rtx_render/rtx_context.h b/src/dxvk/rtx_render/rtx_context.h
+index cbeef4b7..00af5547 100644
+--- a/src/dxvk/rtx_render/rtx_context.h
++++ b/src/dxvk/rtx_render/rtx_context.h
+@@ -171,6 +171,14 @@ namespace dxvk {
+ #endif
+     }
+ 
++    // Discards all temporal data on the next frame (NRD, DLSS/RR, ReSTIR, NEE cache, NRC and SHaRC
++    // follow the frame's resetHistory). Used when a pooled device starts rendering a different
++    // scene (Linux HdRemix device pool), so no history of the previous scene is reused.
++    // Inline and non-virtual: the class layout is unchanged.
++    inline void requestHistoryReset() {
++      m_resetHistory = true;
++    }
++
+   protected:
+     virtual void updateComputeShaderResources() override;
+     virtual void updateRaytracingShaderResources() override;
+diff --git a/src/hdremix-linux/hdremixRuntime.cpp b/src/hdremix-linux/hdremixRuntime.cpp
+index 71937b75..12418b89 100644
+--- a/src/hdremix-linux/hdremixRuntime.cpp
++++ b/src/hdremix-linux/hdremixRuntime.cpp
+@@ -1600,7 +1600,10 @@ bool Runtime::initialize(std::string* error) {
+                     return false;
+                 }
+                 m_device->getCommon()->getSceneManager().requestClear();
+-                dxvk::Logger::info("[HdRemix] device pool: reusing the idle Vulkan device");
++                // The new scene must not see the previous scene's temporal history (the camera can
++                // be identical, so no camera cut would reset it).
++                m_context->requestHistoryReset();
++                dxvk::Logger::info("[HdRemix] device pool: reusing the idle Vulkan device (scene cleared, temporal history reset)");
+                 m_initialized = true;
+                 m_configApplied = true;
+                 if (m_api.SetConfigVariable) {

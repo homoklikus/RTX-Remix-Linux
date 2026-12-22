@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Wed, 16 Dec 2026 12:23:21 +0100
-Subject: [PATCH 45/82] Linux: GPU profile reads NVIDIA device facts from NVML
+Subject: [PATCH 45/87] Linux: GPU profile reads NVIDIA device facts from NVML
 
 Matches the Vulkan adapter to an NVML device by UUID and logs architecture,
 CUDA core count, clocks, memory and PCIe link (crash report tags too); fills

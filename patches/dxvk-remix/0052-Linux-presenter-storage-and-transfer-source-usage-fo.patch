@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Wed, 16 Dec 2026 21:52:39 +0100
-Subject: [PATCH 52/82] Linux presenter: storage and transfer-source usage for
+Subject: [PATCH 52/87] Linux presenter: storage and transfer-source usage for
  swapchain images
 
 DLSS Frame Generation writes the generated frames into the swapchain images

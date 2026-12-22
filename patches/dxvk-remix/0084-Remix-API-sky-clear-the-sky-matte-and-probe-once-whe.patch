@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Tue, 22 Dec 2026 07:04:22 +0100
+Subject: [PATCH 84/87] Remix API sky: clear the sky matte and probe once when
+ a dome light or API sky stops being drawn (stale sky lit later scenes on the
+ same device; Linux HdRemix device pool, deleted dome lights)
+
+---
+ src/dxvk/rtx_render/rtx_context.cpp | 17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
+
+diff --git a/src/dxvk/rtx_render/rtx_context.cpp b/src/dxvk/rtx_render/rtx_context.cpp
+index 70ae6faf..1987108c 100644
+--- a/src/dxvk/rtx_render/rtx_context.cpp
++++ b/src/dxvk/rtx_render/rtx_context.cpp
+@@ -84,6 +84,12 @@ namespace dxvk {
+   struct PendingExternalSkyDraws {
+     using Draw = std::variant<ExternalDrawState, DomeLight>;
+     std::vector<Draw> draws;
++    // NV-DXVK start (Linux port, stage 9): the Remix API sky targets are cleared only in frames
++    // that draw an API sky, so a dome light or sky mesh that stops being drawn (deleted dome light,
++    // another scene on the same device) kept lighting the scene from the stale sky probe. Remember
++    // whether the previous frame drew one, and clear the targets once when the drawing stops.
++    bool drewApiSkyLastFrame = false;
++    // NV-DXVK end
+   };
+ 
+   // Remix API sky layers are linear HDR, so they use a float format for the sky matte and probe.
+@@ -1181,6 +1187,17 @@ namespace dxvk {
+     GpuResidentScene* gpuScene = sceneManager.tryGpuResidentScene();
+     RtxSkyCompositor& skyCompositor = sceneManager.getSkyCompositor();
+ 
++    // NV-DXVK start (Linux port, stage 9): see PendingExternalSkyDraws::drewApiSkyLastFrame.
++    if (m_pendingExternalSkyDraws->draws.empty() && gpuScene == nullptr) {
++      if (m_pendingExternalSkyDraws->drewApiSkyLastFrame) {
++        prepareApiSkyTargets();
++        m_pendingExternalSkyDraws->drewApiSkyLastFrame = false;
++      }
++    } else {
++      m_pendingExternalSkyDraws->drewApiSkyLastFrame = true;
++    }
++    // NV-DXVK end
++
+     for (const PendingExternalSkyDraws::Draw& pendingDraw
+         : m_pendingExternalSkyDraws->draws) {
+       if (const auto* skyDraw = std::get_if<ExternalDrawState>(&pendingDraw)) {

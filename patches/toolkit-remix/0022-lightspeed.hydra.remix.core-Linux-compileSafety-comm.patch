@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: RTX Remix Linux port <port@localhost>
 Date: Sat, 19 Dec 2026 16:06:53 +0100
-Subject: [PATCH 22/23] lightspeed.hydra.remix.core (Linux): compileSafety
+Subject: [PATCH 22/28] lightspeed.hydra.remix.core (Linux): compileSafety
  comment with the stage 7 recheck (the limit lowers the driver crash rate,
  does not remove it)
 

@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Tue, 22 Dec 2026 12:05:26 +0100
+Subject: [PATCH 85/87] Linux HdRemix: device pool on by default
+ (RTX_HDREMIX_DEVICE_POOL=0 turns it off), exit message when the idle device
+ is shut down
+
+---
+ src/hdremix-linux/hdremixRuntime.cpp | 12 ++++++++++--
+ 1 file changed, 10 insertions(+), 2 deletions(-)
+
+diff --git a/src/hdremix-linux/hdremixRuntime.cpp b/src/hdremix-linux/hdremixRuntime.cpp
+index 12418b89..b1c6f7cb 100644
+--- a/src/hdremix-linux/hdremixRuntime.cpp
++++ b/src/hdremix-linux/hdremixRuntime.cpp
+@@ -1493,7 +1493,9 @@ bool Runtime::recordDepthCopy() {
+ //   always   one compiling thread for the whole session (safe mode)
+ //   off      no limit (DXVK default; the offscreen and windowed renderers never set a limit)
+ // RTX_HDREMIX_COMPILE_SAFETY_SECONDS bounds the start-up phase (default 120 s).
+-// Stage 8: device pool (RTX_HDREMIX_DEVICE_POOL=1, opt-in).
++// Stage 8: device pool. Stage 9: on by default after its verification (docs/etap-9.md);
++// RTX_HDREMIX_DEVICE_POOL=0 (or the Toolkit setting /exts/lightspeed.hydra.remix/devicePool=false)
++// turns it off.
+ //
+ // Kit creates one HdRemix render delegate per stage open or viewport, and each delegate created its
+ // own Vulkan device. Every device creation costs a first frame of about 300 ms (pipelines and render
+@@ -1518,7 +1520,11 @@ namespace {
+ 
+   bool devicePoolEnabled() {
+     const char* env = std::getenv("RTX_HDREMIX_DEVICE_POOL");
+-    return env && std::string(env) == "1";
++    if (env == nullptr || *env == 0) {
++      return true;
++    }
++    const std::string v(env);
++    return !(v == "0" || v == "off" || v == "false");
+   }
+ 
+   // Shuts the idle device down before the static objects of the runtime are destroyed (the handler
+@@ -1535,6 +1541,8 @@ namespace {
+       dxvk::shutdownNativeRuntime(core->device);
+     }
+     delete core;
++    // The logger may already be gone at exit: plain stderr, checked by the pool verification test.
++    std::fprintf(stderr, "[HdRemix] device pool: idle Vulkan device shut down at exit\n");
+   }
+ }
+ 

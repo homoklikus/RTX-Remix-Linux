@@ -1,0 +1,526 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RTX Remix Linux port <port@localhost>
+Date: Tue, 22 Dec 2026 05:56:48 +0100
+Subject: [PATCH 24/28] Linux: main-loop frame-rate limit preference (30/60
+ default/120/unlimited), PL/EN; Windows unchanged
+
+---
+ .../config/extension.toml                     |   4 +-
+ .../docs/CHANGELOG.md                         |   4 +
+ .../hdremix/renderer_settings/extension.py    |  10 ++
+ .../renderer_settings/main_loop_limit.py      | 107 ++++++++++++++++++
+ .../hdremix/renderer_settings/preferences.py  |  54 +++++++++
+ .../renderer_settings/tests/__init__.py       |   2 +
+ .../tests/unit/test_main_loop_limit.py        |  83 ++++++++++++++
+ .../lightspeed.l10n/data/l10n/en.json         |  24 ++++
+ .../lightspeed.l10n/data/l10n/pl.json         |   8 ++
+ 9 files changed, 295 insertions(+), 1 deletion(-)
+ create mode 100644 source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/main_loop_limit.py
+ create mode 100644 source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/tests/unit/test_main_loop_limit.py
+
+diff --git a/source/extensions/lightspeed.hdremix.renderer_settings/config/extension.toml b/source/extensions/lightspeed.hdremix.renderer_settings/config/extension.toml
+index 9645a86..2451b62 100644
+--- a/source/extensions/lightspeed.hdremix.renderer_settings/config/extension.toml
++++ b/source/extensions/lightspeed.hdremix.renderer_settings/config/extension.toml
+@@ -1,6 +1,6 @@
+ [package]
+ kit_sdk_version = "110.*"
+-version = "1.0.5"
++version = "1.0.6"
+ authors = ["nvidia"]
+ repository = "https://gitlab-master.nvidia.com/lightspeedrtx/lightspeed-kit"
+ changelog = "docs/CHANGELOG.md"
+@@ -38,6 +38,8 @@ persistent.exts."lightspeed.hdremix.renderer_settings".dlssNeuralRenderingHighli
+ persistent.exts."lightspeed.hdremix.renderer_settings".enableDlssNeuralRenderingVolumetricImprovement = true
+ persistent.exts."lightspeed.hdremix.renderer_settings".denoiserMode = 0
+ persistent.exts."lightspeed.hdremix.renderer_settings".upscalerMode = 0
++# Linux only (read by main_loop_limit.py): main-loop frame-rate limit, 0 = unlimited.
++persistent.exts."lightspeed.hdremix.renderer_settings".mainLoopRateLimitLinux = 60
+ persistent.exts."lightspeed.hdremix.renderer_settings".qualityDLSS = 0
+ persistent.exts."lightspeed.hdremix.renderer_settings".dlssPresetSR = 0
+ persistent.exts."lightspeed.hdremix.renderer_settings".dlssPresetRR = 0
+diff --git a/source/extensions/lightspeed.hdremix.renderer_settings/docs/CHANGELOG.md b/source/extensions/lightspeed.hdremix.renderer_settings/docs/CHANGELOG.md
+index 607f384..d98110e 100644
+--- a/source/extensions/lightspeed.hdremix.renderer_settings/docs/CHANGELOG.md
++++ b/source/extensions/lightspeed.hdremix.renderer_settings/docs/CHANGELOG.md
+@@ -2,6 +2,10 @@
+ 
+ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
+ 
++## [1.0.6]
++### Added
++- Linux: **Interface Frame Rate** preference (30 Hz, 60 Hz default, 120 Hz, Unlimited) limiting Kit's main loop; applied immediately. Windows is unchanged.
++
+ ## [1.0.5]
+ ### Changed
+ - Renamed the shared DLSS controls to DLSS 3D-Guided Neural Rendering.
+diff --git a/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/extension.py b/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/extension.py
+index 7549db4..d25fe58 100644
+--- a/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/extension.py
++++ b/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/extension.py
+@@ -21,6 +21,7 @@ import omni.ui as ui
+ from omni.flux.utils.common import reset_default_attrs as _reset_default_attrs
+ from omni.kit.window.preferences import get_page_list, register_page, unregister_page
+ 
++from .main_loop_limit import MainLoopLimiter
+ from .preferences import HdRemixRendererPreferencePage
+ from .settings_bridge import HdRemixSettingsBridge
+ 
+@@ -42,12 +43,19 @@ class HdRemixRendererExtension(omni.ext.IExt):
+             "_preferences_page": None,
+             "_viewport_page": None,
+             "_original_viewport_build": None,
++            "_main_loop_limiter": None,
+         }
+         for attr, value in self.default_attr.items():
+             setattr(self, attr, value)
+ 
+     def on_startup(self, ext_id):
+         carb.log_info("[lightspeed.hdremix.renderer_settings] startup")
++        # Linux: main-loop frame-rate limit (60 Hz by default); no-op on other platforms.
++        try:
++            self._main_loop_limiter = MainLoopLimiter()
++            self._main_loop_limiter.start()
++        except Exception as exc:  # noqa: BLE001 - never abort startup on the limiter
++            carb.log_error(f"[lightspeed.hdremix.renderer_settings] failed to apply the main loop limit: {exc}")
+         # Register the preferences page first so it shows up even if the bridge start
+         # below ever fails — the UI alone is still useful for inspecting state.
+         try:
+@@ -116,4 +124,6 @@ class HdRemixRendererExtension(omni.ext.IExt):
+         if self._bridge is not None:
+             self._bridge.stop()
+             self._bridge.destroy()
++        if self._main_loop_limiter is not None:
++            self._main_loop_limiter.stop()
+         _reset_default_attrs(self)
+diff --git a/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/main_loop_limit.py b/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/main_loop_limit.py
+new file mode 100644
+index 0000000..8844a28
+--- /dev/null
++++ b/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/main_loop_limit.py
+@@ -0,0 +1,107 @@
++"""
++* SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
++* SPDX-License-Identifier: Apache-2.0
++*
++* Licensed under the Apache License, Version 2.0 (the "License");
++* you may not use this file except in compliance with the License.
++* You may obtain a copy of the License at
++*
++* https://www.apache.org/licenses/LICENSE-2.0
++*
++* Unless required by applicable law or agreed to in writing, software
++* distributed under the License is distributed on an "AS IS" BASIS,
++* WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++* See the License for the specific language governing permissions and
++* limitations under the License.
++"""
++
++"""Linux: frame-rate limit of Kit's main loop (stage 9).
++
++Every frame of the main loop records and submits GPU work. On the Linux NVIDIA driver 620.70.10
++each ``vkQueueSubmit`` leaves a little host memory behind until the Vulkan device is destroyed
++(finding A7 of the port), so an unlimited or high main-loop rate makes a long Toolkit session
++grow. The limit also saves energy. Windows keeps Kit's own configuration: nothing here runs there.
++"""
++
++import sys
++
++import carb
++import carb.settings
++
++SETTINGS_MAIN_LOOP_LIMIT = "/persistent/exts/lightspeed.hdremix.renderer_settings/mainLoopRateLimitLinux"
++KIT_RATE_LIMIT_ENABLED = "/app/runLoops/main/rateLimitEnabled"
++KIT_RATE_LIMIT_FREQUENCY = "/app/runLoops/main/rateLimitFrequency"
++
++# (value stored in the persistent setting, label). 0 means no limit.
++MAIN_LOOP_LIMIT_CHOICES = ((30, "30 Hz"), (60, "60 Hz (default)"), (120, "120 Hz"), (0, "Unlimited"))
++DEFAULT_MAIN_LOOP_LIMIT = 60
++
++
++def is_supported() -> bool:
++    """The limit is a Linux setting; other platforms keep Kit's own run-loop configuration."""
++    return sys.platform.startswith("linux")
++
++
++def coerce_limit(value) -> int:
++    """Map a stored value to one of the offered limits (unknown values fall back to the default)."""
++    try:
++        value = int(value)
++    except (TypeError, ValueError):
++        return DEFAULT_MAIN_LOOP_LIMIT
++    return value if value in {v for v, _ in MAIN_LOOP_LIMIT_CHOICES} else DEFAULT_MAIN_LOOP_LIMIT
++
++
++def limit_to_index(value) -> int:
++    value = coerce_limit(value)
++    return next(i for i, (v, _) in enumerate(MAIN_LOOP_LIMIT_CHOICES) if v == value)
++
++
++def index_to_limit(index: int) -> int:
++    if 0 <= index < len(MAIN_LOOP_LIMIT_CHOICES):
++        return MAIN_LOOP_LIMIT_CHOICES[index][0]
++    return DEFAULT_MAIN_LOOP_LIMIT
++
++
++def apply_main_loop_limit(settings=None, value=None) -> int | None:
++    """Write the chosen limit to Kit's main run loop. Returns the applied value, None off Linux.
++
++    Kit reads both run-loop settings on every frame, so the change takes effect at once.
++    """
++    if not is_supported():
++        return None
++    settings = settings or carb.settings.get_settings()
++    if value is None:
++        value = settings.get(SETTINGS_MAIN_LOOP_LIMIT)
++    value = coerce_limit(value)
++    if value > 0:
++        settings.set(KIT_RATE_LIMIT_FREQUENCY, value)
++        settings.set(KIT_RATE_LIMIT_ENABLED, True)
++    else:
++        settings.set(KIT_RATE_LIMIT_ENABLED, False)
++    carb.log_info(f"[lightspeed.hdremix.renderer_settings] main loop limit: {value or 'unlimited'} (Linux)")
++    return value
++
++
++class MainLoopLimiter:
++    """Applies the persistent limit at start-up and whenever the preference changes (Linux only)."""
++
++    def __init__(self):
++        self._settings = None
++        self._subscription = None
++
++    def start(self) -> None:
++        if not is_supported():
++            return
++        self._settings = carb.settings.get_settings()
++        if self._settings.get(SETTINGS_MAIN_LOOP_LIMIT) is None:
++            self._settings.set(SETTINGS_MAIN_LOOP_LIMIT, DEFAULT_MAIN_LOOP_LIMIT)
++        apply_main_loop_limit(self._settings)
++        self._subscription = self._settings.subscribe_to_node_change_events(
++            SETTINGS_MAIN_LOOP_LIMIT, lambda *_a, **_kw: apply_main_loop_limit(self._settings)
++        )
++
++    def stop(self) -> None:
++        if self._settings is not None and self._subscription is not None:
++            self._settings.unsubscribe_to_change_events(self._subscription)
++        self._subscription = None
++        self._settings = None
+diff --git a/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/preferences.py b/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/preferences.py
+index 34ec236..59d2aa7 100644
+--- a/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/preferences.py
++++ b/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/preferences.py
+@@ -27,6 +27,13 @@ from .ai_settings import AI_SETTINGS
+ from .ai_settings_panel import AiSettingsPanel
+ from .dlss_settings import DLSS_SETTINGS_TITLE, SETTINGS_DLSS_NEURAL_RENDERING_AVAILABLE
+ from .dlss_settings_panel import DlssSettingsPanel
++from .main_loop_limit import (
++    MAIN_LOOP_LIMIT_CHOICES,
++    SETTINGS_MAIN_LOOP_LIMIT,
++    index_to_limit,
++    limit_to_index,
++)
++from .main_loop_limit import is_supported as _main_loop_limit_supported
+ from .settings_bridge import (
+     DEFAULT_INTEGRATE_INDIRECT_MODE,
+     DEFAULT_OVERRIDE_CAPTURE_INTEGRATOR,
+@@ -37,6 +44,16 @@ from .settings_bridge import (
+ )
+ 
+ 
++def _localized_label(text: str) -> str:
++    """Combo box items are not covered by the UI translation hook: translate them here when the
++    port's localisation extension is loaded (the stored setting is the index, never the text)."""
++    try:
++        from lightspeed.l10n.ui_hook import translated  # noqa: PLC0415 - optional (Linux port)
++    except ImportError:
++        return text
++    return translated(text)
++
++
+ # Linux: pending request to clear the DXVK pipeline (state) cache on the next start; applied by
+ # lightspeed.hydra.remix.core before HdRemix.so loads (stage 8).
+ SETTINGS_CLEAR_PIPELINE_CACHE = "/persistent/exts/lightspeed.hydra.remix/clearPipelineCacheOnNextStart"
+@@ -60,6 +77,8 @@ class HdRemixRendererPreferencePage(PreferenceBuilder):
+             "_override_capture_checkbox": None,
+             "_override_capture_sub": None,
+             "_pipeline_cache_status": None,
++            "_main_loop_combo": None,
++            "_main_loop_sub": None,
+         }
+         for attr, value in self.default_attr.items():
+             setattr(self, attr, value)
+@@ -114,6 +133,9 @@ class HdRemixRendererPreferencePage(PreferenceBuilder):
+             if sys.platform.startswith("linux"):
+                 with self.add_frame("Pipeline Cache"):
+                     self._build_pipeline_cache_row()
++            if _main_loop_limit_supported():
++                with self.add_frame("Interface Frame Rate"):
++                    self._build_main_loop_limit_row()
+         self._dlss_availability_subscription = self._settings.subscribe_to_node_change_events(
+             SETTINGS_DLSS_NEURAL_RENDERING_AVAILABLE, self._on_dlss_neural_rendering_availability_changed
+         )
+@@ -204,6 +226,38 @@ class HdRemixRendererPreferencePage(PreferenceBuilder):
+         if getattr(self, "_pipeline_cache_status", None) is not None:
+             self._pipeline_cache_status.text = PIPELINE_CACHE_PENDING
+ 
++    def _build_main_loop_limit_row(self) -> None:
++        """Linux: frame-rate limit of the Toolkit's main loop (applied at once, kept between starts)."""
++        self._main_loop_sub = None
++        self._main_loop_combo = None
++        with ui.VStack(spacing=4):
++            ui.Label(
++                "A lower limit saves energy and keeps memory use steady during long sessions; "
++                "a higher one makes the interface and the viewport feel smoother.",
++                style_type_name_override="Setting.Label",
++                word_wrap=True,
++            )
++            with ui.HStack(height=24):
++                ui.Label(
++                    "Frame Rate Limit",
++                    style_type_name_override="Setting.Label",
++                    width=ui.Percent(50),
++                    tooltip=(
++                        "How many times per second the Toolkit updates its interface and viewport.\n"
++                        "Takes effect immediately."
++                    ),
++                )
++                self._main_loop_combo = ui.ComboBox(
++                    limit_to_index(self._settings.get(SETTINGS_MAIN_LOOP_LIMIT)),
++                    *[_localized_label(label) for _, label in MAIN_LOOP_LIMIT_CHOICES],
++                )
++        self._main_loop_sub = self._main_loop_combo.model.get_item_value_model().subscribe_value_changed_fn(
++            self._on_main_loop_limit_changed
++        )
++
++    def _on_main_loop_limit_changed(self, value_model: ui.AbstractValueModel):
++        self._settings.set(SETTINGS_MAIN_LOOP_LIMIT, index_to_limit(value_model.as_int))
++
+     def _on_integrator_changed(self, value_model: ui.AbstractValueModel):
+         index = value_model.as_int
+         if not (0 <= index < len(INTEGRATE_INDIRECT_MODE_LABELS)):
+diff --git a/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/tests/__init__.py b/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/tests/__init__.py
+index 53f8a3e..bf59403 100644
+--- a/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/tests/__init__.py
++++ b/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/tests/__init__.py
+@@ -19,6 +19,7 @@ from .e2e.test_ui import TestHdRemixRendererE2E
+ from .unit.test_dlss_settings import TestDlssSettings
+ from .unit.test_dlss_settings_panel import TestDlssSettingsPanel
+ from .unit.test_extension import TestHdRemixRendererExtension
++from .unit.test_main_loop_limit import TestMainLoopLimit
+ from .unit.test_preferences import TestHdRemixRendererPreferencePage
+ from .unit.test_settings_bridge import TestHdRemixSettingsBridge
+ 
+@@ -27,6 +28,7 @@ __all__ = (
+     "TestDlssSettingsPanel",
+     "TestHdRemixRendererE2E",
+     "TestHdRemixRendererExtension",
++    "TestMainLoopLimit",
+     "TestHdRemixRendererPreferencePage",
+     "TestHdRemixSettingsBridge",
+ )
+diff --git a/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/tests/unit/test_main_loop_limit.py b/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/tests/unit/test_main_loop_limit.py
+new file mode 100644
+index 0000000..23c28dc
+--- /dev/null
++++ b/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/tests/unit/test_main_loop_limit.py
+@@ -0,0 +1,83 @@
++"""
++* SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
++* SPDX-License-Identifier: Apache-2.0
++*
++* Licensed under the Apache License, Version 2.0 (the "License");
++* you may not use this file except in compliance with the License.
++* You may obtain a copy of the License at
++*
++* https://www.apache.org/licenses/LICENSE-2.0
++*
++* Unless required by applicable law or agreed to in writing, software
++* distributed under the License is distributed on an "AS IS" BASIS,
++* WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++* See the License for the specific language governing permissions and
++* limitations under the License.
++"""
++
++import sys
++from unittest.mock import patch
++
++import carb.settings
++import lightspeed.hdremix.renderer_settings.main_loop_limit as _mll
++from omni.kit.test import AsyncTestCase
++
++
++class TestMainLoopLimit(AsyncTestCase):
++    """Linux main-loop frame-rate limit: value mapping and what reaches Kit's run-loop settings."""
++
++    async def setUp(self):
++        self._settings = carb.settings.get_settings()
++        self._saved = {k: self._settings.get(k) for k in
++                       (_mll.SETTINGS_MAIN_LOOP_LIMIT, _mll.KIT_RATE_LIMIT_ENABLED, _mll.KIT_RATE_LIMIT_FREQUENCY)}
++
++    async def tearDown(self):
++        for key, value in self._saved.items():
++            if value is None:
++                self._settings.destroy_item(key)
++            else:
++                self._settings.set(key, value)
++        _mll.apply_main_loop_limit(self._settings)
++
++    async def test_choices_and_default(self):
++        self.assertEqual([v for v, _ in _mll.MAIN_LOOP_LIMIT_CHOICES], [30, 60, 120, 0])
++        self.assertEqual(_mll.DEFAULT_MAIN_LOOP_LIMIT, 60)
++        self.assertEqual(_mll.coerce_limit("abc"), 60)
++        self.assertEqual(_mll.coerce_limit(45), 60)
++        self.assertEqual(_mll.coerce_limit(0), 0)
++        for index, (value, _label) in enumerate(_mll.MAIN_LOOP_LIMIT_CHOICES):
++            self.assertEqual(_mll.limit_to_index(value), index)
++            self.assertEqual(_mll.index_to_limit(index), value)
++        self.assertEqual(_mll.index_to_limit(99), 60)
++
++    async def test_apply_writes_kit_run_loop_settings(self):
++        with patch.object(sys, "platform", "linux"):
++            for value, enabled in ((30, True), (60, True), (120, True)):
++                self.assertEqual(_mll.apply_main_loop_limit(self._settings, value), value)
++                self.assertEqual(self._settings.get(_mll.KIT_RATE_LIMIT_ENABLED), enabled)
++                self.assertEqual(self._settings.get(_mll.KIT_RATE_LIMIT_FREQUENCY), value)
++            self.assertEqual(_mll.apply_main_loop_limit(self._settings, 0), 0)
++            self.assertFalse(self._settings.get(_mll.KIT_RATE_LIMIT_ENABLED))
++
++    async def test_other_platforms_untouched(self):
++        self._settings.set(_mll.KIT_RATE_LIMIT_ENABLED, True)
++        self._settings.set(_mll.KIT_RATE_LIMIT_FREQUENCY, 120)
++        with patch.object(sys, "platform", "win32"):
++            self.assertIsNone(_mll.apply_main_loop_limit(self._settings, 30))
++            limiter = _mll.MainLoopLimiter()
++            limiter.start()
++            limiter.stop()
++        self.assertTrue(self._settings.get(_mll.KIT_RATE_LIMIT_ENABLED))
++        self.assertEqual(self._settings.get(_mll.KIT_RATE_LIMIT_FREQUENCY), 120)
++
++    async def test_limiter_follows_the_preference(self):
++        with patch.object(sys, "platform", "linux"):
++            limiter = _mll.MainLoopLimiter()
++            limiter.start()
++            try:
++                self._settings.set(_mll.SETTINGS_MAIN_LOOP_LIMIT, 30)
++                self.assertEqual(self._settings.get(_mll.KIT_RATE_LIMIT_FREQUENCY), 30)
++                self._settings.set(_mll.SETTINGS_MAIN_LOOP_LIMIT, 0)
++                self.assertFalse(self._settings.get(_mll.KIT_RATE_LIMIT_ENABLED))
++            finally:
++                limiter.stop()
+diff --git a/source/extensions/lightspeed.l10n/data/l10n/en.json b/source/extensions/lightspeed.l10n/data/l10n/en.json
+index e4043c1..a1005a9 100644
+--- a/source/extensions/lightspeed.l10n/data/l10n/en.json
++++ b/source/extensions/lightspeed.l10n/data/l10n/en.json
+@@ -334,6 +334,12 @@
+       ],
+       "count": 1
+     },
++    "A lower limit saves energy and keeps memory use steady during long sessions; a higher one makes the interface and the viewport feel smoother.": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/preferences.py"
++      ],
++      "count": 1
++    },
+     "A nickname cannot be assigned to this item": {
+       "files": [
+         "sources/toolkit-remix/source/extensions/lightspeed.trex.stage_manager.plugin.widget.usd/lightspeed/trex/stage_manager/plugin/widget/usd/action_nickname_toggle.py"
+@@ -3825,6 +3831,12 @@
+       ],
+       "count": 1
+     },
++    "Frame Rate Limit": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/preferences.py"
++      ],
++      "count": 1
++    },
+     "Frame instance in the viewport": {
+       "files": [
+         "sources/toolkit-remix/source/extensions/lightspeed.trex.selection_tree.widget/lightspeed/trex/selection_tree/widget/selection_tree/delegate.py"
+@@ -4108,6 +4120,12 @@
+       ],
+       "count": 1
+     },
++    "How many times per second the Toolkit updates its interface and viewport.\nTakes effect immediately.": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/preferences.py"
++      ],
++      "count": 1
++    },
+     "How the HdRemix renderer shares its Vulkan image with the Kit viewport: Auto uses Vulkan/GL external memory when available and falls back to CPU readback; GPU requires GPU image sharing; CPU forces CPU readback.": {
+       "files": [
+         "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/ai_settings.py"
+@@ -4265,6 +4283,12 @@
+       ],
+       "count": 1
+     },
++    "Interface Frame Rate": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/preferences.py"
++      ],
++      "count": 1
++    },
+     "Invalid Project Dependencies": {
+       "files": [
+         "sources/toolkit-remix/source/extensions/lightspeed.trex.utils.widget/lightspeed/trex/utils/widget/invalid_deps_dialog.py"
+diff --git a/source/extensions/lightspeed.l10n/data/l10n/pl.json b/source/extensions/lightspeed.l10n/data/l10n/pl.json
+index 93b8083..d6221a7 100644
+--- a/source/extensions/lightspeed.l10n/data/l10n/pl.json
++++ b/source/extensions/lightspeed.l10n/data/l10n/pl.json
+@@ -126,12 +126,15 @@
+     ".. Minimize Node - Only show connected ports.": " .. Zminimalizuj węzeł — pokazuj tylko podłączone porty.",
+     "... Expand Node - Full node display.": "... Rozwiń węzeł — pełny widok węzła.",
+     "1. Open Chrome -> 'chrome://tracing' -> drag unzipped trace (json file)": "1. Otwórz Chrome → „chrome://tracing” → przeciągnij rozpakowany ślad (plik JSON)",
++    "120 Hz": "120 Hz",
+     "2. Tracy (Button)": "2. Tracy (przycisk)",
+     "2x (1 interpolated)": "2x (1 interpolowana)",
++    "30 Hz": "30 Hz",
+     "3D UI Framework": "Framework interfejsu 3D",
+     "3x (2 interpolated)": "3x (2 interpolowane)",
+     "4x (3 interpolated)": "4x (3 interpolowane)",
+     "5x (4 interpolated)": "5x (4 interpolowane)",
++    "60 Hz (default)": "60 Hz (domyślnie)",
+     "6x (5 interpolated)": "6x (5 interpolowanych)",
+     "7x (6 interpolated)": "7x (6 interpolowanych)",
+     "<stderr>": "<stderr>",
+@@ -152,6 +155,7 @@
+     "A label widget to show highlight word.": "Etykieta wyróżniająca wyszukiwane słowo.",
+     "A low level audio plugin for Omniverse applications": "Niskopoziomowa wtyczka audio dla aplikacji Omniverse",
+     "A low level windowing and input plugins for Omniverse applications": "Niskopoziomowe wtyczki okien i danych wejściowych dla aplikacji Omniverse",
++    "A lower limit saves energy and keeps memory use steady during long sessions; a higher one makes the interface and the viewport feel smoother.": "Niższy limit oszczędza energię i utrzymuje stałe zużycie pamięci podczas długiej pracy; wyższy sprawia, że interfejs i viewport działają płynniej.",
+     "A nickname cannot be assigned to this item": "Nie można przypisać pseudonimu do tego elementu",
+     "A option button widget includes a popup window to show options.": "Przycisk opcji z okienkiem wyboru ustawień.",
+     "A page used to select a project to open": "Strona wyboru projektu do otwarcia",
+@@ -804,6 +808,7 @@
+     "Focus": "Wyśrodkuj",
+     "For OmniGraph instancing: Set the target to be the prim which is the target of instancing ({})": "Dla instancjonowania OmniGraph: ustaw cel na prim będący celem instancjonowania ({})",
+     "Form Dialog": "Okno formularza",
++    "Frame Rate Limit": "Limit klatek na sekundę",
+     "Frame Selected": "Dopasuj widok do zaznaczenia",
+     "Frame instance in the viewport": "Dopasuj instancję w widoku 3D",
+     "Free Rotation Type": "Typ swobodnego obrotu",
+@@ -863,6 +868,7 @@
+     "High Quality": "Wysoka jakość",
+     "Highlight widgets": "Podświetl widżety",
+     "Hotkey Core APIs": "Podstawowe API skrótów klawiszowych",
++    "How many times per second the Toolkit updates its interface and viewport.\nTakes effect immediately.": "Ile razy na sekundę Toolkit odświeża interfejs i viewport.\nZmiana działa od razu.",
+     "How the HdRemix renderer shares its Vulkan image with the Kit viewport: Auto uses Vulkan/GL external memory when available and falls back to CPU readback; GPU requires GPU image sharing; CPU forces CPU readback.": "Sposób współdzielenia obrazu Vulkan renderera HdRemix z viewportem Kitu: Automatyczny używa zewnętrznej pamięci Vulkan/GL, gdy jest dostępna, i przechodzi na odczyt zwrotny CPU; GPU wymaga współdzielenia obrazu GPU; CPU wymusza odczyt zwrotny CPU.",
+     "Hydra Scene Delegates": "Delegaty scen Hydry",
+     "Hydra USDRT Scene Delegates": "Delegaty sceny Hydra dla USDRT",
+@@ -894,6 +900,7 @@
+     "Integrate Indirect Illumination Mode": "Tryb integracji oświetlenia pośredniego",
+     "Intel XeSS": "Intel XeSS",
+     "Intel XeSS ships Windows binaries only. The XeSS slot runs an own temporal upscaler with the same inputs and presets; it is not XeSS and uses no neural network.": "Intel XeSS jest dostępny tylko jako biblioteki dla Windows. W miejscu XeSS działa własny skaler czasowy z tymi samymi danymi wejściowymi i presetami; to nie jest XeSS i nie korzysta z sieci neuronowej.",
++    "Interface Frame Rate": "Częstotliwość odświeżania interfejsu",
+     "Invalid Layer": "Nieprawidłowa warstwa",
+     "Invalid Project Dependencies": "Nieprawidłowe zależności projektu",
+     "Invalid Selected Project": "Nieprawidłowy wybrany projekt",
+@@ -1877,6 +1884,7 @@
+     "Undoing this action will change the loaded capture.\n\nDo you want to load the previous capture?": "Cofnięcie tego działania zmieni wczytane przechwycenie.\n\nWczytać poprzednie przechwycenie?",
+     "Unknown": "Nieznane",
+     "Unknown token '='": "Nieznany token „=”",
++    "Unlimited": "Bez ograniczenia",
+     "Unlock": "Odblokuj",
+     "Unlock the layer": "Odblokuj warstwę",
+     "Unmute": "Wyłącz wyciszenie",

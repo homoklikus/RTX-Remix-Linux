@@ -1,0 +1,110 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RTX Remix Linux port <port@localhost>
+Date: Tue, 22 Dec 2026 22:44:35 +0100
+Subject: [PATCH 28/28] l10n: Device Pool preference strings (en catalog,
+ Polish)
+
+---
+ .../lightspeed.l10n/data/l10n/en.json         | 30 +++++++++++++++++++
+ .../lightspeed.l10n/data/l10n/pl.json         |  5 ++++
+ 2 files changed, 35 insertions(+)
+
+diff --git a/source/extensions/lightspeed.l10n/data/l10n/en.json b/source/extensions/lightspeed.l10n/data/l10n/en.json
+index a1005a9..24192f8 100644
+--- a/source/extensions/lightspeed.l10n/data/l10n/en.json
++++ b/source/extensions/lightspeed.l10n/data/l10n/en.json
+@@ -2568,6 +2568,12 @@
+       ],
+       "count": 1
+     },
++    "Device Pool": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/preferences.py"
++      ],
++      "count": 1
++    },
+     "Directory:": {
+       "files": [
+         "sources/toolkit-remix/source/extensions/omni.flux.asset_importer.widget/omni/flux/asset_importer/widget/scan_folder/dialog.py"
+@@ -7466,6 +7472,12 @@
+       ],
+       "count": 1
+     },
++    "Reuse the Vulkan Device": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/preferences.py"
++      ],
++      "count": 1
++    },
+     "Reveal in File Explorer": {
+       "files": [
+         "sources/toolkit-remix/source/extensions/omni.flux.layer_tree.usd.widget/omni/flux/layer_tree/usd/widget/layer_tree/delegate.py"
+@@ -8344,6 +8356,18 @@
+       ],
+       "count": 1
+     },
++    "Takes effect after the Toolkit is restarted.": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/preferences.py"
++      ],
++      "count": 1
++    },
++    "Takes effect after the Toolkit is restarted.\nThe RTX_HDREMIX_DEVICE_POOL environment variable overrides this setting.": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/preferences.py"
++      ],
++      "count": 1
++    },
+     "Tangents unlocked — click to lock.": {
+       "files": [
+         "sources/toolkit-remix/source/extensions/omni.flux.curve_editor.widget/omni/flux/curve_editor/widget/toolbar.py"
+@@ -8603,6 +8627,12 @@
+       ],
+       "count": 1
+     },
++    "The viewport keeps its Vulkan device when a project is closed and uses it for the next one. Projects open faster and the driver does not lose memory on every reopen.": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/preferences.py"
++      ],
++      "count": 1
++    },
+     "The widget generates project configuration that's then fed to the core to setup a project": {
+       "files": [
+         "sources/toolkit-remix/source/extensions/lightspeed.trex.project_wizard.window/config/extension.toml"
+diff --git a/source/extensions/lightspeed.l10n/data/l10n/pl.json b/source/extensions/lightspeed.l10n/data/l10n/pl.json
+index d6221a7..bcd8799 100644
+--- a/source/extensions/lightspeed.l10n/data/l10n/pl.json
++++ b/source/extensions/lightspeed.l10n/data/l10n/pl.json
+@@ -577,6 +577,7 @@
+     "Details": "Szczegóły",
+     "Dev app that regroups all extensions shared between all NVIDIA RTX Remix experiences": "Aplikacja deweloperska grupująca wszystkie rozszerzenia wspólne dla środowisk NVIDIA RTX Remix",
+     "Device Authentication": "Uwierzytelnianie urządzenia",
++    "Device Pool": "Pula urządzeń",
+     "Directory": "Katalog",
+     "Directory:": "Katalog:",
+     "Disable All": "Wyłącz wszystko",
+@@ -1517,6 +1518,7 @@
+     "Retry": "Ponów",
+     "Retry Packaging": "Ponów pakowanie",
+     "Return to Home": "Wróć do ekranu startowego",
++    "Reuse the Vulkan Device": "Używaj ponownie urządzenia Vulkan",
+     "Reveal in File Explorer": "Pokaż w menedżerze plików",
+     "Revert all modifications": "Wycofaj wszystkie zmiany",
+     "Revert to mapping in USD stage": "Przywróć przypisanie ze sceny USD",
+@@ -1691,6 +1693,8 @@
+     "Tags assigned to the selected Prims.\n\nWhen multiple prims are selected, this tree will only contain the tags that are assigned to every prim in the selection.\n\nDrag the desired tags to the \"Available Tags\" list to unassign them from the selected Prims.": "Znaczniki przypisane do wybranych primów.\n\nPrzy zaznaczeniu wielu primów drzewo zawiera tylko znaczniki przypisane do każdego z nich.\n\nPrzeciągnij wybrane znaczniki do listy „Dostępne znaczniki”, aby je odpiąć.",
+     "Tags available to be assigned to the selected Prims.\n\nDrag the desired tags to the \"Assigned Tags\" list to assign them to the selected Prims.": "Znaczniki dostępne do przypisania wybranym primom.\n\nPrzeciągnij wybrane znaczniki do listy „Przypisane znaczniki”, aby je przypisać.",
+     "Tags for {} type": "Znaczniki typu {}",
++    "Takes effect after the Toolkit is restarted.": "Działa po ponownym uruchomieniu Toolkitu.",
++    "Takes effect after the Toolkit is restarted.\nThe RTX_HDREMIX_DEVICE_POOL environment variable overrides this setting.": "Działa po ponownym uruchomieniu Toolkitu.\nZmienna środowiskowa RTX_HDREMIX_DEVICE_POOL ma pierwszeństwo przed tym ustawieniem.",
+     "Tangents unlocked — click to lock.": "Styczne odblokowane — kliknij, aby zablokować.",
+     "Teleport selected prims to the center of the viewport. Use {} to teleport under the mouse cursor.": "Przenieś wybrane primy do środka widoku 3D. Użyj {}, aby przenieść pod kursor.",
+     "Temporal Upscaler (Linux)": "Skaler czasowy (Linux)",
+@@ -1743,6 +1747,7 @@
+     "The selected project does not exist at the given location.": "Wybrany projekt nie istnieje we wskazanym miejscu.",
+     "The selected project is invalid. Please check the project details.": "Wybrany projekt jest nieprawidłowy. Sprawdź szczegóły projektu.",
+     "The selected project was not setup correctly for this environment.": "Wybrany projekt nie został poprawnie skonfigurowany dla tego środowiska.",
++    "The viewport keeps its Vulkan device when a project is closed and uses it for the next one. Projects open faster and the driver does not lose memory on every reopen.": "Viewport zachowuje urządzenie Vulkan po zamknięciu projektu i używa go dla następnego. Projekty otwierają się szybciej, a sterownik nie traci pamięci przy każdym ponownym otwarciu.",
+     "The widget generates project configuration that's then fed to the core to setup a project": "Widżet generuje konfigurację projektu przekazywaną do rdzenia w celu jego utworzenia",
+     "The widget plugin responsible for displaying and setting feature flags": "Wtyczka widżetu do wyświetlania i ustawiania flag funkcji",
+     "The widget plugin responsible for orchestrating the Stage Manager": "Wtyczka widżetu koordynująca menedżer sceny",

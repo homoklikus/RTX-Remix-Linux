@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Sun, 20 Dec 2026 16:53:00 +0100
-Subject: [PATCH 82/82] Linux HdRemix: device pool (RTX_HDREMIX_DEVICE_POOL=1,
+Subject: [PATCH 82/87] Linux HdRemix: device pool (RTX_HDREMIX_DEVICE_POOL=1,
  opt-in, stage 8)
 
 A destroyed render delegate hands its Vulkan device, RTX context and

@@ -1,0 +1,205 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RTX Remix Linux port <port@localhost>
+Date: Tue, 22 Dec 2026 14:29:36 +0100
+Subject: [PATCH 27/28] Linux: Device Pool preference (Preferences > HdRemix
+ Renderer), persistent, applied at the next start; environment variable still
+ wins
+
+---
+ .../config/extension.toml                     |  2 +-
+ .../docs/CHANGELOG.md                         |  4 ++
+ .../hdremix/renderer_settings/preferences.py  | 44 +++++++++++++++++++
+ .../tests/unit/test_preferences.py            | 20 +++++++++
+ .../config/extension.toml                     |  2 +-
+ .../docs/CHANGELOG.md                         |  4 ++
+ .../lightspeed/hydra/remix/core/extension.py  |  8 +++-
+ 7 files changed, 81 insertions(+), 3 deletions(-)
+
+diff --git a/source/extensions/lightspeed.hdremix.renderer_settings/config/extension.toml b/source/extensions/lightspeed.hdremix.renderer_settings/config/extension.toml
+index 2451b62..93f1edc 100644
+--- a/source/extensions/lightspeed.hdremix.renderer_settings/config/extension.toml
++++ b/source/extensions/lightspeed.hdremix.renderer_settings/config/extension.toml
+@@ -1,6 +1,6 @@
+ [package]
+ kit_sdk_version = "110.*"
+-version = "1.0.6"
++version = "1.0.7"
+ authors = ["nvidia"]
+ repository = "https://gitlab-master.nvidia.com/lightspeedrtx/lightspeed-kit"
+ changelog = "docs/CHANGELOG.md"
+diff --git a/source/extensions/lightspeed.hdremix.renderer_settings/docs/CHANGELOG.md b/source/extensions/lightspeed.hdremix.renderer_settings/docs/CHANGELOG.md
+index d98110e..97decec 100644
+--- a/source/extensions/lightspeed.hdremix.renderer_settings/docs/CHANGELOG.md
++++ b/source/extensions/lightspeed.hdremix.renderer_settings/docs/CHANGELOG.md
+@@ -2,6 +2,10 @@
+ 
+ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
+ 
++## [1.0.7]
++### Added
++- Linux: **Device Pool** preference ("Reuse the Vulkan Device", on by default), stored persistently and applied at the next start.
++
+ ## [1.0.6]
+ ### Added
+ - Linux: **Interface Frame Rate** preference (30 Hz, 60 Hz default, 120 Hz, Unlimited) limiting Kit's main loop; applied immediately. Windows is unchanged.
+diff --git a/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/preferences.py b/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/preferences.py
+index 59d2aa7..95e6d7c 100644
+--- a/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/preferences.py
++++ b/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/preferences.py
+@@ -57,6 +57,10 @@ def _localized_label(text: str) -> str:
+ # Linux: pending request to clear the DXVK pipeline (state) cache on the next start; applied by
+ # lightspeed.hydra.remix.core before HdRemix.so loads (stage 8).
+ SETTINGS_CLEAR_PIPELINE_CACHE = "/persistent/exts/lightspeed.hydra.remix/clearPipelineCacheOnNextStart"
++# Linux (stage 9): the user's choice for the HdRemix device pool. Read by lightspeed.hydra.remix.core
++# before HdRemix.so creates its first device, so a change applies after a restart.
++SETTINGS_DEVICE_POOL = "/persistent/exts/lightspeed.hydra.remix/devicePool"
++DEVICE_POOL_DEFAULT = True
+ PIPELINE_CACHE_PENDING = "The pipeline cache will be cleared on the next start."
+ PIPELINE_CACHE_IDLE = "No request pending."
+ 
+@@ -79,6 +83,8 @@ class HdRemixRendererPreferencePage(PreferenceBuilder):
+             "_pipeline_cache_status": None,
+             "_main_loop_combo": None,
+             "_main_loop_sub": None,
++            "_device_pool_checkbox": None,
++            "_device_pool_sub": None,
+         }
+         for attr, value in self.default_attr.items():
+             setattr(self, attr, value)
+@@ -136,6 +142,9 @@ class HdRemixRendererPreferencePage(PreferenceBuilder):
+             if _main_loop_limit_supported():
+                 with self.add_frame("Interface Frame Rate"):
+                     self._build_main_loop_limit_row()
++            if sys.platform.startswith("linux"):
++                with self.add_frame("Device Pool"):
++                    self._build_device_pool_row()
+         self._dlss_availability_subscription = self._settings.subscribe_to_node_change_events(
+             SETTINGS_DLSS_NEURAL_RENDERING_AVAILABLE, self._on_dlss_neural_rendering_availability_changed
+         )
+@@ -226,6 +235,41 @@ class HdRemixRendererPreferencePage(PreferenceBuilder):
+         if getattr(self, "_pipeline_cache_status", None) is not None:
+             self._pipeline_cache_status.text = PIPELINE_CACHE_PENDING
+ 
++    def _device_pool_enabled(self) -> bool:
++        value = self._settings.get(SETTINGS_DEVICE_POOL)
++        return DEVICE_POOL_DEFAULT if value is None else bool(value)
++
++    def _build_device_pool_row(self) -> None:
++        """Linux: keep one Vulkan device for all projects of a session (applied at the next start)."""
++        with ui.VStack(spacing=4):
++            ui.Label(
++                "The viewport keeps its Vulkan device when a project is closed and uses it for the next "
++                "one. Projects open faster and the driver does not lose memory on every reopen.",
++                style_type_name_override="Setting.Label",
++                word_wrap=True,
++            )
++            with ui.HStack(height=24):
++                ui.Label(
++                    "Reuse the Vulkan Device",
++                    style_type_name_override="Setting.Label",
++                    width=ui.Percent(50),
++                    tooltip="Takes effect after the Toolkit is restarted.\n"
++                    "The RTX_HDREMIX_DEVICE_POOL environment variable overrides this setting.",
++                )
++                self._device_pool_checkbox = ui.CheckBox(width=20)
++                self._device_pool_checkbox.model.set_value(self._device_pool_enabled())
++            ui.Label(
++                "Takes effect after the Toolkit is restarted.",
++                style_type_name_override="Setting.Label",
++                word_wrap=True,
++            )
++        self._device_pool_sub = self._device_pool_checkbox.model.subscribe_value_changed_fn(
++            self._on_device_pool_changed
++        )
++
++    def _on_device_pool_changed(self, model) -> None:
++        self._settings.set(SETTINGS_DEVICE_POOL, bool(model.as_bool))
++
+     def _build_main_loop_limit_row(self) -> None:
+         """Linux: frame-rate limit of the Toolkit's main loop (applied at once, kept between starts)."""
+         self._main_loop_sub = None
+diff --git a/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/tests/unit/test_preferences.py b/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/tests/unit/test_preferences.py
+index 9b4996a..7729ff4 100644
+--- a/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/tests/unit/test_preferences.py
++++ b/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/tests/unit/test_preferences.py
+@@ -91,6 +91,26 @@ class TestHdRemixRendererPreferencePage(AsyncTestCase):
+             )
+             page.destroy()
+ 
++    def test_device_pool_default_and_change(self):
++        # Linux device pool preference: on when nothing is stored, the checkbox callback stores the choice.
++        settings = carb.settings.get_settings()
++        original = settings.get(_preferences.SETTINGS_DEVICE_POOL)
++        settings.destroy_item(_preferences.SETTINGS_DEVICE_POOL)
++        try:
++            page = HdRemixRendererPreferencePage()
++            self.assertTrue(page._device_pool_enabled())
++            model = MagicMock()
++            model.as_bool = False
++            page._on_device_pool_changed(model)
++            self.assertIs(settings.get(_preferences.SETTINGS_DEVICE_POOL), False)
++            self.assertFalse(page._device_pool_enabled())
++            page.destroy()
++        finally:
++            if original is None:
++                settings.destroy_item(_preferences.SETTINGS_DEVICE_POOL)
++            else:
++                settings.set(_preferences.SETTINGS_DEVICE_POOL, original)
++
+     def test_on_integrator_changed_writes_setting(self):
+         # The callback is the contract between the ComboBox model and persistent state;
+         # exercise it directly so we don't need a live UI to validate the wiring.
+diff --git a/source/extensions/lightspeed.hydra.remix.core/config/extension.toml b/source/extensions/lightspeed.hydra.remix.core/config/extension.toml
+index 4012338..ec8f933 100644
+--- a/source/extensions/lightspeed.hydra.remix.core/config/extension.toml
++++ b/source/extensions/lightspeed.hydra.remix.core/config/extension.toml
+@@ -1,7 +1,7 @@
+ [package]
+ kit_sdk_version = "110.*"
+ # Semantic Versionning is used: https://semver.org/
+-version = "0.8.5"
++version = "0.8.6"
+ 
+ # Lists people or organizations that are considered the "authors" of the package.
+ authors = ["Alex Dunn <adunn@nvidia.com>"]
+diff --git a/source/extensions/lightspeed.hydra.remix.core/docs/CHANGELOG.md b/source/extensions/lightspeed.hydra.remix.core/docs/CHANGELOG.md
+index c235d32..7285cac 100644
+--- a/source/extensions/lightspeed.hydra.remix.core/docs/CHANGELOG.md
++++ b/source/extensions/lightspeed.hydra.remix.core/docs/CHANGELOG.md
+@@ -1,6 +1,10 @@
+ # Changelog
+ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
+ 
++## [0.8.6]
++### Changed
++- Linux: the device pool follows the persistent user preference when it is set; the environment variable still wins.
++
+ ## [0.8.4]
+ ### Added
+ - Exposed process-local Remix extern readiness and native DLSS Neural Rendering capability state to dependent Toolkit extensions without initiating renderer support polling.
+diff --git a/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/extension.py b/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/extension.py
+index 0960512..9238bee 100644
+--- a/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/extension.py
++++ b/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/extension.py
+@@ -45,6 +45,9 @@ COMPILE_SAFETY_VALUES = ("always", "startup", "off")
+ # Stage 9: HdRemix device pool (one Vulkan device reused across stages/projects), on by default.
+ DEVICE_POOL_ENV_VAR = "RTX_HDREMIX_DEVICE_POOL"
+ DEVICE_POOL_SETTING = "/exts/lightspeed.hydra.remix/devicePool"
++# The user's choice from Preferences > HdRemix Renderer > Device Pool (stage 9); wins over the
++# extension default above, loses to the environment variable.
++DEVICE_POOL_USER_SETTING = "/persistent/exts/lightspeed.hydra.remix/devicePool"
+ # Stage 8: "Clear Pipeline Cache on Next Start" (Edit > Preferences > HdRemix Renderer). The request
+ # is stored persistently and applied here, before HdRemix.so creates its first device: the runtime
+ # moves the DXVK state cache aside once per process (DXVK_STATE_CACHE_RESET=1).
+@@ -338,7 +341,10 @@ class HdRemixFinalizer(omni.ext.IExt):
+         if os.environ.get(DEVICE_POOL_ENV_VAR):
+             carb.log_info(f"[lightspeed.hydra.remix.core] Device pool from the environment: {os.environ[DEVICE_POOL_ENV_VAR]}")
+             return
+-        value = carb.settings.get_settings().get(DEVICE_POOL_SETTING)
++        settings = carb.settings.get_settings()
++        value = settings.get(DEVICE_POOL_USER_SETTING)
++        if value is None:
++            value = settings.get(DEVICE_POOL_SETTING)
+         enabled = True if value is None else bool(value)
+         os.environ[DEVICE_POOL_ENV_VAR] = "1" if enabled else "0"
+         carb.log_info(f"[lightspeed.hydra.remix.core] Device pool: {'on' if enabled else 'off'}")

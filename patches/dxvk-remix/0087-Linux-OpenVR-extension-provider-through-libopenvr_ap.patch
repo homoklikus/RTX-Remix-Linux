@@ -1,0 +1,211 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Tue, 22 Dec 2026 14:06:30 +0100
+Subject: [PATCH 87/87] Linux: OpenVR extension provider through
+ libopenvr_api.so (SteamVR or OpenComposite), active when the application
+ loaded OpenVR or RTX_OPENVR_API names the library; remixapi_Startup opens the
+ runtime log
+
+---
+ src/dxvk/dxvk_instance.cpp            |  8 +++-
+ src/dxvk/dxvk_openvr.cpp              | 54 ++++++++++++++++++++++++++-
+ src/dxvk/rtx_render/rtx_remix_api.cpp |  7 ++++
+ 3 files changed, 66 insertions(+), 3 deletions(-)
+
+diff --git a/src/dxvk/dxvk_instance.cpp b/src/dxvk/dxvk_instance.cpp
+index 352c7c86..3510ca35 100644
+--- a/src/dxvk/dxvk_instance.cpp
++++ b/src/dxvk/dxvk_instance.cpp
+@@ -538,9 +538,13 @@ namespace dxvk {
+ #ifdef _WIN32
+     m_extProviders.push_back(&VrInstance::s_instance);
+     m_extProviders.push_back(&DxvkXrProvider::s_instance);
+-#elif defined(DXVK_OPENXR_LINUX)
+-    // Linux: OpenXR loader queried directly (dxvk_openxr_linux.cpp); OpenVR has no native path.
++#else
++    // Linux: OpenVR through libopenvr_api.so (SteamVR or OpenComposite, stage 9) and the
++    // OpenXR loader queried directly (dxvk_openxr_linux.cpp).
++    m_extProviders.push_back(&VrInstance::s_instance);
++#if defined(DXVK_OPENXR_LINUX)
+     m_extProviders.push_back(&DxvkXrProvider::s_instance);
++#endif
+ #endif
+ 
+     // NV-DXVK start: RTXIO
+diff --git a/src/dxvk/dxvk_openvr.cpp b/src/dxvk/dxvk_openvr.cpp
+index 48b0dea9..6210b8cf 100644
+--- a/src/dxvk/dxvk_openvr.cpp
++++ b/src/dxvk/dxvk_openvr.cpp
+@@ -7,6 +7,16 @@
+ 
+ #include <openvr/openvr.hpp>
+ 
++#ifndef _WIN32
++// NV-DXVK start: Linux port, stage 9. The OpenVR client library is the Linux build of
++// libopenvr_api.so (Valve, BSD-3-Clause); the runtime behind it is whatever its
++// openvrpaths.vrpath or VR_OVERRIDE names: SteamVR, or OpenComposite on top of OpenXR.
++// As on Windows the provider is active only when the process has the OpenVR client loaded
++// already (an OpenVR application) or when RTX_OPENVR_API names the library to open.
++// There is no Wine registry hand-off (Software\Wine\VR) on a native process.
++#include <dlfcn.h>
++#endif
++
+ using VR_InitInternalProc        = vr::IVRSystem* (VR_CALLTYPE *)(vr::EVRInitError*, vr::EVRApplicationType);
+ using VR_ShutdownInternalProc    = void  (VR_CALLTYPE *)();
+ using VR_GetGenericInterfaceProc = void* (VR_CALLTYPE *)(const char*, vr::EVRInitError*);
+@@ -55,6 +65,7 @@ namespace dxvk {
+     if (m_no_vr || m_initializedDevExt)
+         return;
+ 
++#ifdef _WIN32
+     if (!m_vr_key)
+     {
+         LSTATUS status;
+@@ -62,6 +73,7 @@ namespace dxvk {
+         if ((status = RegOpenKeyExA(HKEY_CURRENT_USER, "Software\\Wine\\VR", 0, KEY_READ, &m_vr_key)))
+             Logger::info(str::format("OpenVR: could not open registry key, status ", status));
+     }
++#endif
+ 
+     if (!m_vr_key && !m_compositor)
+       m_compositor = this->getCompositor();
+@@ -90,6 +102,9 @@ namespace dxvk {
+   }
+ 
+   bool VrInstance::waitVrKeyReady() const {
++#ifndef _WIN32
++    return false;  // no registry hand-off on Linux
++#else
+     DWORD type, value, wait_status, size;
+     LSTATUS status;
+     HANDLE event;
+@@ -138,12 +153,14 @@ namespace dxvk {
+   done:
+     CloseHandle(event);
+     return value == 1;
++#endif
+   }
+ 
+   DxvkNameSet VrInstance::queryInstanceExtensions() const {
+     std::vector<char> extensionList;
+     DWORD len;
+ 
++#ifdef _WIN32
+     if (m_vr_key)
+     {
+         LSTATUS status;
+@@ -166,6 +183,7 @@ namespace dxvk {
+         }
+     }
+     else
++#endif
+     {
+         len = m_compositor->GetVulkanInstanceExtensionsRequired(nullptr, 0);
+         extensionList.resize(len);
+@@ -179,6 +197,7 @@ namespace dxvk {
+     std::vector<char> extensionList;
+     DWORD len;
+ 
++#ifdef _WIN32
+     if (m_vr_key)
+     {
+         LSTATUS status;
+@@ -203,6 +222,7 @@ namespace dxvk {
+         }
+     }
+     else
++#endif
+     {
+         len = m_compositor->GetVulkanDeviceExtensionsRequired(adapter->handle(), nullptr, 0);
+         extensionList.resize(len);
+@@ -267,7 +287,7 @@ namespace dxvk {
+       m_initializedOpenVr = error == vr::VRInitError_None;
+ 
+       if (error != vr::VRInitError_None) {
+-        Logger::warn("OpenVR: Failed to initialize OpenVR");
++        Logger::warn(str::format("OpenVR: Failed to initialize OpenVR (EVRInitError ", int(error), ")"));
+         return nullptr;
+       }
+ 
+@@ -287,11 +307,13 @@ namespace dxvk {
+ 
+ 
+   void VrInstance::shutdown() {
++#ifdef _WIN32
+     if (m_vr_key)
+     {
+         RegCloseKey(m_vr_key);
+         m_vr_key = nullptr;
+     }
++#endif
+ 
+     if (m_initializedOpenVr)
+       g_vrFunctions.shutdownInternal();
+@@ -304,6 +326,7 @@ namespace dxvk {
+   }
+ 
+ 
++#ifdef _WIN32
+   HMODULE VrInstance::loadLibrary() {
+     HMODULE handle = nullptr;
+     if (!(handle = ::GetModuleHandle("openvr_api.dll"))) {
+@@ -323,5 +346,34 @@ namespace dxvk {
+     return reinterpret_cast<void*>(
+       ::GetProcAddress(m_ovrApi, sym));
+   }
++#else
++  HMODULE VrInstance::loadLibrary() {
++    // Already loaded by the application: use it, do not take a reference of our own.
++    HMODULE handle = ::dlopen("libopenvr_api.so", RTLD_NOW | RTLD_NOLOAD);
++    if (handle) {
++      ::dlclose(handle);  // RTLD_NOLOAD took a reference; the application keeps its own
++      Logger::info("OpenVR: using the client library loaded by the application");
++      return handle;
++    }
++    const std::string path = env::getEnvVar("RTX_OPENVR_API");
++    if (!path.empty()) {
++      handle = ::dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
++      if (!handle)
++        Logger::warn(str::format("OpenVR: could not open ", path, ": ", ::dlerror()));
++      m_loadedOvrApi = handle != nullptr;
++    }
++    return handle;
++  }
++
++
++  void VrInstance::freeLibrary() {
++    ::dlclose(m_ovrApi);
++  }
++
++
++  void* VrInstance::getSym(const char* sym) {
++    return ::dlsym(m_ovrApi, sym);
++  }
++#endif
+   
+ }
+diff --git a/src/dxvk/rtx_render/rtx_remix_api.cpp b/src/dxvk/rtx_render/rtx_remix_api.cpp
+index bb1cf494..06fea43b 100644
+--- a/src/dxvk/rtx_render/rtx_remix_api.cpp
++++ b/src/dxvk/rtx_render/rtx_remix_api.cpp
+@@ -58,6 +58,7 @@
+ #include "../../vulkan/vulkan_presenter.h"
+ #include "../../vulkan/vulkan_window_linux.h"
+ #include <cstdlib>
++#include <mutex>
+ #include <vector>
+ #endif
+ #endif
+@@ -2778,6 +2779,12 @@ namespace {
+       dxvk::Logger::warn("remixapi: Startup on Linux ignores disableSrgbConversionForOutput, "
+                          "editorModeEnabled and combineGuiInFinalColor (D3D9 swapchain options)");
+     }
++    // The runtime log (rtx-remix/logs/remix-dxvk.log), opened once per process as the
++    // D3D9 runtime does when it is loaded; native hosts that open it themselves keep theirs.
++    static std::once_flag s_logOnce;
++    std::call_once(s_logOnce, [] {
++      if (dxvk::env::getEnvVar("RTX_REMIXAPI_KEEP_HOST_LOG") != "1") dxvk::Logger::initRtxLog();
++    });
+     auto* st = new State();
+     try {
+       st->instance = new dxvk::DxvkInstance();

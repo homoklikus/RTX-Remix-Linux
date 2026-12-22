@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Mon, 14 Dec 2026 22:42:54 +0100
-Subject: [PATCH 13/82] Linux port: start texture manager and shut down runtime
+Subject: [PATCH 13/87] Linux port: start texture manager and shut down runtime
  resources cleanly
 
 ---
