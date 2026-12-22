@@ -13,7 +13,7 @@ uid="$(id -u)"; export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$uid}"
 [[ -z "${XAUTHORITY:-}" ]] && export XAUTHORITY="$(ls "$XDG_RUNTIME_DIR"/xauth_* 2>/dev/null | head -1)"
 LAYER="$("$ROOT/tools/diag/vk_object_count/build.sh")"
 fail=0
-for pool in ${POOLV_MODES:-0 1}; do
+for pool in ${POOLV_MODES:-0 1}; do  # 0: off, 1: on (default since stage 9)
   D="$OUT/pool$pool"; mkdir -p "$D"
   s=$(date +%s)
   RTX_HDREMIX_DEVICE_POOL=$pool POOLV_OUT="$D/captures" POOLV_PROJECT_A="$A" POOLV_PROJECT_B="$B" POOLV_REOPENS="$N" \
@@ -27,6 +27,13 @@ for pool in ${POOLV_MODES:-0 1}; do
   echo "   devices created $(grep -c 'pipeline compile safety' "$D/kit.log"), pooled reuse $(grep -c 'device pool: reusing' "$D/kit.log"), kept $(grep -c 'device pool: Vulkan device kept' "$D/kit.log")"
   echo "   vulkan: $(tail -1 "$D/vkcount.txt" 2>/dev/null | grep -oE '(Device|DestroyDevice|Instance|DestroyInstance)=[0-9]+' | tr '\n' ' ')"
   grep -q 'POOLV RESULT PASS' "$D/kit.log" && [[ $rc -eq 0 ]] || fail=1
+  # clean shutdown: every Vulkan device created by the process is destroyed by the end (final layer
+  # line at vkDestroyInstance), and with the pool the idle device is shut down at exit
+  last="$(tail -1 "$D/vkcount.txt" 2>/dev/null)"
+  dc=$(grep -oE ' Device=[0-9]+' <<<"$last" | cut -d= -f2); dd=$(grep -oE 'DestroyDevice=[0-9]+' <<<"$last" | cut -d= -f2)
+  echo "   shutdown: devices created ${dc:-?}, destroyed ${dd:-0}; idle-device exit message $(grep -c 'idle Vulkan device shut down at exit' "$D/kit.log")"
+  [[ -n "$dc" && "$dc" == "${dd:-0}" ]] || { echo "   FAIL Vulkan devices left at exit"; fail=1; }
+  if [[ $pool == 1 ]] && ! grep -q 'idle Vulkan device shut down at exit' "$D/kit.log"; then echo "   FAIL idle device not shut down at exit"; fail=1; fi
 done
 if [[ -d "$OUT/pool0/captures" && -d "$OUT/pool1/captures" ]]; then
   python3 - "$OUT/pool0/captures" "$OUT/pool1/captures" <<'PY'

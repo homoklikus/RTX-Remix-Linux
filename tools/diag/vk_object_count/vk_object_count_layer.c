@@ -90,6 +90,14 @@ static void* reporter(void* arg) {
   }
   return NULL;
 }
+static void report_now(void) {
+  const char* out = getenv("VK_COUNT_OUT");
+  FILE* f = out ? fopen(out, "a") : stderr;
+  if (!f) return;
+  report(f);
+  if (f != stderr) fclose(f);
+}
+
 static void start_reporter(void) {
   pthread_t t;
   pthread_create(&t, NULL, reporter, NULL);
@@ -130,6 +138,7 @@ static VKAPI_ATTR void VKAPI_CALL cl_DestroyInstance(VkInstance inst, const VkAl
   pthread_mutex_unlock(&g_lock);
   INC(DestroyInstance);
   d(inst, a);
+  report_now();  // final counts at instance destruction (clean-shutdown checks)
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL cl_CreateDevice(VkPhysicalDevice pd, const VkDeviceCreateInfo* ci,
