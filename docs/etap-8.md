@@ -151,7 +151,55 @@ szybciej (ok. +9 MB między 2. a 5. minutą); przebieg był za krótki, żeby to
 
 ## 6. Regresja, ograniczenia, pakiet
 
-(uzupełniane po pełnej regresji)
+**Pełna regresja** (`tools/tests/run_full_regression.sh`, `.data/diag/stage8-20261220/full-regression/`,
+22.12, 23:45–00:26): 24 z 26 kroków i 18/18 rozszerzeń z testami jednostkowymi zaliczone,
+w tym nowe kroki `runtime_features` (10/10 PASS) i `remaster_cycle` (wszystkie kroki PASS,
+gra z modem: 51,6% pikseli różnych). Dwa kroki FAIL, oba przez awarię sterownika A1:
+
+| Krok | Awaria | Powtórzenie (`full-regression-rerun/`) |
+|---|---|---|
+| `toolkit` → `remix_features` (rc 139) | `libnvidia-glcore + 0xe7224d`, wątek sterownika, Kit | PASS |
+| `fg_quality` → wayland fg2 (rc 139) | `libnvidia-glcore + 0xe7234b`, wątek sterownika, renderer okienkowy | PASS (10/10 konfiguracji) |
+
+Testów nie wyłączałem i progów nie zmieniałem. Zaliczone powtórzenie nie usuwa awarii: A1
+pozostaje otwarte (2 awarie w tej regresji). W tym samym czasie na komputerze padał
+wielokrotnie `gamescope` (37 zrzutów od 23:34, także przed regresją i po niej) — to nie jest
+proces portu; tylko odnotowuję.
+
+**Ograniczenia — błędy projektu (nasze, otwarte):**
+- Pula urządzeń HdRemix opcjonalna: brak soaku z wielokrotnym otwieraniem projektu.
+- RSS rendereru offscreen rósł szybciej, niż wyjaśnia A7 (krótki pomiar) — do zbadania.
+- Wzrost sterty w wariancie G (viewport wyłączony, jemalloc) przy płaskim A (glibc) — niewyjaśnione.
+- `DXVK_DUMP_SCREENSHOT_FRAME` nie zawsze wyzwala zrzut (skrypt cyklu ponawia).
+- `remixapi_Startup` z natywnym oknem, Proton, OpenComposite: nieprzetestowane / niezrobione.
+- Seria A1 na bezczynnym komputerze nie powtórzona.
+
+**Ograniczenia — sterownik NVIDIA 620.70.10 (zamknięty):**
+- A1: sporadyczny SIGSEGV w wątku sterownika przy starcie urządzenia (Kit, renderer okienkowy,
+  offscreen). Ograniczany `compileSafety=startup`, nieusunięty.
+- A7 (nowe): pamięć hosta na każde `vkQueueSubmit`, zwalniana przy `vkDestroyDevice`.
+  Obejście opcjonalne: limit pętli głównej Kita.
+- A2–A6 bez zmian (`docs/nvidia-findings-classification-en.md`).
+
+**Ograniczenia — komponenty zamknięte (nie sterownik):**
+- Kit / `carb.graphics-vulkan`: tempo submitów i czyszczenie zmiennych warstw Vulkan (dlatego
+  warstwa diagnostyczna jest niejawna).
+- DLSS-NR: zamknięty model bez SDK dla Linuksa — brak.
+- Kompilator Slang NVIDIA (fork Remix) dostępny tylko jako Windows (Wine pozostaje referencją).
+
+**Pakiet dla NVIDIA:** `.data/nvidia-report-package-draft-v8` + `.tar.gz`
+(SHA-256 `789d6637cb409b34f62ecc430d35caa3afcf2ed7f82e86c76580dccfe679ad02`), nowy katalog
+`reproducer-submit-memory/` (A7) i stosy obu awarii A1 z regresji. Kontrola prywatności: 0
+trafień (plus ręczne wyszukanie nazwy użytkownika, hosta i `/media/`). Poprzednie pakiety
+v1–v7 zachowane. Nic nie zostało wysłane.
+
+**Łatki:** `patches/dxvk-remix` 82, `patches/toolkit-remix` 23; `git am` na czystych worktree od
+commitów bazowych daje drzewa identyczne z gałęziami `stage-8`.
+
+**Kopia:** `backup/20261222-stage8-complete/` — `root.bundle`, `dxvk-remix-port.bundle`,
+`toolkit-remix-port.bundle` (gałęzie i tagi po przepisaniu historii, z lokalnym tagiem
+`stage-8-complete`), sumy w `SHA256SUMS`, sprawdzone `git bundle verify` i klonem kontrolnym.
+Nic nie zostało wypchnięte.
 
 ## Moje błędy w tym etapie
 
