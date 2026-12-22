@@ -127,35 +127,48 @@ if [[ -n "$(find "$PKG" -name 'mod.usd*' 2>/dev/null)" ]]; then
   # The project wizard linked the project into mods/; the packaged mod replaces that link in the copy.
   [[ -L "$MODS/Stage8Remaster" ]] && mv "$MODS/Stage8Remaster" "$OUT/mods-link-Stage8Remaster"
   [[ -d "$MODS/Stage8Remaster" ]] || cp -r "$PKG" "$MODS/Stage8Remaster"
-  for v in mod base; do
+  # base2 repeats the run without the mod: the control for differences that come from timing
+  # (flybys, animations), not from the mod (stage 9: a grey UT frame passed the old 0.1 % test).
+  for v in mod base base2; do
     conf_backup="$OUT/rtx.conf.before-$v"; cp -p "$GD/rtx.conf" "$conf_backup"
-    [[ $v == base ]] && echo "rtx.enableReplacementAssets = False" >> "$GD/rtx.conf"
+    [[ $v == base* ]] && echo "rtx.enableReplacementAssets = False" >> "$GD/rtx.conf"
     # The runtime writes Screenshots/ next to the game; one attempt more if no screenshot appeared.
     for attempt in 1 2; do
       mkdir -p "$GD/Screenshots"; find "$GD/Screenshots" -maxdepth 1 -name 'rtxImagePostTonemapping*.dds' -exec mv -t "$OUT" {} + 2>/dev/null
       clear_run_marker "playback-$v-$attempt"
       DXVK_DUMP_SCREENSHOT_FRAME="${CYCLE_SCREENSHOT_FRAME:-600}" "$ROOT/tools/game/remix_wine_run.sh" --prefix "$PREFIX" \
         --timeout "$RUN_TIMEOUT" "$G/$EXE" "${GAME_ARGS[@]}" > "$OUT/playback-$v-$attempt.log" 2>&1
+      cp -p "$GD/rtx-remix/logs/remix-dxvk.log" "$OUT/playback-$v-$attempt.remix-dxvk.log" 2>/dev/null
       shot="$(find "$GD/Screenshots" -maxdepth 1 -name 'rtxImagePostTonemapping*.dds' | sort | tail -1)"
       [[ -n "$shot" ]] && { mv "$shot" "$OUT/playback-$v.dds"; break; }
       echo "playback $v attempt $attempt: no screenshot"
     done
     cp -p "$conf_backup" "$GD/rtx.conf"
   done
-  python3 - "$OUT/playback-mod.dds" "$OUT/playback-base.dds" "$OUT" "$ROOT/tools/diag" > "$OUT/playback-compare.txt" 2>&1 <<'PY'
+  python3 - "$OUT" "$ROOT/tools/diag" > "$OUT/playback-compare.txt" 2>&1 <<'PY'
 import sys
-sys.path.insert(0, sys.argv[4])
+sys.path.insert(0, sys.argv[2])
 import numpy as np
 from PIL import Image
 from dds_to_png import read
-a, b = read(sys.argv[1]), read(sys.argv[2])
-Image.fromarray(a).save(sys.argv[3] + "/playback-mod.png")
-Image.fromarray(b).save(sys.argv[3] + "/playback-base.png")
-d = np.abs(a.astype(np.float64) - b.astype(np.float64)).mean(axis=2)
-print(f"mean abs difference {d.mean():.3f}, pixels differing > 10: {(d > 10).mean() * 100:.2f} %")
-sys.exit(0 if (d > 10).mean() > 0.001 else 1)
+out = sys.argv[1]
+img = {v: read(f"{out}/playback-{v}.dds") for v in ("mod", "base", "base2")}
+for v, a in img.items():
+    Image.fromarray(a).save(f"{out}/playback-{v}.png")
+def diff(x, y):
+    d = np.abs(img[x].astype(np.float64) - img[y].astype(np.float64)).mean(axis=2)
+    return d.mean(), (d > 10).mean() * 100
+m_mean, m_px = diff("mod", "base")
+c_mean, c_px = diff("base2", "base")
+detail = float(np.std(img["base"].astype(np.float64).mean(axis=2)))
+print(f"mod vs base: mean abs difference {m_mean:.3f}, pixels differing > 10: {m_px:.2f} %")
+print(f"control base2 vs base: mean abs difference {c_mean:.3f}, pixels differing > 10: {c_px:.2f} %")
+print(f"frame detail (std of luminance): {detail:.1f}")
+# The mod must change clearly more than a repeated run without it, in a frame that shows a scene.
+ok = detail > 8 and m_px > 1.0 and m_px > 3 * c_px
+sys.exit(0 if ok else 1)
 PY
-  [[ $? -eq 0 ]] && step playback PASS "$(cat "$OUT/playback-compare.txt")" || step playback FAIL "$(cat "$OUT/playback-compare.txt" 2>/dev/null | tail -1)"
+  [[ $? -eq 0 ]] && step playback PASS "$(tr '\n' ';' < "$OUT/playback-compare.txt")" || step playback FAIL "$(tr '\n' ';' < "$OUT/playback-compare.txt" 2>/dev/null)"
 else
   step playback FAIL "no packaged mod"
 fi
