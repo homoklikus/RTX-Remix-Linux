@@ -131,7 +131,6 @@ EXCLUDED=(
   "src/dxvk/platform/dxvk_win32_exts.cpp"           # Win32 WSI (zastapione przez Linux offscreen)
   "src/dxvk/rtx_render/rtx_xess.cpp"                 # Intel XeSS (zastapione przez warstwe Linux)
   "src/dxvk/rtx_render/rtx_ngx_wrapper.cpp"          # NGX DLSS/NR SDK (zastapione przez warstwe Linux)
-  "src/dxvk/dxvk_openvr.cpp"                         # VR (Windows)
   "src/dxvk/dxvk_openxr.cpp"                         # VR (Windows)
   "src/dxvk/hud/dxvk_hud_renderer.cpp"              # wymaga wygenerowanych czcionek
   "src/dxvk/imgui/dxvk_imgui.cpp"                    # overlay Win32 (zastapione przez dxvk_imgui_linux.cpp)
