@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: RTX Remix Linux port <port@localhost>
 Date: Tue, 15 Dec 2026 13:31:12 +0100
-Subject: [PATCH 07/22] stage VI: AI/GPU settings panel, native rtx_texconv
+Subject: [PATCH 07/23] stage VI: AI/GPU settings panel, native rtx_texconv
  fallback and PL/EN catalog
 
 ---

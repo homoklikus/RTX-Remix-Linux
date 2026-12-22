@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: RTX Remix Linux port <port@localhost>
 Date: Sun, 13 Dec 2026 17:31:59 +0100
-Subject: [PATCH 01/77] usdg: Linux portability fixes for native OpenUSD plugin
+Subject: [PATCH 01/82] usdg: Linux portability fixes for native OpenUSD plugin
 
 - Guard Windows COM headers in util/thread.h and util/util_string.h.
 - Replace MSVC-only Type::Unknown and static inline template specializations.

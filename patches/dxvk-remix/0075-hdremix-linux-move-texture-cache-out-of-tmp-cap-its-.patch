@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Sat, 19 Dec 2026 09:28:19 +0100
-Subject: [PATCH 75/77] hdremix-linux: move texture cache out of /tmp, cap its
+Subject: [PATCH 75/82] hdremix-linux: move texture cache out of /tmp, cap its
  size
 
 The converted-texture cache (.kmg) lived in /tmp/hdremix_linux_textures

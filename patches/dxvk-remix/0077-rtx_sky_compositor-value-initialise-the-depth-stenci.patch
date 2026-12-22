@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Sat, 19 Dec 2026 22:45:50 +0100
-Subject: [PATCH 77/77] rtx_sky_compositor: value-initialise the depth-stencil
+Subject: [PATCH 77/82] rtx_sky_compositor: value-initialise the depth-stencil
  state
 
 DxvkDepthStencilState was declared without an initialiser and only the

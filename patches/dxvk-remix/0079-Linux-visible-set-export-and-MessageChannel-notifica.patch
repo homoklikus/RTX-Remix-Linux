@@ -1,0 +1,367 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Sun, 20 Dec 2026 09:19:06 +0100
+Subject: [PATCH 79/82] Linux: visible-set export and MessageChannel
+ notifications over abstract Unix sockets (stage 8)
+
+Visible Set Dump: the Windows exporter is now built on Linux too; only the
+request transport differs. A request is one datagram with the 64-bit word
+of the Windows contract on @RemixVisibleSetDump; the answer is the same
+JSON file and log line. The Linux stub is removed.
+
+MessageChannel: stable message ids, local handlers, and renderer
+notifications as text datagrams to @RemixMessageChannelClient (the role
+of the Remix Bridge on Windows). Client-to-renderer messages are not
+implemented (no native bridge).
+---
+ .../rtx_render/rtx_visible_set_exporter.cpp   |  99 +++++++++++-
+ .../rtx_render/rtx_visible_set_exporter.h     |   3 +
+ .../rtx_visible_set_exporter_linux.cpp        |  24 ---
+ src/util/util_messagechannel_linux.cpp        | 142 +++++++++++++++++-
+ 4 files changed, 233 insertions(+), 35 deletions(-)
+ delete mode 100644 src/dxvk/rtx_render/rtx_visible_set_exporter_linux.cpp
+
+diff --git a/src/dxvk/rtx_render/rtx_visible_set_exporter.cpp b/src/dxvk/rtx_render/rtx_visible_set_exporter.cpp
+index f59011ec..39b8a3b7 100644
+--- a/src/dxvk/rtx_render/rtx_visible_set_exporter.cpp
++++ b/src/dxvk/rtx_render/rtx_visible_set_exporter.cpp
+@@ -26,7 +26,18 @@
+ #include <fstream>
+ #include <unordered_map>
+ 
++#ifdef _WIN32
+ #include <windows.h>
++#else
++// NV-DXVK start: Linux transport (stage 8)
++#include <cerrno>
++#include <cstddef>
++#include <cstring>
++#include <sys/socket.h>
++#include <sys/un.h>
++#include <unistd.h>
++// NV-DXVK end
++#endif
+ 
+ #include "rtx_camera.h"
+ #include "rtx_camera_manager.h"
+@@ -42,6 +53,13 @@
+ 
+ namespace dxvk {
+ 
++  namespace {
++    // Serializes the readback callbacks that save the surface-index image, because they all write one file
++    // and each runs on a thread of its own.
++    dxvk::mutex s_surfaceImageFileMutex;
++  }
++
++#ifdef _WIN32
+   namespace {
+     // Both names are part of the external contract in documentation/AgenticRemix.md.
+     const wchar_t* const kTriggerWindowClass = L"RemixVisibleSetDump";
+@@ -67,9 +85,6 @@ namespace dxvk {
+       return registered;
+     }
+ 
+-    // Serializes the readback callbacks that save the surface-index image, because they all write one file
+-    // and each runs on a thread of its own.
+-    dxvk::mutex s_surfaceImageFileMutex;
+   }
+ 
+   VisibleSetExporter::~VisibleSetExporter() {
+@@ -123,6 +138,84 @@ namespace dxvk {
+     return found;
+   }
+ 
++#else
++  // NV-DXVK start: Linux transport (stage 8)
++  //
++  // Windows requests are a registered window message posted to a message-only window. Linux has no
++  // such mechanism, so the same request travels as one datagram on an abstract Unix socket named
++  // "RemixVisibleSetDump" (no file in the file system; the kernel removes the name with the process).
++  // The datagram holds the 64-bit request word of the Windows contract, little-endian: request id in
++  // bits 0-31, flags in 32-39, detail level in 40-47 (documentation/AgenticRemix.md). The answer is
++  // the same JSON file and log line as on Windows. tools/diag/remix_visible_set_request.py sends one.
++  // Only one process can own the name; a second renderer logs that it is not reachable.
++  namespace {
++    constexpr char kTriggerSocketName[] = "RemixVisibleSetDump";
++  }
++
++  VisibleSetExporter::~VisibleSetExporter() {
++    abandonPending();
++    if (m_triggerSocket >= 0) {
++      ::close(m_triggerSocket);
++      m_triggerSocket = -1;
++    }
++  }
++
++  bool VisibleSetExporter::ensureTriggerWindow() {
++    if (m_triggerSocket >= 0) {
++      return true;
++    }
++    if (m_triggerWindowFailed) {
++      return false;
++    }
++    const int fd = ::socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
++    if (fd >= 0) {
++      sockaddr_un addr = {};
++      addr.sun_family = AF_UNIX;
++      // Abstract namespace: the name starts with a NUL byte.
++      std::memcpy(addr.sun_path + 1, kTriggerSocketName, sizeof(kTriggerSocketName) - 1);
++      const socklen_t len = socklen_t(offsetof(sockaddr_un, sun_path) + 1 + sizeof(kTriggerSocketName) - 1);
++      if (::bind(fd, reinterpret_cast<const sockaddr*>(&addr), len) == 0) {
++        m_triggerSocket = fd;
++        Logger::info("VisibleSetExporter: listening for requests on the abstract socket @RemixVisibleSetDump");
++        return true;
++      }
++      const int err = errno;
++      ::close(fd);
++      m_triggerWindowFailed = true;
++      Logger::warn(str::format("VisibleSetExporter: could not bind @RemixVisibleSetDump (", std::strerror(err),
++                               "; another renderer may own it); the visible-set emitter is inert."));
++      return false;
++    }
++    m_triggerWindowFailed = true;
++    Logger::warn(str::format("VisibleSetExporter: could not create the request socket (", std::strerror(errno),
++                             "); the visible-set emitter is inert."));
++    return false;
++  }
++
++  bool VisibleSetExporter::consumeTriggerRequest(VisibleSetRequest& outRequest) {
++    bool found = false;
++    // Only the latest request is kept, because each request asks what is on screen now.
++    for (;;) {
++      unsigned char buf[16];
++      const ssize_t n = ::recv(m_triggerSocket, buf, sizeof(buf), 0);
++      if (n < 0) {
++        break;  // EAGAIN: queue empty
++      }
++      if (n < 8) {
++        continue;  // malformed datagram
++      }
++      uint64_t word = 0;
++      for (int i = 7; i >= 0; i--) {
++        word = (word << 8) | buf[i];
++      }
++      outRequest = decodeVisibleSetRequest(word);
++      found = true;
++    }
++    return found;
++  }
++  // NV-DXVK end
++#endif
++
+   VisibleSetSnapshot VisibleSetExporter::gather(CameraManager& cameras, const std::vector<RtInstance*>& instances,
+                                                 const std::vector<RtInstance*>& surfaceInstances, AssetReplacer& replacer,
+                                                 const VisibleSetRequest& request,
+diff --git a/src/dxvk/rtx_render/rtx_visible_set_exporter.h b/src/dxvk/rtx_render/rtx_visible_set_exporter.h
+index 6e95bf5f..afd71982 100644
+--- a/src/dxvk/rtx_render/rtx_visible_set_exporter.h
++++ b/src/dxvk/rtx_render/rtx_visible_set_exporter.h
+@@ -127,6 +127,9 @@ namespace dxvk {
+     // Is created on the render thread, so requests are delivered to the thread that owns the scene.
+     // This holds whether the renderer runs in the game or in NvRemixBridge.exe.
+     HWND__* m_triggerWindow = nullptr;
++    // NV-DXVK start: Linux transport (stage 8): abstract Unix datagram socket, see the .cpp
++    int m_triggerSocket = -1;
++    // NV-DXVK end
+     bool m_triggerWindowFailed = false;
+     std::optional<PendingAnswer> m_pending;
+     // Holds the latest request that arrived while another was answered.
+diff --git a/src/dxvk/rtx_render/rtx_visible_set_exporter_linux.cpp b/src/dxvk/rtx_render/rtx_visible_set_exporter_linux.cpp
+deleted file mode 100644
+index 6f4de1b2..00000000
+--- a/src/dxvk/rtx_render/rtx_visible_set_exporter_linux.cpp
++++ /dev/null
+@@ -1,24 +0,0 @@
+-/*
+-* Native visible-set exporter implementation for Linux.
+-*
+-* The feature relies on Windows messages and talks to the Toolkit
+-* through the Win32 bridge. In the native runtime the request is unavailable.
+-*/
+-#include "rtx_visible_set_exporter.h"
+-#include "../util/log/log.h"
+-
+-namespace dxvk {
+-
+-VisibleSetExporter::~VisibleSetExporter() = default;
+-
+-void VisibleSetExporter::onFrameEnd(CameraManager&, const std::vector<RtInstance*>&,
+-                                    const std::vector<RtInstance*>&, AssetReplacer&,
+-                                    ObjectPicking&, uint32_t) {
+-  static bool logged = false;
+-  if (!logged) {
+-    logged = true;
+-    Logger::warn("[VisibleSetExporter] Visible set export is unavailable on Linux (requires Windows messages).");
+-  }
+-}
+-
+-}
+diff --git a/src/util/util_messagechannel_linux.cpp b/src/util/util_messagechannel_linux.cpp
+index 5d3a4947..84074862 100644
+--- a/src/util/util_messagechannel_linux.cpp
++++ b/src/util/util_messagechannel_linux.cpp
+@@ -1,29 +1,155 @@
+ /*
+-* Native message channel (Windows messages) implementation for Linux.
++* MessageChannel for the native Linux runtime (Linux port, stage 8).
+ *
+-* The channel is used to talk to the Remix bridge on Windows; the native runtime
+-* does not use it. Operations report that it is unavailable instead of faking success.
++* On Windows the renderer talks to the Remix Bridge (NvRemixBridge.exe, 32-bit games) with
++* registered window messages posted to threads. Linux has no window messages and no native bridge:
++* a Windows game under Wine/Proton uses the Windows runtime, where the Windows channel works inside
++* Wine. For the native runtime this file provides:
++*
++*   - message ids: a stable id per message name, in the range RegisterWindowMessage uses
++*     (0xC000-0xFFFF), so code that compares ids keeps working;
++*   - local handlers: registerHandler / onMessage dispatch as on Windows (without the bridge check,
++*     because there is no bridge process that could be inactive);
++*   - notifications to another process: send() writes one datagram "<name> <wParam> <lParam>\n" to
++*     the abstract Unix socket @RemixMessageChannelClient. A native launcher or host (the role of
++*     the bridge) receives the renderer's notifications by binding that name, for example
++*     UWM_REMIX_UIACTIVE_MSG (the Remix menu takes the input) and the GPU crash notification.
++*     tools/diag/remix_message_channel_listen.py prints them.
++*
++* Messages from the client to the renderer (input forwarding by the bridge) have no native use and
++* are not implemented.
+ */
+ #include "../util/util_messagechannel.h"
+ #include "../util/log/log.h"
+ #include "../util/util_string.h"
+ 
++#include <cerrno>
++#include <cstddef>
++#include <cstring>
++#include <string>
++#include <sys/socket.h>
++#include <sys/un.h>
++#include <unistd.h>
++
+ namespace dxvk {
+ 
++namespace {
++  constexpr char kClientSocketName[] = "RemixMessageChannelClient";
++
++  uint32_t stableMessageId(const char* name) {
++    uint32_t h = 2166136261u;
++    for (const char* p = name; *p; ++p) {
++      h ^= uint8_t(*p);
++      h *= 16777619u;
++    }
++    return 0xC000u + (h % 0x4000u);
++  }
++
++  sockaddr_un clientAddress(socklen_t& len) {
++    sockaddr_un addr = {};
++    addr.sun_family = AF_UNIX;
++    std::memcpy(addr.sun_path + 1, kClientSocketName, sizeof(kClientSocketName) - 1);
++    len = socklen_t(offsetof(sockaddr_un, sun_path) + 1 + sizeof(kClientSocketName) - 1);
++    return addr;
++  }
++
++  int g_sendSocket = -1;
++  std::mutex g_sendMutex;
++}
++
+ MessageChannelBase::MessageChannelBase(const char* handshakeMsgName)
+   : m_handshakeMsgName(handshakeMsgName) {
++  m_handshakeMsgId = getMessageId(handshakeMsgName);
+ }
+ 
+-MessageChannelServer::~MessageChannelServer() { }
++bool MessageChannelBase::registerHandler(uint32_t msg, HandlerType&& handler) {
++  if (!msg)
++    return false;
++  std::lock_guard<std::recursive_mutex> _(m_accessMutex);
++  m_handlers[msg] = std::move(handler);
++  return true;
++}
+ 
+-bool MessageChannelServer::send(const char* msgName, uint32_t wParam, uint32_t lParam) {
+-  Logger::warn(str::format("MessageChannel is unavailable on Linux (", msgName, ")"));
++bool MessageChannelBase::registerHandler(const char* msgName, HandlerType&& handler) {
++  return registerHandler(getMessageId(msgName), std::move(handler));
++}
++
++void MessageChannelBase::removeHandler(const char* msgName) {
++  std::lock_guard<std::recursive_mutex> _(m_accessMutex);
++  m_handlers.erase(getMessageId(msgName));
++  m_msgs.erase(msgName);
++}
++
++void MessageChannelBase::removeHandler(uint32_t msg) {
++  std::lock_guard<std::recursive_mutex> _(m_accessMutex);
++  m_handlers.erase(msg);
++}
++
++uint32_t MessageChannelBase::getMessageId(const char* msgName) {
++  if (msgName == nullptr)
++    return 0;
++  std::lock_guard<std::recursive_mutex> _(m_accessMutex);
++  auto it = m_msgs.find(msgName);
++  if (it != m_msgs.end())
++    return it->second;
++  const uint32_t id = stableMessageId(msgName);
++  m_msgs[msgName] = id;
++  return id;
++}
++
++bool MessageChannelBase::onMessage(uint32_t msgId, uint32_t wParam, uint32_t lParam) {
++  std::lock_guard<std::recursive_mutex> _(m_accessMutex);
++  auto it = m_handlers.find(msgId);
++  if (it != m_handlers.end())
++    return it->second(wParam, lParam);
+   return false;
+ }
+ 
++MessageChannelServer::~MessageChannelServer() { }
++
++bool MessageChannelServer::init(HWND window, WindowMessageHandlerType&& windowHandler) {
++  // No thread handshake on Linux: notifications go to the abstract client socket (see above).
++  m_clientWindow = window;
++  m_windowHandler = std::move(windowHandler);
++  std::lock_guard<std::mutex> lock(g_sendMutex);
++  if (g_sendSocket < 0)
++    g_sendSocket = ::socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
++  if (g_sendSocket < 0) {
++    Logger::warn(str::format("MessageChannel: socket failed: ", std::strerror(errno)));
++    return false;
++  }
++  Logger::info("MessageChannel: notifications go to the abstract socket @RemixMessageChannelClient");
++  return true;
++}
++
+ bool MessageChannelServer::send(uint32_t msg, uint32_t wParam, uint32_t lParam) {
+-  Logger::warn(str::format("MessageChannel is unavailable on Linux (msg ", msg, ")"));
+-  return false;
++  std::string name;
++  { std::lock_guard<std::recursive_mutex> _(m_accessMutex);
++    for (const auto& kv : m_msgs) {
++      if (kv.second == msg) {
++        name = kv.first;
++        break;
++      }
++    }
++  }
++  if (name.empty())
++    name = str::format("msg", msg);
++  return send(name.c_str(), wParam, lParam);
++}
++
++bool MessageChannelServer::send(const char* msgName, uint32_t wParam, uint32_t lParam) {
++  getMessageId(msgName);  // remember the name for send(uint32_t)
++  std::lock_guard<std::mutex> lock(g_sendMutex);
++  if (g_sendSocket < 0)
++    g_sendSocket = ::socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
++  if (g_sendSocket < 0)
++    return false;
++  const std::string line = str::format(msgName, " ", wParam, " ", lParam, "\n");
++  socklen_t len = 0;
++  const sockaddr_un addr = clientAddress(len);
++  // Without a listener the datagram is dropped (ECONNREFUSED): that is the normal case.
++  return ::sendto(g_sendSocket, line.data(), line.size(), MSG_NOSIGNAL,
++                  reinterpret_cast<const sockaddr*>(&addr), len) == ssize_t(line.size());
+ }
+ 
+ }

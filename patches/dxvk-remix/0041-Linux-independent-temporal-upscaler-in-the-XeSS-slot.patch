@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Wed, 16 Dec 2026 11:51:49 +0100
-Subject: [PATCH 41/77] Linux: independent temporal upscaler in the XeSS slot
+Subject: [PATCH 41/82] Linux: independent temporal upscaler in the XeSS slot
 
 Intel XeSS ships Windows binaries only and forbids reverse engineering. On
 Linux rtx.upscalerType = XeSS now runs an own compute upscaler

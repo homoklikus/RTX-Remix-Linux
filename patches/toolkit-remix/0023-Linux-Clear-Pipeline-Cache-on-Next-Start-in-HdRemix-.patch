@@ -1,0 +1,414 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RTX Remix Linux port <port@localhost>
+Date: Sun, 20 Dec 2026 09:11:36 +0100
+Subject: [PATCH 23/23] Linux: 'Clear Pipeline Cache on Next Start' in HdRemix
+ renderer preferences; l10n catalog update
+
+The request is stored in /persistent/exts/lightspeed.hydra.remix/
+clearPipelineCacheOnNextStart and applied by lightspeed.hydra.remix.core
+before HdRemix.so loads (DXVK_STATE_CACHE_RESET=1 for that start).
+Catalog: 1693 source texts, 1693 translated (31 Kit extension
+descriptions of the RTX renderer were missing).
+---
+ .../hdremix/renderer_settings/preferences.py  | 38 +++++++++++++++++++
+ .../lightspeed/hydra/remix/core/extension.py  | 16 ++++++++
+ .../lightspeed.l10n/data/l10n/en.json         | 18 +++++++++
+ .../lightspeed.l10n/data/l10n/pl.json         | 36 ++++++++++++++++++
+ 4 files changed, 108 insertions(+)
+
+diff --git a/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/preferences.py b/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/preferences.py
+index 555bda5..34ec236 100644
+--- a/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/preferences.py
++++ b/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/preferences.py
+@@ -15,6 +15,8 @@
+ * limitations under the License.
+ """
+ 
++import sys
++
+ import carb
+ import carb.settings
+ import omni.ui as ui
+@@ -35,6 +37,13 @@ from .settings_bridge import (
+ )
+ 
+ 
++# Linux: pending request to clear the DXVK pipeline (state) cache on the next start; applied by
++# lightspeed.hydra.remix.core before HdRemix.so loads (stage 8).
++SETTINGS_CLEAR_PIPELINE_CACHE = "/persistent/exts/lightspeed.hydra.remix/clearPipelineCacheOnNextStart"
++PIPELINE_CACHE_PENDING = "The pipeline cache will be cleared on the next start."
++PIPELINE_CACHE_IDLE = "No request pending."
++
++
+ class HdRemixRendererPreferencePage(PreferenceBuilder):
+     """Preferences page adding HdRemix renderer toggles under Edit > Preferences > HdRemix Renderer."""
+ 
+@@ -50,6 +59,7 @@ class HdRemixRendererPreferencePage(PreferenceBuilder):
+             "_integrate_indirect_sub": None,
+             "_override_capture_checkbox": None,
+             "_override_capture_sub": None,
++            "_pipeline_cache_status": None,
+         }
+         for attr, value in self.default_attr.items():
+             setattr(self, attr, value)
+@@ -101,6 +111,9 @@ class HdRemixRendererPreferencePage(PreferenceBuilder):
+                 with ui.VStack(spacing=4):
+                     self._build_override_capture_row()
+                     self._build_integrator_row()
++            if sys.platform.startswith("linux"):
++                with self.add_frame("Pipeline Cache"):
++                    self._build_pipeline_cache_row()
+         self._dlss_availability_subscription = self._settings.subscribe_to_node_change_events(
+             SETTINGS_DLSS_NEURAL_RENDERING_AVAILABLE, self._on_dlss_neural_rendering_availability_changed
+         )
+@@ -166,6 +179,31 @@ class HdRemixRendererPreferencePage(PreferenceBuilder):
+             )
+         )
+ 
++    def _build_pipeline_cache_row(self) -> None:
++        """Linux: request that the pipeline cache is cleared when the Toolkit starts next time."""
++        with ui.VStack(spacing=4):
++            ui.Label(
++                "Compiled pipelines are cached to speed up the next start. Clear the cache if the "
++                "viewport starts slowly or shows stale images after an update.",
++                style_type_name_override="Setting.Label",
++                word_wrap=True,
++            )
++            with ui.HStack(height=24, spacing=8):
++                ui.Button(
++                    "Clear Pipeline Cache on Next Start",
++                    width=0,
++                    clicked_fn=self._request_pipeline_cache_clear,
++                )
++                self._pipeline_cache_status = ui.Label(
++                    PIPELINE_CACHE_PENDING if self._settings.get(SETTINGS_CLEAR_PIPELINE_CACHE) else PIPELINE_CACHE_IDLE,
++                    style_type_name_override="Setting.Label",
++                )
++
++    def _request_pipeline_cache_clear(self) -> None:
++        self._settings.set(SETTINGS_CLEAR_PIPELINE_CACHE, True)
++        if getattr(self, "_pipeline_cache_status", None) is not None:
++            self._pipeline_cache_status.text = PIPELINE_CACHE_PENDING
++
+     def _on_integrator_changed(self, value_model: ui.AbstractValueModel):
+         index = value_model.as_int
+         if not (0 <= index < len(INTEGRATE_INDIRECT_MODE_LABELS)):
+diff --git a/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/extension.py b/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/extension.py
+index 6e67c2c..244da3d 100644
+--- a/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/extension.py
++++ b/source/extensions/lightspeed.hydra.remix.core/lightspeed/hydra/remix/core/extension.py
+@@ -42,6 +42,11 @@ from .renderer_ui import RendererMenu
+ COMPILE_SAFETY_ENV_VAR = "RTX_HDREMIX_COMPILE_SAFETY"
+ COMPILE_SAFETY_SETTING = "/exts/lightspeed.hydra.remix/compileSafety"
+ COMPILE_SAFETY_VALUES = ("always", "startup", "off")
++# Stage 8: "Clear Pipeline Cache on Next Start" (Edit > Preferences > HdRemix Renderer). The request
++# is stored persistently and applied here, before HdRemix.so creates its first device: the runtime
++# moves the DXVK state cache aside once per process (DXVK_STATE_CACHE_RESET=1).
++STATE_CACHE_RESET_SETTING = "/persistent/exts/lightspeed.hydra.remix/clearPipelineCacheOnNextStart"
++STATE_CACHE_RESET_ENV_VAR = "DXVK_STATE_CACHE_RESET"
+ 
+ 
+ # Frames between checks for a re-created Pxr Hydra engine once the render mode
+@@ -259,6 +264,7 @@ class HdRemixFinalizer(omni.ext.IExt):
+ 
+     def _preload_hdremix_linux(self, ext_id):
+         """Loads HdRemix.so and registers the USD plugin on Linux."""
++        self._apply_state_cache_reset_linux()
+         self._apply_compile_safety_linux()
+         hdremix_dir = get_hdremix_plugin_dir(ext_id)
+         if not hdremix_dir:
+@@ -290,6 +296,16 @@ class HdRemixFinalizer(omni.ext.IExt):
+             os.environ["PXR_PLUGINPATH_NAME"] = os.pathsep.join([hdremix_dir, *plugin_paths])
+         self._register_hdremix_usd_plugins(hdremix_dir)
+ 
++    @staticmethod
++    def _apply_state_cache_reset_linux():
++        """Applies a pending "clear pipeline cache" request (Linux only) and clears the request."""
++        settings = carb.settings.get_settings()
++        if not settings.get(STATE_CACHE_RESET_SETTING):
++            return
++        os.environ[STATE_CACHE_RESET_ENV_VAR] = "1"
++        settings.set(STATE_CACHE_RESET_SETTING, False)
++        carb.log_warn("[lightspeed.hydra.remix.core] Pipeline cache will be cleared for this start (requested in preferences)")
++
+     @staticmethod
+     def _apply_compile_safety_linux():
+         """Passes the pipeline compile safety setting to HdRemix.so (Linux only).
+diff --git a/source/extensions/lightspeed.l10n/data/l10n/en.json b/source/extensions/lightspeed.l10n/data/l10n/en.json
+index fa94809..e4043c1 100644
+--- a/source/extensions/lightspeed.l10n/data/l10n/en.json
++++ b/source/extensions/lightspeed.l10n/data/l10n/en.json
+@@ -1465,6 +1465,12 @@
+       ],
+       "count": 1
+     },
++    "Clear Pipeline Cache on Next Start": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/preferences.py"
++      ],
++      "count": 1
++    },
+     "Click on gradient area to create keyframes": {
+       "files": [
+         "sources/toolkit-remix/source/extensions/omni.flux.utils.widget/omni/flux/utils/widget/color_gradient.py"
+@@ -1617,6 +1623,12 @@
+       ],
+       "count": 1
+     },
++    "Compiled pipelines are cached to speed up the next start. Clear the cache if the viewport starts slowly or shows stale images after an update.": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/preferences.py"
++      ],
++      "count": 1
++    },
+     "Component editor window for Remix Component Graphs": {
+       "files": [
+         "sources/toolkit-remix/source/extensions/lightspeed.trex.logic.widget/config/extension.toml"
+@@ -6399,6 +6411,12 @@
+       ],
+       "count": 1
+     },
++    "Pipeline Cache": {
++      "files": [
++        "sources/toolkit-remix/source/extensions/lightspeed.hdremix.renderer_settings/lightspeed/hdremix/renderer_settings/preferences.py"
++      ],
++      "count": 1
++    },
+     "Pivot Placement": {
+       "files": [
+         ".data/work/toolkit-build/linux-x86_64/release/extscache/omni.kit.manipulator.prim.core-108.0.2+6312fa25/omni/kit/manipulator/prim/core/pivot_button_group.py"
+diff --git a/source/extensions/lightspeed.l10n/data/l10n/pl.json b/source/extensions/lightspeed.l10n/data/l10n/pl.json
+index d9b4b03..93b8083 100644
+--- a/source/extensions/lightspeed.l10n/data/l10n/pl.json
++++ b/source/extensions/lightspeed.l10n/data/l10n/pl.json
+@@ -140,6 +140,7 @@
+     "A SWIG generated Python binding for the native MDL SDK.": "Wiązania Python (SWIG) dla natywnego SDK MDL.",
+     "A Sidebar widget for NVIDIA RTX Remix with registerable widgets": "Pasek boczny NVIDIA RTX Remix z rejestrowalnymi widżetami",
+     "A browser to imports Assets": "Przeglądarka do importowania zasobów",
++    "A build system to facilitate retrieving, building and caching of derived data like GPU-ready geometry or textures.": "System budowania ułatwiający pobieranie, budowanie i przechowywanie w cache danych pochodnych, takich jak geometria i tekstury gotowe dla GPU.",
+     "A bundle of Viewport extensions that creates a baseline interactive Viewport.": "Zestaw rozszerzeń widoku 3D tworzący podstawowy interaktywny widok.",
+     "A customizable curve editor widget supporting normalized time ranges": "Konfigurowalny edytor krzywych obsługujący znormalizowane zakresy czasu",
+     "A dialog for exporting files": "Okno dialogowe eksportu plików",
+@@ -226,6 +227,7 @@
+     "Aftermath": "Aftermath (analiza awarii GPU)",
+     "All": "Wszystko",
+     "All references of the mesh, or only the reference that composes the selected prim.": "Wszystkie odwołania do siatki albo tylko odwołanie tworzące wybrany prim.",
++    "Allow opentelemetry metrics to be used via carb plugin carb.metrics": "Umożliwia korzystanie z metryk OpenTelemetry przez wtyczkę carb.metrics",
+     "Allows Property Widget to read and write attributes to USD": "Pozwala widżetowi właściwości odczytywać i zapisywać atrybuty USD",
+     "Allows using the Pixar Hydra delegates in the Kit viewport.": "Umożliwia używanie delegatów Pixar Hydra w widoku 3D Kita.",
+     "An Error Occurred": "Wystąpił błąd",
+@@ -364,6 +366,7 @@
+     "Clear All": "Wyczyść wszystko",
+     "Clear Cache": "Wyczyść pamięć podręczną",
+     "Clear Connection History": "Wyczyść historię połączeń",
++    "Clear Pipeline Cache on Next Start": "Wyczyść cache potoków przy następnym uruchomieniu",
+     "Click on gradient area to create keyframes": "Kliknij obszar gradientu, aby utworzyć klatki kluczowe",
+     "Click to add keyframe": "Kliknij, aby dodać klatkę kluczową",
+     "Click to open the gradient editor": "Kliknij, aby otworzyć edytor gradientu",
+@@ -394,6 +397,7 @@
+     "Common framework for Graph Editors in Kit": "Wspólny framework edytorów grafów w Kit",
+     "Common utils helper for Lightspeed widgets": "Wspólne narzędzia pomocnicze dla widżetów Lightspeed",
+     "Community": "Społeczność",
++    "Compiled pipelines are cached to speed up the next start. Clear the cache if the viewport starts slowly or shows stale images after an update.": "Skompilowane potoki są zapisywane w cache, co przyspiesza kolejne uruchomienie. Wyczyść cache, jeśli po aktualizacji viewport uruchamia się wolno lub pokazuje nieaktualny obraz.",
+     "Component editor window for Remix Component Graphs": "Okno edytora komponentów grafów Remix",
+     "Composable and extensible execution orchestration framework.": "Komponowalny i rozszerzalny framework orkiestracji wykonywania.",
+     "Concise overview window accounting for various statistics, including scene complexity, as well as GPU compute and memory utilization.": "Zwięzłe okno przeglądu statystyk, w tym złożoności sceny oraz wykorzystania GPU i pamięci.",
+@@ -414,6 +418,7 @@
+     "Contains the implementation of the OmniGraph core (Python Support).": "Zawiera implementację rdzenia OmniGraph (obsługa Pythona).",
+     "Contains the implementation of the OmniGraph core.": "Zawiera implementację rdzenia OmniGraph.",
+     "Contains the implementation of the Omniverse Graph node generator scripts.": "Zawiera skrypty generatora węzłów grafu Omniverse.",
++    "Contains the libraries used by other NVIDIA IndeX extensions.": "Zawiera biblioteki używane przez inne rozszerzenia NVIDIA IndeX.",
+     "Content Browser": "Przeglądarka zasobów",
+     "Content Browser Window": "Okno przeglądarki zasobów",
+     "Content library widget to show any data, with a menu and metadata panel": "Widżet biblioteki treści do prezentacji dowolnych danych, z menu i panelem metadanych",
+@@ -511,6 +516,7 @@
+     "Curve Editor": "Edytor krzywych",
+     "Custom": "Niestandardowe",
+     "Custom Hydra scene delegates for fast update of USD scene": "Niestandardowe delegaty scen Hydry do szybkiej aktualizacji scen USD",
++    "Custom Hydra scene delegates for fast update of USD scene, using USDRT": "Własne delegaty sceny Hydra do szybkiej aktualizacji sceny USD z użyciem USDRT",
+     "Custom Interval": "Interwał niestandardowy",
+     "Custom Resolution": "Rozdzielczość niestandardowa",
+     "Customizable selection history tree widget": "Konfigurowalne drzewo historii zaznaczenia",
+@@ -528,6 +534,7 @@
+     "DLSS Super Resolution Preset": "Preset DLSS Super Resolution",
+     "DLSS render resolution profile. Auto selects a profile from the output resolution and graphics preset.": "Profil rozdzielczości renderowania DLSS. Automatyczny wybiera profil na podstawie rozdzielczości wyjściowej i presetu grafiki.",
+     "DLSS-NR ships only Windows libraries (nvngx_dlssnr.dll); the Linux NGX core reports it as not found.": "DLSS-NR jest dostarczany wyłącznie jako biblioteki dla Windows (nvngx_dlssnr.dll); linuksowy rdzeń NGX zgłasza, że go nie znalazł.",
++    "Datastore caches": "Cache magazynu danych",
+     "Date": "Data",
+     "Date Modified": "Data modyfikacji",
+     "Date:": "Data:",
+@@ -536,6 +543,7 @@
+     "Default": "Domyślne",
+     "Default Graph Delegate": "Domyślny delegat grafu",
+     "Default Set of Icons for the Stage Window.": "Domyślny zestaw ikon okna sceny.",
++    "Default UJITSO build system instance that ties together the build system and necessary processors.": "Domyślna instancja systemu budowania UJITSO łącząca system budowania z potrzebnymi procesorami.",
+     "Default Value": "Wartość domyślna",
+     "Default implementation of omni::kit::IRunLoopRunner, an interface that pumps global update events": "Domyślna implementacja omni::kit::IRunLoopRunner — interfejsu obsługującego globalne zdarzenia aktualizacji",
+     "Delegate and field builders for property widgets displaying native Python-typed data": "Delegaty i konstruktory pól dla widżetów właściwości z danymi typów Pythona",
+@@ -560,6 +568,7 @@
+     "Denoising method for the path tracer. NRD is the native real-time denoiser; Reference accumulates frames for comparison; Off disables denoising.": "Metoda odszumiania śledzenia ścieżek. NRD to natywny odszumiacz czasu rzeczywistego; Referencja akumuluje klatki do porównania; Wyłączone wyłącza odszumianie.",
+     "Dependencies (in config):": "Zależności (w konfiguracji):",
+     "Deprecated API to draw gizmos in the viewport.": "Przestarzałe API rysowania manipulatorów w widoku 3D.",
++    "Derived data caches to store GPU-ready data for streaming by the RTX-Renderer and other systems": "Cache danych pochodnych przechowujący dane gotowe dla GPU, strumieniowane przez renderer RTX i inne systemy",
+     "Description": "Opis",
+     "Details": "Szczegóły",
+     "Dev app that regroups all extensions shared between all NVIDIA RTX Remix experiences": "Aplikacja deweloperska grupująca wszystkie rozszerzenia wspólne dla środowisk NVIDIA RTX Remix",
+@@ -646,6 +655,7 @@
+     "Extension example to create the core": "Przykładowe rozszerzenie tworzące rdzeń",
+     "Extension responsible for loading our custom USD schemas such as `RemixParticleSystem`.": "Rozszerzenie ładujące niestandardowe schematy USD, takie jak `RemixParticleSystem`.",
+     "Extension that cleanup the layers when we load them": "Rozszerzenie czyszczące warstwy podczas ich wczytywania",
++    "Extension that exposes a SceneRenderer plugin as a Usd/Hydra RenderDelegate": "Rozszerzenie udostępniające wtyczkę SceneRenderer jako RenderDelegate USD/Hydra",
+     "Extension that generates thumbnails whenever a layer is saved": "Rozszerzenie generujące miniatury przy każdym zapisie warstwy",
+     "Extension that loads Carbonite plugins, essential for working with assets: carb.assets, carb.datasource-file, carb.tasking and carb.imaging": "Rozszerzenie ładujące wtyczki Carbonite niezbędne do pracy z zasobami: carb.assets, carb.datasource-file, carb.tasking i carb.imaging",
+     "Extension that manages and registered event(s)": "Rozszerzenie zarządzające i rejestrujące zdarzenia",
+@@ -855,6 +865,7 @@
+     "Hotkey Core APIs": "Podstawowe API skrótów klawiszowych",
+     "How the HdRemix renderer shares its Vulkan image with the Kit viewport: Auto uses Vulkan/GL external memory when available and falls back to CPU readback; GPU requires GPU image sharing; CPU forces CPU readback.": "Sposób współdzielenia obrazu Vulkan renderera HdRemix z viewportem Kitu: Automatyczny używa zewnętrznej pamięci Vulkan/GL, gdy jest dostępna, i przechodzi na odczyt zwrotny CPU; GPU wymaga współdzielenia obrazu GPU; CPU wymusza odczyt zwrotny CPU.",
+     "Hydra Scene Delegates": "Delegaty scen Hydry",
++    "Hydra USDRT Scene Delegates": "Delegaty sceny Hydra dla USDRT",
+     "Icons for Stage Widget": "Ikony widżetu sceny",
+     "If no lights are present when you open a stage, use a default lighting rig.": "Jeśli po otwarciu sceny nie ma świateł, użyj domyślnego zestawu oświetlenia.",
+     "Ignore All": "Ignoruj wszystko",
+@@ -1030,6 +1041,7 @@
+     "Mesh Properties implementation for NVIDIA RTX Remix StageCraft App": "Implementacja właściwości siatek dla aplikacji NVIDIA RTX Remix StageCraft",
+     "Mesh optimization": "Optymalizacja siatek",
+     "Meshes": "Siatki",
++    "Metrics Core": "Rdzeń metryk",
+     "Micro-Service MCP Server Core for NVIDIA RTX Remix": "Rdzeń serwera MCP usług dla NVIDIA RTX Remix",
+     "Micro-Service for NVIDIA RTX Remix Core": "Usługa mikroserwisowa rdzenia NVIDIA RTX Remix",
+     "Micro-Service to drive the Flux Mass Validation": "Usługa mikroserwisowa sterująca walidacją masową Flux",
+@@ -1070,6 +1082,8 @@
+     "NRD (Real-time)": "NRD (czas rzeczywisty)",
+     "NRD Denoising": "Odszumianie NRD",
+     "NVIDIA Aftermath GPU crash dump SDK is not integrated in the Linux runtime; Vulkan validation and logs are used.": "SDK NVIDIA Aftermath do zrzutów awarii GPU nie jest zintegrowane w runtime Linuksa; używane są walidacja Vulkan i logi.",
++    "NVIDIA IndeX Core": "Rdzeń NVIDIA IndeX",
++    "NVIDIA IndeX Libraries": "Biblioteki NVIDIA IndeX",
+     "NVIDIA RTX Remix": "NVIDIA RTX Remix",
+     "NVIDIA RTX Remix (Full)": "NVIDIA RTX Remix (pełny)",
+     "NVIDIA RTX Remix AI Tools Bundle": "Zestaw narzędzi AI NVIDIA RTX Remix",
+@@ -1173,6 +1187,7 @@
+     "No native NVIDIA NRC library for Linux; ReSTIR GI and SHaRC are used as indirect lighting caches.": "Brak natywnej biblioteki NVIDIA NRC dla Linuksa; jako pamięci podręczne oświetlenia pośredniego używane są ReSTIR GI i SHaRC.",
+     "No outputs": "Brak wyjść",
+     "No prims found": "Nie znaleziono primów",
++    "No request pending.": "Brak oczekującego żądania.",
+     "No skinned replacement scale repair was needed.": "Nie było potrzebne naprawianie skali zamiany dla szkieletowych siatek.",
+     "No texture to preview": "Brak tekstury do podglądu",
+     "No versions available for this extension anymore.": "Ta wersja rozszerzenia nie jest już dostępna.",
+@@ -1221,6 +1236,7 @@
+     "Omniverse Kit Hydra Texture": "Tekstura Hydra Omniverse Kit",
+     "Omniverse Kit Stage Window": "Okno sceny Omniverse Kit",
+     "Omniverse RTX": "Omniverse RTX",
++    "Omniverse UJITSO default instances": "Domyślne instancje Omniverse UJITSO",
+     "On": "Wł.",
+     "Only When Object Hit": "  Tylko po trafieniu w obiekt",
+     "Only adjust center of interest when double clicking on an object.": "Dostosowuj punkt zainteresowania tylko po dwukrotnym kliknięciu obiektu.",
+@@ -1288,6 +1304,7 @@
+     "Perspective": "Perspektywa",
+     "Pip Archive": "Archiwum pip",
+     "Pip archive of omni.flux": "Archiwum pip omni.flux",
++    "Pipeline Cache": "Cache potoków",
+     "Pivot Placement": "Położenie punktu obrotu",
+     "Pixar Hydra Engine": "Silnik Pixar Hydra",
+     "Pixar Storm": "Pixar Storm",
+@@ -1345,7 +1362,9 @@
+     "Property Window": "Okno właściwości",
+     "Property Window widgets that displays USD related information.": "Widżety okna właściwości wyświetlające informacje o USD.",
+     "Property widget used by the content library widget": "Widżet właściwości używany przez widżet biblioteki treści",
++    "Protobuf Shared Libraries for Linux - a patched version of v5.26.0 that wont fail when things are registered multiple times": "Biblioteki współdzielone Protobuf dla Linuksa - poprawiona wersja 5.26.0, która nie zgłasza błędu przy wielokrotnej rejestracji",
+     "Provide Python bindings to read GPU stats and performance info for rendering.": "Wiązania Python do odczytu statystyk GPU i informacji o wydajności renderowania.",
++    "Provides access to the NVIDIA IndeX library.": "Zapewnia dostęp do biblioteki NVIDIA IndeX.",
+     "Provides an abstraction layer between CUDA compute and D3D/Vulkan compute. It is used as fabric's gateway to CUDA": "Warstwa abstrakcji między obliczeniami CUDA a D3D/Vulkan. Służy jako brama Fabric do CUDA",
+     "Provides an interface to the BlobKey key management system for various key-value stores in Omniverse.": "Interfejs do systemu zarządzania kluczami BlobKey dla magazynów klucz-wartość w Omniverse.",
+     "Provides interface for time information": "Interfejs informacji o czasie",
+@@ -1366,8 +1385,10 @@
+     "Quit": "Zakończ",
+     "Quit application": "Zamknij aplikację",
+     "RESTART APP": "URUCHOM PONOWNIE",
++    "RTX Hydra Engine": "Silnik Hydra RTX",
+     "RTX IO": "RTX IO",
+     "RTX IO Core": "Rdzeń RTX IO",
++    "RTX Projector Schemas": "Schematy projektorów RTX",
+     "RTX Raycast Query": "Zapytanie raycast RTX",
+     "RTX Remix Aftermath Preload": "Wstępne wczytywanie Aftermath RTX Remix",
+     "RTX Remix Asset Pipeline Steps": "Kroki przetwarzania zasobów RTX Remix",
+@@ -1707,6 +1728,7 @@
+     "The omni.usd extension is the python frontend of omni.usd.core extension. It provides both synchronous/asynchronous interfaces in C++ and Python to manage UsdContext, and do state query. It also provides common utitlies and undoable commands for wrapped USD operations. omni.usd is the foundation component for all other extentions that need to access USD.": "Rozszerzenie omni.usd to frontend Pythona dla omni.usd.core. Udostępnia synchroniczne i asynchroniczne interfejsy w C++ i Pythonie do zarządzania UsdContext i odpytywania stanu. Zawiera też typowe narzędzia i polecenia z możliwością cofnięcia dla operacji USD. omni.usd jest podstawą wszystkich rozszerzeń korzystających z USD.",
+     "The omni.usd.core extension loads and initializes USD and Hydra. It provides managed UsdContext for easy USD Stage access, and life-cycle management.": "Rozszerzenie omni.usd.core wczytuje i inicjalizuje USD oraz Hydrę. Zapewnia zarządzany UsdContext ułatwiający dostęp do scen USD i zarządzanie cyklem życia.",
+     "The output directory is not empty.\n\nDeleting the existing package can take a while and cannot be cancelled once it starts.\n\nWould you like to delete the directory content or cancel the packaging process?": "Katalog wynikowy nie jest pusty.\n\nUsuwanie istniejącego pakietu może potrwać, a po rozpoczęciu nie można go anulować.\n\nUsunąć zawartość katalogu czy anulować pakowanie?",
++    "The pipeline cache will be cleared on the next start.": "Cache potoków zostanie wyczyszczony przy następnym uruchomieniu.",
+     "The prim is not visible because the following {} not rendered in the viewport: \n- {}": "Prim nie jest widoczny, ponieważ następujące {} nie są renderowane w viewporcie: \n- {}",
+     "The prim originates from a {} layer.": "Prim pochodzi z warstwy {}.",
+     "The prim's visibility is not affected by the assigned categories": "Widoczność primu nie zależy od przypisanych kategorii",
+@@ -1760,6 +1782,7 @@
+     "This is the window mass processing of the validator": "Okno masowego przetwarzania walidatora",
+     "This job started before its server could be changed. No changes were made.": "Zadanie rozpoczęło się przed zmianą serwera. Nie wprowadzono zmian.",
+     "This layer has no modifications to transfer.": "Ta warstwa nie ma zmian do przeniesienia.",
++    "This lightweight extension loads carb.volume and its dependencies and provides the carb.volume Python bindings.": "To lekkie rozszerzenie wczytuje carb.volume z zależnościami i udostępnia jego powiązania dla Pythona.",
+     "This preset contains values that do not match the workflow inputs. Update the preset in ComfyUI and try again.": "To ustawienie wstępne zawiera wartości niezgodne z danymi wejściowymi przepływu pracy. Zaktualizuj je w ComfyUI i spróbuj ponownie.",
+     "This project was created without the required metadata. Please use the Open > Edit workflow in the Project Wizard to repair the project by picking MOD layers in the edit workflow and opening the newly edited project.": "Projekt utworzono bez wymaganych metadanych. Użyj przepływu Otwórz → Edytuj w kreatorze projektów, aby naprawić projekt: wybierz warstwy moda w przepływie edycji i otwórz nowo edytowany projekt.",
+     "This server does not support checkpoints.": "Ten serwer nie obsługuje punktów kontrolnych.",
+@@ -1806,7 +1829,10 @@
+     "UI Framework": "Framework interfejsu",
+     "UI Testing Helper functions": "Funkcje pomocnicze testów interfejsu",
+     "UI to batch converts obj, fbx, etc files to usd files": "Interfejs do wsadowej konwersji plików OBJ, FBX i innych do formatu USD",
++    "UJITSO Build System Client": "Klient systemu budowania UJITSO",
+     "UP TO DATE": "AKTUALNE",
++    "USD Animation schema": "Schemat animacji USD",
++    "USD Applied API Schemas for RTX renderer": "Schematy Applied API USD dla renderera RTX",
+     "USD Check Validator Plugins": "Wtyczki walidacji sprawdzania USD",
+     "USD Collection Utils": "Narzędzia kolekcji USD",
+     "USD Collection Utils (Preview)": "Narzędzia kolekcji USD (podgląd)",
+@@ -1819,20 +1845,26 @@
+     "USD Omni Playback schema": "Schemat odtwarzania USD Omni",
+     "USD OmniGraph Schema": "Schemat USD OmniGraph",
+     "USD OmniScripting Schema": "Schemat USD OmniScripting",
++    "USD Particle Field Schemas": "Schematy pól cząsteczek USD",
++    "USD Physical Lighting Schemas": "Schematy oświetlenia fizycznego USD",
+     "USD Preview Surface": "USD Preview Surface",
+     "USD Preview Surface Texture": "Tekstura USD Preview Surface",
+     "USD Prim Copy Paste": "Kopiowanie i wklejanie primów USD",
+     "USD Property Adapter": "Adapter właściwości USD",
+     "USD Property Window Widgets": "Widżety okna właściwości USD",
++    "USD RTX Renderer Applied API Schemas": "Schematy Applied API USD renderera RTX",
+     "USD Reference path...": "Ścieżka odwołania USD…",
+     "USD Schemas defined for the objects in OmniGraph": "Schematy USD zdefiniowane dla obiektów OmniGraph",
+     "USD Schemas defined for the objects in OmniScripting": "Schematy USD zdefiniowane dla obiektów OmniScripting",
++    "USD Schemas for Particle Field representations including 3D Gaussian Splats": "Schematy USD dla reprezentacji pól cząsteczek, w tym 3D Gaussian Splats",
++    "USD Schemas for physical lighting": "Schematy USD dla oświetlenia fizycznego",
+     "USD Selector Validator Plugins": "Wtyczki walidacji selektora USD",
+     "USD Stage Validator Plugins": "Wtyczki walidacji sceny USD",
+     "USD Undo": "Cofanie USD",
+     "USD audio schema": "Schemat audio USD",
+     "USD context plugins for the Remix stage manager": "Wtyczki kontekstu USD dla menedżera sceny Remix",
+     "USD schema for adding properties to control animated textures.": "Schemat USD dodający właściwości sterujące animowanymi teksturami.",
++    "USD schemas for projectors and decals functionality": "Schematy USD dla projektorów i naklejek (decals)",
+     "USDRT Scenegraph API": "API scenografu USDRT",
+     "Udim menu": "Menu UDIM",
+     "Ultra Performance": "Ultra wydajność",
+@@ -1950,8 +1982,10 @@
+     "content Browser Registry": "Rejestr przeglądarki zasobów",
+     "cuBric delivers a CUDA-based GPU runtime enabling high-performance array programming.": "cuBric dostarcza środowisko GPU oparte na CUDA do wydajnego programowania tablicowego.",
+     "distutils Version classes are deprecated.": "Klasy wersji distutils są przestarzałe.",
++    "entry point to load gRPC 1.64.3 Shared Libraries (and their dependencies) for Linux": "punkt wejścia wczytujący biblioteki współdzielone gRPC 1.64.3 (z zależnościami) dla Linuksa",
+     "execute_tool {}": "wykonaj_narzędzie {}",
+     "extension for browser core APIs.": "rozszerzenie podstawowych API przeglądarki.",
++    "gRPC Library": "Biblioteka gRPC",
+     "generic AIOHTTP request": "ogólne żądanie AIOHTTP",
+     "generic Tornado request": "ogólne żądanie Tornado",
+     "generic WSGI request": "ogólne żądanie WSGI",
+@@ -1964,6 +1998,7 @@
+     "numpy.ufunc size changed": "rozmiar numpy.ufunc uległ zmianie",
+     "omni kit browser folder model and widget extension.": "rozszerzenie modelu katalogów i widżetu przeglądarki Omni Kit.",
+     "omni.gpu_foundation shader caches for Vulkan": "pamięci podręczne shaderów omni.gpu_foundation dla Vulkan",
++    "omni.hydra.rtx shader caches for Vulkan": "Cache shaderów omni.hydra.rtx dla Vulkana",
+     "omni.kit.menu.utils - Alive": "omni.kit.menu.utils — działa",
+     "omni.kit.menu.utils - Creator: Not Found": "omni.kit.menu.utils — nie znaleziono kreatora",
+     "omni.kit.menu.utils - Creator: {}": "omni.kit.menu.utils — kreator: {}",
+@@ -1972,6 +2007,7 @@
+     "omni.kit.ui.get_editor_menu() -> omni.kit.menu.utils: {}": "omni.kit.ui.get_editor_menu() → omni.kit.menu.utils: {}",
+     "omni.ui Query API": "API zapytań omni.ui",
+     "or scan the qrcode above, and enter the code below:": "lub zeskanuj kod QR powyżej i wpisz kod poniżej:",
++    "protocol buffers (protobuf) shared libraries": "biblioteki współdzielone protocol buffers (protobuf)",
+     "rtx_texconv: {} (BC4/BC5/BC7/DDS/KMG, mipmaps, linear/sRGB, normal maps)": "rtx_texconv: {} (BC4/BC5/BC7/DDS/KMG, mipmapy, liniowy/sRGB, mapy normalnych)",
+     "rtx_texconv: {} (BC4/BC5/BC7/DDS/KMG, mipmaps, linear/sRGB, normal maps; CPU encoder, no BC6H/EXR on Linux)": "rtx_texconv: {} (BC4/BC5/BC7/DDS/KMG, mipmapy, liniowy/sRGB, mapy normalnych; enkoder CPU, brak BC6H/EXR na Linuksie)",
+     "schemaFrame": "ramka schematu",

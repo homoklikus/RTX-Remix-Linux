@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: RTX Remix Linux port <port@localhost>
 Date: Mon, 14 Dec 2026 02:27:04 +0100
-Subject: [PATCH 03/77] Linux port: shaders, D3D9 ABI shims and 191 native
+Subject: [PATCH 03/82] Linux port: shaders, D3D9 ABI shims and 191 native
  modules
 
 - Generate RTX shaders with the exact NVIDIA Slang package (via Wine) and

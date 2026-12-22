@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Wed, 16 Dec 2026 12:17:58 +0100
-Subject: [PATCH 43/77] Linux: local crash reports with sentry-native (no
+Subject: [PATCH 43/82] Linux: local crash reports with sentry-native (no
  network)
 
 util_sentry_linux.cpp now uses the native Sentry SDK (0.15.3, breakpad

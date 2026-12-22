@@ -1,0 +1,170 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux Port <port@localhost>
+Date: Sun, 20 Dec 2026 16:53:00 +0100
+Subject: [PATCH 82/82] Linux HdRemix: device pool (RTX_HDREMIX_DEVICE_POOL=1,
+ opt-in, stage 8)
+
+A destroyed render delegate hands its Vulkan device, RTX context and
+Remix API registration to the next delegate instead of shutting them
+down. Scene objects are destroyed through the Remix API before the
+hand-over; render targets and compiled pipelines stay. One idle device
+is kept; it is shut down by an atexit handler registered after the
+runtime's statics. Motivation: each new device cost a ~300 ms first
+frame, ~20 MB of host memory the driver keeps after vkDestroyDevice,
+and one more exposure to the driver start-up crash.
+---
+ src/hdremix-linux/hdremixRuntime.cpp | 125 ++++++++++++++++++++++++++-
+ 1 file changed, 121 insertions(+), 4 deletions(-)
+
+diff --git a/src/hdremix-linux/hdremixRuntime.cpp b/src/hdremix-linux/hdremixRuntime.cpp
+index 5b82d27f..71937b75 100644
+--- a/src/hdremix-linux/hdremixRuntime.cpp
++++ b/src/hdremix-linux/hdremixRuntime.cpp
+@@ -1493,6 +1493,51 @@ bool Runtime::recordDepthCopy() {
+ //   always   one compiling thread for the whole session (safe mode)
+ //   off      no limit (DXVK default; the offscreen and windowed renderers never set a limit)
+ // RTX_HDREMIX_COMPILE_SAFETY_SECONDS bounds the start-up phase (default 120 s).
++// Stage 8: device pool (RTX_HDREMIX_DEVICE_POOL=1, opt-in).
++//
++// Kit creates one HdRemix render delegate per stage open or viewport, and each delegate created its
++// own Vulkan device. Every device creation costs a first frame of about 300 ms (pipelines and render
++// targets of the new device), about 20 MB of host memory that the NVIDIA driver does not return after
++// vkDestroyDevice (stage 6 reproducer), and one more chance of the driver start-up crash A1. With the
++// pool, a delegate that is destroyed hands its device, context and Remix API registration to the next
++// delegate instead of shutting them down. All scene objects (meshes, materials, lights, textures) are
++// destroyed through the Remix API before the hand-over, as in a full shutdown; render targets and
++// compiled pipelines are kept. One idle device is kept; any further one is shut down as before.
++namespace {
++  struct PooledCore {
++    dxvk::Rc<dxvk::DxvkInstance> instance;
++    dxvk::Rc<dxvk::DxvkAdapter> adapter;
++    dxvk::Rc<dxvk::DxvkDevice> device;
++    dxvk::Rc<dxvk::RtxContext> context;
++    dxvk::Rc<dxvk::DxvkBuffer> aovReadback;
++    remixapi_Interface api{};
++  };
++  std::mutex g_poolMutex;
++  PooledCore* g_idleCore = nullptr;
++  bool g_poolAtExitRegistered = false;
++
++  bool devicePoolEnabled() {
++    const char* env = std::getenv("RTX_HDREMIX_DEVICE_POOL");
++    return env && std::string(env) == "1";
++  }
++
++  // Shuts the idle device down before the static objects of the runtime are destroyed (the handler
++  // is registered after them, so it runs first).
++  void shutdownIdleCoreAtExit() {
++    std::lock_guard<std::mutex> lock(g_poolMutex);
++    if (g_idleCore == nullptr) {
++      return;
++    }
++    PooledCore* core = g_idleCore;
++    g_idleCore = nullptr;
++    if (core->device != nullptr) {
++      core->device->waitForIdle();
++      dxvk::shutdownNativeRuntime(core->device);
++    }
++    delete core;
++  }
++}
++
+ static void configureCompileThrottle() {
+     // Default "startup" since stage 7. Both limits lower the rate of the driver start-up crash
+     // (glcore +0xe7224d/+0xe7234b) but do not remove it: no limit 6 crashes in 27 test runs,
+@@ -1532,6 +1577,48 @@ bool Runtime::initialize(std::string* error) {
+     try {
+         dxvk::Logger::initRtxLog();
+ 
++        // Stage 8: take over an idle pooled device (see the pool description above).
++        if (devicePoolEnabled()) {
++            PooledCore* core = nullptr;
++            {
++                std::lock_guard<std::mutex> lock(g_poolMutex);
++                core = g_idleCore;
++                g_idleCore = nullptr;
++            }
++            if (core != nullptr) {
++                m_instance = core->instance;
++                m_adapter = core->adapter;
++                m_device = core->device;
++                m_context = core->context;
++                m_aovReadback = core->aovReadback;
++                m_api = core->api;
++                delete core;
++                if (!remixapi_dxvk_RegisterNativeDevice(
++                        m_device.ptr(), static_cast<dxvk::DxvkContext*>(m_context.ptr()))) {
++                    if (error) *error = "failed to register the pooled Remix API device";
++                    shutdown();
++                    return false;
++                }
++                m_device->getCommon()->getSceneManager().requestClear();
++                dxvk::Logger::info("[HdRemix] device pool: reusing the idle Vulkan device");
++                m_initialized = true;
++                m_configApplied = true;
++                if (m_api.SetConfigVariable) {
++                    m_api.SetConfigVariable("rtx.autoExposure.enabled", "0");
++                    m_api.SetConfigVariable("rtx.userBrightness.userBrightness", "35");
++                }
++                for (const auto& entry : copyConfigValues()) {
++                    if (applySpecialConfigVariable(entry.first.c_str(), entry.second.c_str())) {
++                        continue;
++                    }
++                    if (m_api.SetConfigVariable) {
++                        m_api.SetConfigVariable(entry.first.c_str(), entry.second.c_str());
++                    }
++                }
++                return true;
++            }
++        }
++
+         m_instance = new dxvk::DxvkInstance();
+         if (m_instance->adapterCount() == 0) {
+             if (error) *error = "no Vulkan adapters available";
+@@ -1681,12 +1768,42 @@ void Runtime::shutdown() {
+                 m_device->waitForIdle();
+             }
+         }
+-        if (m_api.Shutdown) {
+-            m_api.Shutdown();
+-        } else {
+-            remixapi_dxvk_RegisterNativeDevice(nullptr, nullptr);
++        // Stage 8: hand the device to the pool instead of shutting it down (scene objects are gone).
++        bool pooled = false;
++        if (m_initialized && devicePoolEnabled() && m_device != nullptr && m_context != nullptr) {
++            std::lock_guard<std::mutex> lock(g_poolMutex);
++            if (g_idleCore == nullptr) {
++                m_device->getCommon()->getSceneManager().requestClear();
++                m_device->waitForIdle();
++                remixapi_dxvk_RegisterNativeDevice(nullptr, nullptr);
++                PooledCore* core = new PooledCore();
++                core->instance = m_instance;
++                core->adapter = m_adapter;
++                core->device = m_device;
++                core->context = m_context;
++                core->aovReadback = m_aovReadback;
++                core->api = m_api;
++                g_idleCore = core;
++                if (!g_poolAtExitRegistered) {
++                    std::atexit(shutdownIdleCoreAtExit);
++                    g_poolAtExitRegistered = true;
++                }
++                pooled = true;
++                dxvk::Logger::info("[HdRemix] device pool: Vulkan device kept for the next delegate");
++            }
++        }
++        if (!pooled) {
++            if (m_api.Shutdown) {
++                m_api.Shutdown();
++            } else {
++                remixapi_dxvk_RegisterNativeDevice(nullptr, nullptr);
++            }
+         }
+         m_api = {};
++        if (pooled) {
++            // The pool owns the device now: release only this runtime's references.
++            m_device = dxvk::Rc<dxvk::DxvkDevice>();
++        }
+     }
+ 
+     if (m_device != nullptr) {

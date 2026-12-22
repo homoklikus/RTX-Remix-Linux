@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linux Port <port@localhost>
 Date: Wed, 16 Dec 2026 01:50:17 +0100
-Subject: [PATCH 34/77] dxvk: wait for deferred ray tracing pipeline operations
+Subject: [PATCH 34/82] dxvk: wait for deferred ray tracing pipeline operations
  to complete
 
 vkDeferredOperationJoinKHR returning VK_THREAD_DONE_KHR/VK_THREAD_IDLE_KHR
