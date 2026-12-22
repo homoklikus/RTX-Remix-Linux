@@ -63,14 +63,37 @@ class Sequence:
         z = np.log1p(np.clip(np.abs(z), 0, 1e4)) / np.log1p(1e4)
         mv = _load_raw(self.raw, self.idx, f, "m_primaryScreenSpaceMotionVector")
         h, w = color.shape[:2]
-        assert alb.shape[:2] == (h, w), f"G-buffer {alb.shape} vs color {color.shape}: render with upscaling off"
-        gb = np.concatenate([alb, nrm * 0.5 + 0.5, z], -1)  # 7 channels
-        return (torch.from_numpy(color).permute(2, 0, 1), torch.from_numpy(gb).permute(2, 0, 1),
-                torch.from_numpy(mv).permute(2, 0, 1))
+        gb = torch.from_numpy(np.concatenate([alb, nrm * 0.5 + 0.5, z], -1)).permute(2, 0, 1)  # 7 channels
+        mv = torch.from_numpy(mv).permute(2, 0, 1)
+        if gb.shape[-2:] != (h, w):
+            # The runtime renders the G-buffer at the upscaler's input resolution: bring it to the
+            # displayed resolution (nearest, no mixing of normals/depth across edges); motion
+            # vectors are in render pixels, so they are scaled too.
+            sy, sx = h / gb.shape[-2], w / gb.shape[-1]
+            gb = torch.nn.functional.interpolate(gb[None], size=(h, w), mode="nearest")[0]
+            mv = torch.nn.functional.interpolate(mv[None], size=(h, w), mode="nearest")[0]
+            mv[0] *= sx
+            mv[1] *= sy
+        return torch.from_numpy(color).permute(2, 0, 1), gb, mv
 
 
-def sequences(root):
-    return [Sequence(p) for p in sorted(glob.glob(os.path.join(root, "seq*"))) if os.path.exists(os.path.join(p, "raw", "index.tsv"))]
+def sequences(root, min_mean=0.05):
+    """Rendered sequences; ones whose middle frame is nearly black (the stage 5 "interior" room
+    without its lights in this camera set-up) are skipped and listed on stdout."""
+    out = []
+    for p in sorted(glob.glob(os.path.join(root, "seq*"))):
+        if not os.path.exists(os.path.join(p, "raw", "index.tsv")):
+            continue
+        s = Sequence(p)
+        if not s.frames:
+            continue
+        mid = s.frames[len(s.frames) // 2]
+        mean = float(np.asarray(Image.open(os.path.join(p, f"frame_f{mid:04d}.png")).convert("RGB"), np.float32).mean() / 255)
+        if mean < min_mean:
+            print(f"skip {os.path.basename(p)} (mean {mean:.3f})")
+            continue
+        out.append(s)
+    return out
 
 
 class RealCrops:

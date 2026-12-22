@@ -34,7 +34,6 @@ real = RealCrops(args.real, args.crop)
 G, D = Enhancer().to(dev), PatchDiscriminator().to(dev)
 og = torch.optim.Adam(G.parameters(), 2e-4, betas=(0.5, 0.99))
 od = torch.optim.Adam(D.parameters(), 2e-4, betas=(0.5, 0.99))
-scaler = torch.amp.GradScaler()
 cache = {}
 
 
@@ -77,15 +76,15 @@ log = open(os.path.join(args.out, "train.log"), "a")
 t0 = time.time()
 for step in range(1, args.steps + 1):
     (f0, g0, m0), (f1, g1, m1) = batch()
-    with torch.autocast("cuda", dtype=torch.float16):
+    with torch.autocast("cuda", dtype=torch.bfloat16):
         with torch.no_grad():
             o0 = G(f0, g0, f0)
         o1 = G(f1, g1, warp(o0, m1))
         # discriminator
         r = real.batch(args.batch, dev)
         ld = F.relu(1 - D(r)).mean() + F.relu(1 + D(o1.detach())).mean()
-    od.zero_grad(set_to_none=True); scaler.scale(ld).backward(); scaler.step(od)
-    with torch.autocast("cuda", dtype=torch.float16):
+    od.zero_grad(set_to_none=True); ld.backward(); od.step()
+    with torch.autocast("cuda", dtype=torch.bfloat16):
         adv = -D(o1).mean()
         struct = (edges(o1) - edges(f1)).abs().mean() + (F.avg_pool2d(o1, 8) - F.avg_pool2d(f1, 8)).abs().mean()
         render_consistency = (f1 - warp(f0, m1)).abs().mean(1, keepdim=True)
@@ -93,7 +92,7 @@ for step in range(1, args.steps + 1):
         temp = ((o1 - warp(o0, m1)).abs() * mask).sum() / (mask.sum() * 3 + 1)
         res = (o1 - f1).abs().mean()
         lg = adv + args.w_struct * struct + args.w_temp * temp + args.w_res * res
-    og.zero_grad(set_to_none=True); scaler.scale(lg).backward(); scaler.step(og); scaler.update()
+    og.zero_grad(set_to_none=True); lg.backward(); og.step()
     if step % 200 == 0 or step == 1:
         msg = (f"step {step} d {ld.item():.3f} adv {adv.item():.3f} struct {struct.item():.4f} temp {temp.item():.4f} "
                f"res {res.item():.4f} {time.time() - t0:.0f}s")
