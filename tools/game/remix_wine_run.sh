@@ -88,6 +88,17 @@ echo "prefix:  $PREFIX"
 (cd "$GAME_DIR" && "${cmd[@]}")
 rc=$?
 echo "exit code: $rc"
+# After the timeout, end what is left in the prefix: under Proton, timeout stops only the
+# proton script and the game keeps running (stage 9: four RemixSample instances were left).
+if [[ $rc -eq 124 ]]; then
+  if [[ -n "$PROTON_DIR" ]]; then
+    WINEPREFIX="$PREFIX/pfx" "$PROTON_DIR/files/bin/wineserver" -k 2>/dev/null
+  else
+    ws="$(dirname "$(command -v "$WINE_BIN")")/wineserver"
+    [[ -x "$ws" ]] && WINEPREFIX="$PREFIX" "$ws" -k 2>/dev/null
+  fi
+  echo "prefix processes ended after the timeout"
+fi
 
 echo "new captures in $GAME_DIR/rtx-remix/captures:"
 comm -13 <(sort "$before") <(ls -1 "$GAME_DIR/rtx-remix/captures" 2>/dev/null | sort) | sed 's/^/  /'

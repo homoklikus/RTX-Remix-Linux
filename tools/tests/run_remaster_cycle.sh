@@ -33,11 +33,19 @@ if [[ -z "${DISPLAY:-}" ]]; then xw="$(pgrep -a Xwayland | grep -oE ' :[0-9]+' |
 [[ -z "${XAUTHORITY:-}" ]] && XAUTHORITY="$(ls "$XDG_RUNTIME_DIR"/xauth_* 2>/dev/null | head -1)" && export XAUTHORITY
 fail=0
 step() { echo "CYCLE $1 $2 ${3:-}"; [[ "$2" == PASS ]] || fail=1; }
+# Unreal Engine 1 games leave System/Running.ini when they are ended by the timeout, and on the
+# next start ask whether to start in safe mode (a dialog that blocks the run). The marker of
+# the previous (test) run is moved into the output folder before each start.
+clear_run_marker() {
+  [[ -f "$GD/Running.ini" ]] && mv "$GD/Running.ini" "$OUT/Running.ini.before-$1"
+  return 0
+}
 
 if [[ -z "${CYCLE_ONLY_PLAYBACK:-}" ]]; then
 echo "== 1. capture (Wine)"
 rsync -a --exclude 'playback_*' --exclude 'rtx-remix/captures/*' --exclude 'rtx-remix/logs/*' \
   --exclude 'rtx-remix/mods/*' "$SRC_GAME/" "$G/"
+clear_run_marker capture
 "$ROOT/tools/game/remix_wine_run.sh" --prefix "$PREFIX" "${RUNTIME_OPT[@]}" --capture-frame "${CYCLE_CAPTURE_FRAME:-300}" \
   --no-replacements --timeout "$RUN_TIMEOUT" "$G/$EXE" "${GAME_ARGS[@]}" > "$OUT/capture.log" 2>&1
 CAPTURE="$(find "$GD/rtx-remix/captures" -maxdepth 1 -name 'capture_*.usd' | sort | tail -1)"
@@ -125,6 +133,7 @@ if [[ -n "$(find "$PKG" -name 'mod.usd*' 2>/dev/null)" ]]; then
     # The runtime writes Screenshots/ next to the game; one attempt more if no screenshot appeared.
     for attempt in 1 2; do
       mkdir -p "$GD/Screenshots"; find "$GD/Screenshots" -maxdepth 1 -name 'rtxImagePostTonemapping*.dds' -exec mv -t "$OUT" {} + 2>/dev/null
+      clear_run_marker "playback-$v-$attempt"
       DXVK_DUMP_SCREENSHOT_FRAME="${CYCLE_SCREENSHOT_FRAME:-600}" "$ROOT/tools/game/remix_wine_run.sh" --prefix "$PREFIX" \
         --timeout "$RUN_TIMEOUT" "$G/$EXE" "${GAME_ARGS[@]}" > "$OUT/playback-$v-$attempt.log" 2>&1
       shot="$(find "$GD/Screenshots" -maxdepth 1 -name 'rtxImagePostTonemapping*.dds' | sort | tail -1)"
