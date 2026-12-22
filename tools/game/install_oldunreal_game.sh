@@ -25,11 +25,24 @@ if compgen -G "$DEST/Maps/*.uz" >/dev/null; then
   n_unr=$(ls "$DEST/Maps"/*.unr 2>/dev/null | wc -l); n_uz=$(ls "$DEST/Maps"/*.uz | wc -l)
   echo "maps: $n_unr .unr from $n_uz .uz"
 fi
-# Direct3D 9 renderer by default (D3D9Drv from the OldUnreal patch)
-ini=$(ls "$DEST/System"/Default.ini 2>/dev/null || true)
-if [[ -n "$ini" ]]; then
-  sed -i -E 's/^GameRenderDevice=.*/GameRenderDevice=D3D9Drv.D3D9RenderDevice/' "$ini"
-  grep -m1 '^GameRenderDevice' "$ini"
-fi
+# Direct3D 9 renderer (D3D9Drv from the OldUnreal patch) in Default.ini and in the game ini
+# the disc ships (UnrealTournament.ini / Unreal.ini). The disc ini selects SoftDrv with
+# FirstRun=0, so without this the game runs the software renderer and RTX Remix captures
+# only the blitted frame (stage 9 finding). The first-run wizard is marked as done and the
+# game starts in a 1280x720 window. The original ini is kept as <name>.ini.orig.
+first_run=227; [[ "$KIND" == ut99 ]] && first_run=469
+for ini in "$DEST/System"/Default.ini "$DEST/System"/UnrealTournament.ini "$DEST/System"/Unreal.ini; do
+  [[ -f "$ini" ]] || continue
+  [[ -f "$ini.orig" ]] || cp -p "$ini" "$ini.orig"
+  sed -i -E \
+    -e 's/^GameRenderDevice=.*/GameRenderDevice=D3D9Drv.D3D9RenderDevice/' \
+    -e 's/^WindowedRenderDevice=.*/WindowedRenderDevice=D3D9Drv.D3D9RenderDevice/' \
+    -e 's/^RenderDevice=.*/RenderDevice=D3D9Drv.D3D9RenderDevice/' \
+    -e "s/^FirstRun=.*/FirstRun=$first_run/" \
+    -e 's/^StartupFullscreen=.*/StartupFullscreen=False/' \
+    -e 's/^WindowedViewportX=.*/WindowedViewportX=1280/' \
+    -e 's/^WindowedViewportY=.*/WindowedViewportY=720/' "$ini"
+  echo "$(basename "$ini"): $(grep -cE '^(Game|Windowed|)RenderDevice=D3D9Drv' "$ini") render device entries set to D3D9Drv"
+done
 ls "$DEST/System" | grep -iE '^(UnrealTournament|Unreal)\.exe$|D3D9Drv' || true
 echo "installed $KIND into $DEST"

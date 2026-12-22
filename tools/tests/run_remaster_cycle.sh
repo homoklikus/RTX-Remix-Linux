@@ -41,7 +41,19 @@ rsync -a --exclude 'playback_*' --exclude 'rtx-remix/captures/*' --exclude 'rtx-
 "$ROOT/tools/game/remix_wine_run.sh" --prefix "$PREFIX" "${RUNTIME_OPT[@]}" --capture-frame "${CYCLE_CAPTURE_FRAME:-300}" \
   --no-replacements --timeout "$RUN_TIMEOUT" "$G/$EXE" "${GAME_ARGS[@]}" > "$OUT/capture.log" 2>&1
 CAPTURE="$(find "$GD/rtx-remix/captures" -maxdepth 1 -name 'capture_*.usd' | sort | tail -1)"
-[[ -n "$CAPTURE" ]] && step capture PASS "$CAPTURE" || step capture FAIL "no capture USD"
+# A capture counts only if it holds the scene: CYCLE_MIN_MESHES / CYCLE_MIN_TEXTURES (stage 9:
+# a game that fell back to its software renderer produced a capture of 2 meshes and 1 texture).
+if [[ -n "$CAPTURE" ]]; then
+  n_mesh=$(find "$GD/rtx-remix/captures/meshes" -name '*.usd*' 2>/dev/null | wc -l)
+  n_tex=$(find "$GD/rtx-remix/captures/textures" -name '*.dds' 2>/dev/null | wc -l)
+  if (( n_mesh >= ${CYCLE_MIN_MESHES:-1} && n_tex >= ${CYCLE_MIN_TEXTURES:-1} )); then
+    step capture PASS "$CAPTURE ($n_mesh meshes, $n_tex textures)"
+  else
+    step capture FAIL "$CAPTURE has $n_mesh meshes and $n_tex textures (minimum ${CYCLE_MIN_MESHES:-1}/${CYCLE_MIN_TEXTURES:-1})"
+  fi
+else
+  step capture FAIL "no capture USD"
+fi
 # Capture mode only for the capture run: remove the line remix_wine_run.sh added to the copy.
 sed -i '/^rtx.enableReplacementAssets = False$/d' "$GD/rtx.conf"
 

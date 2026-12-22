@@ -64,6 +64,11 @@ export WINEDLLOVERRIDES="d3d9=n,b${WINEDLLOVERRIDES:+;$WINEDLLOVERRIDES}"
 before="$(mktemp)"; ls -1 "$GAME_DIR/rtx-remix/captures" > "$before" 2>/dev/null
 
 cmd=()
+# Started outside the graphical session (SSH, cron, scripts): use the session's display.
+uid="$(id -u)"; export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$uid}"
+[[ -z "${DISPLAY:-}" ]] && export DISPLAY="$(pgrep -a Xwayland | grep -oE ' :[0-9]+' | head -1 | tr -d ' ')"
+[[ -z "${XAUTHORITY:-}" ]] && export XAUTHORITY="$(ls "$XDG_RUNTIME_DIR"/xauth_* 2>/dev/null | head -1)"
+[[ -z "${WAYLAND_DISPLAY:-}" ]] && export WAYLAND_DISPLAY="$(ls "$XDG_RUNTIME_DIR" 2>/dev/null | grep -m1 '^wayland-[0-9]*$')"
 if [[ -n "$PROTON_DIR" ]]; then
   export STEAM_COMPAT_DATA_PATH="$PREFIX"
   export STEAM_COMPAT_CLIENT_INSTALL_PATH="${STEAM_COMPAT_CLIENT_INSTALL_PATH:-$HOME/.steam/steam}"
