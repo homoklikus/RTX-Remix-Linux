@@ -275,8 +275,13 @@ async def main():
     d = mean_diff(f1, f2)
     print(f"PROBE features animation diff={d:.2f}", flush=True)
     check(d > 1.0, "animation and particles change the image over time")
-    light = region_mean(f2, (0.4, 0.05, 0.6, 0.3))
-    check(light[0] > light[2], "red sphere light lights the scene")
+    # light: the sphere light changes colour (red -> blue); the image must follow
+    stage = ctx.get_stage()
+    UsdLux.SphereLight(stage.GetPrimAtPath("/World/Bulb")).GetColorAttr().Set(Gf.Vec3f(0.1, 0.2, 1.0))
+    f3 = await capture(viewport, "features_light_blue.png", 90)
+    red_m, blue_m = region_mean(f2, (0, 0, 1, 1)), region_mean(f3, (0, 0, 1, 1))
+    print(f"PROBE features light red={[round(v, 1) for v in red_m]} blue={[round(v, 1) for v in blue_m]}", flush=True)
+    check((red_m[0] - red_m[2]) > (blue_m[0] - blue_m[2]) + 1.0, "sphere light colour change reaches the image")
 
     # resolution
     for res, name in (((1920, 1080), "res_1920.png"), ((960, 540), "res_960.png")):
