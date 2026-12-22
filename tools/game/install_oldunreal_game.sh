@@ -30,7 +30,7 @@ fi
 # FirstRun=0, so without this the game runs the software renderer and RTX Remix captures
 # only the blitted frame (stage 9 finding). The first-run wizard is marked as done and the
 # game starts in a 1280x720 window. The original ini is kept as <name>.ini.orig.
-first_run=227; [[ "$KIND" == ut99 ]] && first_run=469
+first_run=227; [[ "$KIND" == ut || "$KIND" == ut99 ]] && first_run=469
 for ini in "$DEST/System"/Default.ini "$DEST/System"/UnrealTournament.ini "$DEST/System"/Unreal.ini; do
   [[ -f "$ini" ]] || continue
   [[ -f "$ini.orig" ]] || cp -p "$ini" "$ini.orig"

@@ -1,22 +1,27 @@
 #!/usr/bin/env python3
-"""Builds the NVIDIA driver report package (stage 5). Nothing is sent anywhere.
+"""Builds the NVIDIA driver report package. Nothing is sent anywhere.
 
-Collects, into <out>/ (default .data/nvidia-report-package-<date>):
-  README.md                 the English report (docs/nvidia-driver-crash-report-en.md, anonymised)
-  CLASSIFICATION.md         driver / upstream / port / external-library separation of the findings
-  startup/, memory/         stage 7 start-up compile-safety study and Toolkit memory soak
-  reproducer/               tools/native/tests/driver_init_stress.cpp, its shaders and run script
-  reproducer-memory/        plain Vulkan reproducer of the host memory retained per device lifecycle
-                            by ray tracing pipeline compilation, its recipe and results (stage 6)
-  backtraces/<pid>.txt      thread stacks of every systemd-coredump record with the libnvidia
-                            signature (core-info texts from .data/diag/cores, anonymised);
-                            core dumps themselves are NOT copied
-  statistics/               crash loop tables and statistics
-  validation/               validation-layer log excerpts of the run that crashed under validation
-  environment.txt           GPU, driver, kernel, distribution, Vulkan ICDs (no host or user names)
-  reproducer-submit-memory/ stage 8: host memory per vkQueueSubmit (A7), plain Vulkan reproducer,
-                            results, allocation owners, Kit heap profiles and Vulkan object counts
-  PRIVACY-CHECK.txt         remaining matches of the privacy patterns (must be empty)
+Stage 9: one folder per report, each complete on its own (report with instructions, minimal
+reproducer, measurements, environment). Collects, into <out>/ (default
+.data/nvidia-report-package-<date>):
+  README.md                     index (docs/nvidia/README.md)
+  CLASSIFICATION.md             driver / upstream / port / external-library separation of the findings
+  reports/A1/                   sporadic SIGSEGV in a driver-created thread after device creation
+    REPORT.md                   docs/nvidia/A1-driver-thread-crash-en.md
+    reproducer/                 tools/native/tests/driver_init_stress.cpp, its shaders and run script
+    startup/, statistics/       start-up compile-safety studies (stage 7) and crash loop tables
+    idle-series-stage9/         stage 9 series on the idle machine, with and without the device pool
+    backtraces/<pid>.txt        thread stacks of every systemd-coredump record with the libnvidia
+                                signature (core-info texts, anonymised); core dumps are NOT copied
+    validation/                 validation-layer log excerpt of the run that crashed under validation
+  reports/A3/                   host memory of ray tracing pipeline compilation kept after vkDestroyDevice
+    REPORT.md, reproducer/ (rt_pipeline_leak_repro.cpp, recipe), results/
+  reports/A7/                   host memory per vkQueueSubmit until vkDestroyDevice
+    REPORT.md, reproducer/ (vk_gl_interop_repro.c, Vulkan object count layer), results/,
+    kit-evidence/ (stage 8 heap profiles and object counts), toolkit-memory/ (stage 7 soak),
+    main-loop-limit-stage9/ (Toolkit main-loop limit: submissions, power, latency)
+  reports/<id>/environment.txt  GPU, driver, kernel, distribution, Vulkan ICDs (no host or user names)
+  PRIVACY-CHECK.txt             remaining matches of the privacy patterns (must be empty)
 Anonymisation: project root -> <project>, home -> <home>, user and host names -> <user>/<host>,
 e-mail addresses, IPv4 addresses, long hex tokens and environment-variable dumps are removed.
 Usage: build_nvidia_package.py <project root> [out]
@@ -64,7 +69,12 @@ def write(path, text):
 
 
 os.makedirs(out, exist_ok=True)
-write(os.path.join(out, "README.md"), open(os.path.join(root, "docs", "nvidia-driver-crash-report-en.md")).read())
+A1 = os.path.join(out, "reports", "A1")
+A3 = os.path.join(out, "reports", "A3")
+A7 = os.path.join(out, "reports", "A7")
+write(os.path.join(out, "README.md"), open(os.path.join(root, "docs", "nvidia", "README.md")).read())
+for d, f in ((A1, "A1-driver-thread-crash-en.md"), (A3, "A3-device-destroy-leak-en.md"), (A7, "A7-submit-memory-en.md")):
+    write(os.path.join(d, "REPORT.md"), open(os.path.join(root, "docs", "nvidia", f)).read())
 cls = os.path.join(root, "docs", "nvidia-findings-classification-en.md")
 if os.path.exists(cls):
     write(os.path.join(out, "CLASSIFICATION.md"), open(cls).read())
@@ -84,9 +94,30 @@ for src, dst, names in (
     for nme in names:
         p = os.path.join(root, src, nme)
         if os.path.exists(p):
-            write(os.path.join(out, dst, nme), open(p, errors="replace").read())
+            base = A7 if dst.startswith("memory") else A1
+            dst2 = dst.replace("memory", "toolkit-memory", 1) if dst.startswith("memory") else dst
+            write(os.path.join(base, dst2, nme), open(p, errors="replace").read())
 
-rep = os.path.join(out, "reproducer")
+# Stage 9: A1 series on the idle machine, 40 Toolkit sessions with the device pool and 40 without.
+for tag in ("a1-pool", "a1-nopool"):
+    d = os.path.join(root, ".data/diag/stage9-20261222", tag)
+    for nme in ("results.tsv", "stats.txt", "summary.txt", "driver.txt"):
+        p = os.path.join(d, nme)
+        if os.path.exists(p):
+            write(os.path.join(A1, "idle-series-stage9", tag + "-" + nme), open(p, errors="replace").read())
+
+# Stage 9: Toolkit main-loop limit (submissions per second, power, latency) for A7.
+d = os.path.join(root, ".data/diag/stage9-20261222")
+p = os.path.join(d, "mll-eval.log")
+if os.path.exists(p):
+    lines = [l for l in open(p, errors="replace") if re.match(r"(MLL|SAMPLE|==)", l)]
+    write(os.path.join(A7, "main-loop-limit-stage9", "measurements.txt"),
+          "Toolkit main-loop limit, 120 s steady state per setting (tools/tests/run_main_loop_limit_eval.sh).\n"
+          "limit=0 means no limit. submits_per_s comes from the Vulkan object count layer.\n\n" + "".join(lines))
+for p in sorted(glob.glob(os.path.join(d, "mll-eval", "limit-*", "vkcount.txt"))):
+    write(os.path.join(A7, "main-loop-limit-stage9", os.path.basename(os.path.dirname(p)) + "-vkcount.txt"), open(p, errors="replace").read())
+
+rep = os.path.join(A1, "reproducer")
 os.makedirs(rep, exist_ok=True)
 for f in ["tools/native/tests/driver_init_stress.cpp", "tools/native/run_driver_init_stress.sh"]:
     p = os.path.join(root, f)
@@ -97,7 +128,7 @@ for p in glob.glob(os.path.join(root, "tools/native/tests/driver_init_stress_sha
 
 # Stage 6: host memory retained per device lifecycle by ray tracing pipeline compilation, plain
 # Vulkan reproducer (recipe = the RTX Remix ray tracing pipelines and their SPIR-V; open source).
-mem = os.path.join(out, "reproducer-memory")
+mem = os.path.join(A3, "reproducer")
 for f in ["tools/native/tests/rt_pipeline_leak_repro.cpp", "tools/diag/gfxr_rt_recipe.py", "tools/diag/rt_leak_repro_study.sh"]:
     p = os.path.join(root, f)
     if os.path.exists(p):
@@ -113,26 +144,26 @@ for d in sorted(glob.glob(os.path.join(rd, "study-*"))):
     for f in ["SUMMARY.txt", "driver.txt"] + [os.path.basename(x) for x in glob.glob(os.path.join(d, "*.tsv"))]:
         p = os.path.join(d, f)
         if os.path.exists(p):
-            write(os.path.join(mem, "results", os.path.basename(d) + "-" + f), open(p).read())
+            write(os.path.join(A3, "results", os.path.basename(d) + "-" + f), open(p).read())
 p = os.path.join(rd, "owners", "owners.txt")
 if os.path.exists(p):
-    write(os.path.join(mem, "results", "allocation-owners.txt"), open(p).read())
+    write(os.path.join(A3, "results", "allocation-owners.txt"), open(p).read())
     for tag in ["cycle-20", "cycle-60"]:
         q = os.path.join(rd, "owners", tag + ".txt")
         if os.path.exists(q):  # top stacks only: the full dump lists every live allocation site
-            write(os.path.join(mem, "results", "allocation-stacks-" + tag + ".txt"), "".join(open(q, errors="replace").readlines()[:400]))
+            write(os.path.join(A3, "results", "allocation-stacks-" + tag + ".txt"), "".join(open(q, errors="replace").readlines()[:400]))
 
 # Stage 8: host memory grows with every vkQueueSubmit until vkDestroyDevice (A7). Plain Vulkan
 # reproducer, its results and allocation owners, and the Kit evidence (heap profiles, live Vulkan
 # object counts, main-loop limit).
-sub = os.path.join(out, "reproducer-submit-memory")
-for f in ["tools/diag/vk_gl_interop_repro.c", "docs/nvidia-driver-submit-memory-report-en.md"]:
+sub = A7
+for f in ["tools/diag/vk_gl_interop_repro.c"]:
     p = os.path.join(root, f)
     if os.path.exists(p):
-        write(os.path.join(sub, os.path.basename(f)), open(p).read())
+        write(os.path.join(sub, "reproducer", os.path.basename(f)), open(p).read())
 for f in glob.glob(os.path.join(root, "tools/diag/vk_object_count/*")):
     if os.path.isfile(f):
-        write(os.path.join(sub, "vk_object_count_layer", os.path.basename(f)), open(f).read())
+        write(os.path.join(sub, "reproducer", "vk_object_count_layer", os.path.basename(f)), open(f).read())
 dr = os.path.join(root, ".data/diag/stage8-20261220/driver-repro")
 for f in ["submit-2000.txt", "submit-200.txt", "import-100.txt", "submit-destroy.txt", "jeprof-diff-5-35.txt", "driver.txt"]:
     p = os.path.join(dr, f)
@@ -161,10 +192,10 @@ for p in sorted(glob.glob(os.path.join(root, ".data/diag/cores/coredump-info.*.t
         s = line.strip()
         if s.startswith(("Signal:", "Stack trace of thread", "#")) or not s:
             keep.append(line)
-    write(os.path.join(out, "backtraces", os.path.basename(p).replace("coredump-info.", "")), "\n".join(keep) + "\n")
+    write(os.path.join(A1, "backtraces", os.path.basename(p).replace("coredump-info.", "")), "\n".join(keep) + "\n")
     n += 1
 
-st = os.path.join(out, "statistics")
+st = os.path.join(A1, "statistics")
 for d in ["crash-loop-2000-20261217", "crash-loop-long-20261217", "crash-loop-20261217"]:
     for f in ["results.tsv", "statistics.txt"]:
         p = os.path.join(root, ".data/diag", d, f)
@@ -175,7 +206,7 @@ v = os.path.join(root, ".data/diag/lifecycle-rss-20261217/validation/out.log")
 if os.path.exists(v):
     lines = open(v, errors="replace").read().splitlines()
     sel = [l for l in lines if re.search(r"Validation|VUID|VK_DEBUG_REPORT|SCENARIO|RESOURCE|layer", l)]
-    write(os.path.join(out, "validation", "lifecycle-validation-excerpt.txt"),
+    write(os.path.join(A1, "validation", "lifecycle-validation-excerpt.txt"),
           "Validation-layer run that crashed in the driver (core 716734). Lines mentioning the layer:\n" + "\n".join(sel[:400]) + "\n")
 
 
@@ -195,7 +226,8 @@ env = "\n".join([
     "Vulkan ICD manifests: " + sh("ls /usr/share/vulkan/icd.d").replace("\n", " ").strip(),
     "Session: KDE Plasma (kwin_wayland) with Xwayland",
 ])
-write(os.path.join(out, "environment.txt"), env + "\n")
+for d in (A1, A3, A7):
+    write(os.path.join(d, "environment.txt"), env + "\n")
 
 hits = []
 for dp, _, fs in os.walk(out):

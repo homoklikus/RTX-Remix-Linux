@@ -10,7 +10,7 @@
 #   tools/game/remix_wine_run.sh [options] <game.exe> [game arguments...]
 # Options:
 #   --wine BIN             Wine binary (default: /opt/wine-staging/bin/wine if present, else wine)
-#   --proton DIR           use Proton from DIR (its "proton" script) instead of Wine; untested here
+#   --proton DIR           use Proton from DIR (its "proton" script) instead of Wine; does not work yet (stage 9: no frame reaches the window, docs/etap-9.md)
 #   --prefix DIR           Wine prefix / Proton compat data dir (default: <game dir>/.remix-wineprefix)
 #   --capture-frame N      capture the scene once frame N is reached (DXVK_RTX_CAPTURE_ENABLE_ON_FRAME)
 #   --no-replacements      start without mod replacements (needed for a capture)
