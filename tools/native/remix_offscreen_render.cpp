@@ -720,9 +720,19 @@ bool saveTarget(const dxvk::Rc<dxvk::DxvkDevice>& device, const dxvk::Rc<dxvk::R
 // buffer-by-buffer comparison of runs (diagnostics only; changes nothing in the render).
 // Aliased resources are written only while they own their memory; their content is
 // whatever the last pass of the frame left there.
+// OFFSCREEN_DUMP_RAW_ONLY=name,name: dump only these images/buffers (stage 9, training data for the
+// neural appearance study: final output, albedo, normals, depth and motion vectors of every frame).
+static bool rawDumpSelected(const char* name) {
+  const char* only = std::getenv("OFFSCREEN_DUMP_RAW_ONLY");
+  if (only == nullptr || *only == 0)
+    return true;
+  const std::string list = std::string(",") + only + ",";
+  return list.find(std::string(",") + name + ",") != std::string::npos;
+}
+
 bool dumpRawImage(const dxvk::Rc<dxvk::DxvkDevice>& device, const dxvk::Rc<dxvk::RtxContext>& context,
                   const std::string& dir, uint32_t frame, const char* name, const dxvk::Rc<dxvk::DxvkImage>& image) {
-  if (image == nullptr)
+  if (image == nullptr || !rawDumpSelected(name))
     return false;
   const VkFormat format = image->info().format;
   const dxvk::DxvkFormatInfo* fi = dxvk::imageFormatInfo(format);
@@ -828,7 +838,7 @@ void dumpRawFrame(const dxvk::Rc<dxvk::DxvkDevice>& device, const dxvk::Rc<dxvk:
   DUMP_A(m_primaryVirtualMotionVector); DUMP_A(m_primaryBaseReflectivity); DUMP_A(m_primarySpecularAlbedo);
   DUMP_A(m_primaryDisocclusionMaskForRR); DUMP_A(m_compositeOutput); DUMP_A(m_finalOutput);
   DUMP_A(m_postFxIntermediateTexture);
-  dumpRawBuffer(device, context, dir, frame, "m_rtxdiReservoirBuffer", rt.m_rtxdiReservoirBuffer.slice(AT::Read, false));
+  if (rawDumpSelected("m_rtxdiReservoirBuffer")) dumpRawBuffer(device, context, dir, frame, "m_rtxdiReservoirBuffer", rt.m_rtxdiReservoirBuffer.slice(AT::Read, false));
 #undef DUMP_R
 #undef DUMP_A
 }
@@ -1197,7 +1207,10 @@ int main(int argc, char** argv) {
       if (const char* rawDir = std::getenv("OFFSCREEN_DUMP_RAW_DIR")) {
         const char* list = std::getenv("OFFSCREEN_DUMP_RAW_FRAMES");
         std::string frames = std::string(",") + (list ? list : "") + ",";
-        if (frames.find("," + std::to_string(frame + 1) + ",") != std::string::npos)
+        // "every:N" dumps every N-th frame (stage 9).
+        const bool every = list != nullptr && std::strncmp(list, "every:", 6) == 0 &&
+          std::atoi(list + 6) > 0 && (frame + 1) % uint32_t(std::atoi(list + 6)) == 0;
+        if (every || frames.find("," + std::to_string(frame + 1) + ",") != std::string::npos)
           dumpRawFrame(device, context, rawDir, frame + 1);
       }
       const double frameMs = std::chrono::duration<double, std::milli>(frameEnd - frameStart).count();
