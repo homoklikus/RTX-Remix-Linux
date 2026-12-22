@@ -13,9 +13,19 @@
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 OUT="${1:-$ROOT/.data/tmp/remaster-cycle-$(date +%Y%m%d-%H%M%S)}"
-SRC_GAME="$ROOT/.data/tmp/remaster/game"
+# Game (stage 9: any D3D9 game folder; default the RemixSample test game of stage V):
+#   CYCLE_GAME_SRC     folder copied into <out>/game (the original is not changed)
+#   CYCLE_GAME_EXE     executable relative to that folder;   CYCLE_GAME_ARGS  its arguments
+#   CYCLE_RUNTIME_SRC  folder with the Remix runtime (d3d9.dll, .trex/) to install next to the exe
+#   CYCLE_CAPTURE_FRAME / CYCLE_SCREENSHOT_FRAME / CYCLE_RUN_TIMEOUT
+SRC_GAME="${CYCLE_GAME_SRC:-$ROOT/.data/tmp/remaster/game}"
+EXE="${CYCLE_GAME_EXE:-RemixSample.exe}"
+read -r -a GAME_ARGS <<< "${CYCLE_GAME_ARGS:-}"
+RUNTIME_OPT=(); [[ -n "${CYCLE_RUNTIME_SRC:-}" ]] && RUNTIME_OPT=(--install-runtime "$CYCLE_RUNTIME_SRC")
+RUN_TIMEOUT="${CYCLE_RUN_TIMEOUT:-300}"
 PREFIX="$ROOT/.data/tmp/remaster/wineprefix-staging"
 G="$OUT/game"
+GD="$(dirname "$G/$EXE")"   # folder of the executable: rtx.conf, rtx-remix/, Screenshots/
 mkdir -p "$OUT"
 source "$ROOT/tools/env.sh" >/dev/null 2>&1
 uid="$(id -u)"; export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$uid}"
@@ -28,12 +38,12 @@ if [[ -z "${CYCLE_ONLY_PLAYBACK:-}" ]]; then
 echo "== 1. capture (Wine)"
 rsync -a --exclude 'playback_*' --exclude 'rtx-remix/captures/*' --exclude 'rtx-remix/logs/*' \
   --exclude 'rtx-remix/mods/*' "$SRC_GAME/" "$G/"
-"$ROOT/tools/game/remix_wine_run.sh" --prefix "$PREFIX" --capture-frame 300 --no-replacements --timeout 300 \
-  "$G/RemixSample.exe" > "$OUT/capture.log" 2>&1
-CAPTURE="$(find "$G/rtx-remix/captures" -maxdepth 1 -name 'capture_*.usd' | sort | tail -1)"
+"$ROOT/tools/game/remix_wine_run.sh" --prefix "$PREFIX" "${RUNTIME_OPT[@]}" --capture-frame "${CYCLE_CAPTURE_FRAME:-300}" \
+  --no-replacements --timeout "$RUN_TIMEOUT" "$G/$EXE" "${GAME_ARGS[@]}" > "$OUT/capture.log" 2>&1
+CAPTURE="$(find "$GD/rtx-remix/captures" -maxdepth 1 -name 'capture_*.usd' | sort | tail -1)"
 [[ -n "$CAPTURE" ]] && step capture PASS "$CAPTURE" || step capture FAIL "no capture USD"
 # Capture mode only for the capture run: remove the line remix_wine_run.sh added to the copy.
-sed -i '/^rtx.enableReplacementAssets = False$/d' "$G/rtx.conf"
+sed -i '/^rtx.enableReplacementAssets = False$/d' "$GD/rtx.conf"
 
 echo "== 2. pbr (ComfyUI)"
 PY="$RTX_REMIX_DATA_DIR/comfyui/venv/bin/python"; MAIN="$RTX_REMIX_DATA_DIR/comfyui/ComfyUI/main.py"
@@ -83,7 +93,7 @@ else
 fi
 
 echo "== 3. toolkit"
-CYCLE_OUT="$OUT/toolkit" CYCLE_REMIX_DIR="$G/rtx-remix" CYCLE_CAPTURE="$CAPTURE" CYCLE_PBR_DIR="$PBR" \
+CYCLE_OUT="$OUT/toolkit" CYCLE_REMIX_DIR="$GD/rtx-remix" CYCLE_CAPTURE="$CAPTURE" CYCLE_PBR_DIR="$PBR" \
   timeout 1800 "$ROOT/tools/run-toolkit.sh" --headless --/app/renderer/backend=remix --/crashreporter/enabled=false \
   --exec "\"$ROOT/tools/tests/remaster_cycle_toolkit.py\"" > "$OUT/toolkit.log" 2>&1
 grep -h '^CYCLE ' "$OUT/toolkit.log" | sed 's/^CYCLE /CYCLE toolkit:/'
@@ -93,23 +103,23 @@ fi
 echo "== 4. playback (Wine, original runtime)"
 PKG="$OUT/toolkit/package"
 if [[ -n "$(find "$PKG" -name 'mod.usd*' 2>/dev/null)" ]]; then
-  MODS="$G/rtx-remix/mods"; mkdir -p "$MODS"
+  MODS="$GD/rtx-remix/mods"; mkdir -p "$MODS"
   # The project wizard linked the project into mods/; the packaged mod replaces that link in the copy.
   [[ -L "$MODS/Stage8Remaster" ]] && mv "$MODS/Stage8Remaster" "$OUT/mods-link-Stage8Remaster"
   [[ -d "$MODS/Stage8Remaster" ]] || cp -r "$PKG" "$MODS/Stage8Remaster"
   for v in mod base; do
-    conf_backup="$OUT/rtx.conf.before-$v"; cp -p "$G/rtx.conf" "$conf_backup"
-    [[ $v == base ]] && echo "rtx.enableReplacementAssets = False" >> "$G/rtx.conf"
+    conf_backup="$OUT/rtx.conf.before-$v"; cp -p "$GD/rtx.conf" "$conf_backup"
+    [[ $v == base ]] && echo "rtx.enableReplacementAssets = False" >> "$GD/rtx.conf"
     # The runtime writes Screenshots/ next to the game; one attempt more if no screenshot appeared.
     for attempt in 1 2; do
-      mkdir -p "$G/Screenshots"; find "$G/Screenshots" -maxdepth 1 -name 'rtxImagePostTonemapping*.dds' -exec mv -t "$OUT" {} + 2>/dev/null
+      mkdir -p "$GD/Screenshots"; find "$GD/Screenshots" -maxdepth 1 -name 'rtxImagePostTonemapping*.dds' -exec mv -t "$OUT" {} + 2>/dev/null
       DXVK_DUMP_SCREENSHOT_FRAME="${CYCLE_SCREENSHOT_FRAME:-600}" "$ROOT/tools/game/remix_wine_run.sh" --prefix "$PREFIX" \
-        --timeout 240 "$G/RemixSample.exe" > "$OUT/playback-$v-$attempt.log" 2>&1
-      shot="$(find "$G/Screenshots" -maxdepth 1 -name 'rtxImagePostTonemapping*.dds' | sort | tail -1)"
+        --timeout "$RUN_TIMEOUT" "$G/$EXE" "${GAME_ARGS[@]}" > "$OUT/playback-$v-$attempt.log" 2>&1
+      shot="$(find "$GD/Screenshots" -maxdepth 1 -name 'rtxImagePostTonemapping*.dds' | sort | tail -1)"
       [[ -n "$shot" ]] && { mv "$shot" "$OUT/playback-$v.dds"; break; }
       echo "playback $v attempt $attempt: no screenshot"
     done
-    cp -p "$conf_backup" "$G/rtx.conf"
+    cp -p "$conf_backup" "$GD/rtx.conf"
   done
   python3 - "$OUT/playback-mod.dds" "$OUT/playback-base.dds" "$OUT" "$ROOT/tools/diag" > "$OUT/playback-compare.txt" 2>&1 <<'PY'
 import sys
