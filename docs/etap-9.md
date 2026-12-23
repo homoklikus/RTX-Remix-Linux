@@ -23,6 +23,23 @@ Wyniki pomiarów: `.data/diag/stage9-20261222/`.
 - **Łatki `stage-9`:** dxvk-remix 87, toolkit-remix 28. `git am` na przypiętych bazach daje
   dokładnie drzewa `stage-9`.
 
+### Pełna regresja (23.12, `.data/tmp/full-regression-20261223-1054/`)
+
+24 z 26 kroków PASS i 17 z 18 rozszerzeń z testami jednostkowymi. Nowy krok `remaster_cycle` z
+przebiegiem kontrolnym (RemixSample): mod zmienia 51,1 % pikseli, powtórzony przebieg bez moda
+1,2 % – PASS (nowe kryterium działa tam, gdzie scena jest deterministyczna). Trzy błędy, każdy
+powtórzony osobno (`.data/diag/stage9-20261222/regression-rerun/`):
+
+| Krok | Błąd w regresji | Powtórzenie |
+|---|---|---|
+| `toolkit` / services | REST działa, MCP: Connection refused (sonda ruszyła w tej samej sekundzie, w której aplikacja zgłosiła gotowość) | 2/2 PASS (MCP initialize HTTP 200) |
+| `fg_quality` | jakość PASS wszędzie; na X11 w 3 z 5 przebiegów pokazano 45 z 46 klatek renderowanych | X11 5/5 PASS |
+| `lightspeed.trex.packaging.core` | 1 ze 104 testów (`test_reference_repair_should_update_local_layer`, wariant „replace”) | 3/3 PASS (104 testy) |
+
+Wszystkie trzy są sporadyczne; przyczyny nie ustalono (prawdopodobnie wyścig startu MCP,
+zgubiona klatka prezentacji na X11 i kolejność w teście naprawy referencji). W czasie regresji
+na komputerze działały też procesy innego agenta. Awarii sterownika A1 w tej regresji nie było.
+
 ## 1. Limit pętli głównej Toolkitu (§2)
 
 Domyślnie 60 Hz, tylko na Linuksie (`mainLoopRateLimitLinux = 60`). Preferencje → HdRemix Renderer
