@@ -417,5 +417,10 @@ on this application bug.
   stage 7); a sky compositor bug that created a new pipeline variant every frame fixed (stage 7).
 - The crash remains: two crashes in the stage 8 full regression (Kit `glcore + 0xe7224d`, windowed
   renderer `glcore + 0xe7234b`, stacks in `backtraces/858676.txt` and `876463.txt`); the repeated
-  steps passed. Stage 9 idle-machine series: *[filled in by the package builder from
-  `statistics/a1-idle-stage9.txt`]*.
+  steps passed. Stage 9 series (80 Toolkit sessions of `kit_safety_startup`,
+  results in `idle-series-stage9/`): 0 crashes in 40 sessions that keep one Vulkan device for all
+  scenes (device pool), 3 crashes in 40 sessions that create a device per scene, all with the same
+  signature `libnvidia-glcore.so.620.70.10 + 0xe7224d` (backtraces `2195755.txt`, `2499161.txt`,
+  `2547669.txt`). The difference is not statistically significant (Fisher's exact test, p = 0.24),
+  but it matches the crash happening around device start-up. The machine was not fully idle
+  (unrelated processes of another user session were running).

@@ -51,8 +51,8 @@ i nakłada łatki.
 - **Gry:** runtime dla Windows przechwytuje gry Direct3D 9 uruchomione przez Wine. Przechwycenia
   otwierają się w natywnym Toolkicie, gdzie są edytowane i pakowane jako mod. Sprawdzono
   RemixSample oraz dwie gry dostępne bezpłatnie: Unreal Tournament GOTY i Unreal Gold (łatki
-  OldUnreal z rendererem Direct3D 9, `tools/game/`). Sprawdzenie, czy mod zmienia obraz gry, opisuje
-  `docs/etap-9.md`. Proton jeszcze nie działa, zob. Znane problemy.
+  OldUnreal z rendererem Direct3D 9, `tools/game/`). Nie udało się wykazać, że mod zmienia obraz w tych dwóch grach
+  (kamera w intro zależy od czasu), zob. `docs/etap-9.md`. Proton jeszcze nie działa, zob. Znane problemy.
 - **Narzędzia testowe:**
   - testowy renderer offscreen i okienkowy;
   - pełny zestaw testów regresji;

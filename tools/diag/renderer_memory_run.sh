@@ -41,5 +41,5 @@ rss = (int(b["rss_kb"]) - int(a["rss_kb"])) / 1024 / h
 v0, v1 = vk[len(vk) // 5], vk[-1]
 sub = (int(v1["QueueSubmit"]) - int(v0["QueueSubmit"])) / (int(v1["t"]) - int(v0["t"]))
 driver = sub * 3600 * 19 / 1048576
-print(f"RSS {rss:.1f} MB/h from minute 10; vkQueueSubmit {sub:.0f}/s -> expected driver share (A7, 19 B/submit) {driver:.1f} MB/h; remainder {rss - driver:.1f} MB/h")
+print(f"RSS {rss:.1f} MB/h from minute 10; vkQueueSubmit {sub:.0f}/s -> A7 share if every submit kept 19 B {driver:.1f} MB/h; remainder {rss - driver:.1f} MB/h (stage 9: no growth in these pure Vulkan renderers, A7 is seen with Vulkan-GL interop)")
 PY

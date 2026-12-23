@@ -99,7 +99,7 @@ for src, dst, names in (
             write(os.path.join(base, dst2, nme), open(p, errors="replace").read())
 
 # Stage 9: A1 series on the idle machine, 40 Toolkit sessions with the device pool and 40 without.
-for tag in ("a1-pool", "a1-nopool"):
+for tag in ("a1-pool", "a1-nopool", "a1-nopool-b"):
     d = os.path.join(root, ".data/diag/stage9-20261222", tag)
     for nme in ("results.tsv", "stats.txt", "summary.txt", "driver.txt"):
         p = os.path.join(d, nme)
@@ -114,6 +114,19 @@ if os.path.exists(p):
     write(os.path.join(A7, "main-loop-limit-stage9", "measurements.txt"),
           "Toolkit main-loop limit, 120 s steady state per setting (tools/tests/run_main_loop_limit_eval.sh).\n"
           "limit=0 means no limit. submits_per_s comes from the Vulkan object count layer.\n\n" + "".join(lines))
+# Stage 9: 2 h memory runs (Toolkit with/without pool and limit; native renderers without GL interop).
+for tag in ("limit60-nopool", "pool-unlimited", "default-both"):
+    p = os.path.join(d, "memory-" + tag, "summary.txt")
+    if os.path.exists(p):
+        write(os.path.join(A7, "memory-stage9", tag + "-summary.txt"), open(p, errors="replace").read())
+for tag in ("offscreen", "windowed"):
+    p = os.path.join(d, "memory-" + tag + ".log")
+    if os.path.exists(p):
+        write(os.path.join(A7, "memory-stage9", "renderer-" + tag + ".txt"),
+              "Native renderer, pure Vulkan (no GL interop), 2 h:\n" + open(p, errors="replace").read())
+    q = os.path.join(d, "memory-" + tag, "vkcount.txt")
+    if os.path.exists(q):
+        write(os.path.join(A7, "memory-stage9", "renderer-" + tag + "-vkcount.txt"), open(q, errors="replace").read())
 for p in sorted(glob.glob(os.path.join(d, "mll-eval", "limit-*", "vkcount.txt"))):
     write(os.path.join(A7, "main-loop-limit-stage9", os.path.basename(os.path.dirname(p)) + "-vkcount.txt"), open(p, errors="replace").read())
 

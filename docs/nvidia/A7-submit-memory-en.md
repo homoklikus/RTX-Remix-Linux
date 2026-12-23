@@ -70,6 +70,17 @@ of objects keeps a constant footprint.
 - OS: Debian 13, Wayland session (Xwayland for Kit). Vulkan loader 1.4.309 (system), 1.4.313 (Kit).
 - The reproducer uses no OpenGL in `submit` mode; the Vulkan ICD is the NVIDIA driver.
 
+## Stage 9 observations
+
+- Two native renderers of the same application that use Vulkan only (no Vulkan-OpenGL interop)
+  ran 2 hours each at 337 and 278 `vkQueueSubmit` per second: resident memory did not grow
+  (-0.6 and -1.1 MB/h, `memory-stage9/renderer-*.txt`). The growth per submission is seen in the
+  Omniverse Kit process, which shares images and semaphores between Vulkan and OpenGL, and in the
+  interop reproducer (`reproducer/vk_gl_interop_repro.c`).
+- In the Kit process the growth follows the submission rate: limiting the application's main loop
+  to 60 Hz (1062 submits/s instead of 3496) lowers the heap growth during editing from about 313
+  to 136-142 MB/h (`main-loop-limit-stage9/`, `memory-stage9/`).
+
 ## Not claimed
 
 - Whether Windows drivers behave the same was not tested.

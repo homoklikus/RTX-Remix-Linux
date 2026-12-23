@@ -118,7 +118,7 @@ Błędy znalezione po drodze:
 | przechwycenie (Wine) | 164 siatki, 18 tekstur | 95 siatek, 13 tekstur |
 | PBR (ComfyUI), projekt, ingest, edycja, ponowne otwarcie, render | PASS | PASS |
 | pakowanie moda | PASS | PASS |
-| odtworzenie moda w grze | *ponowny przebieg z kontrolą: rozdz. 8* | *jw.* |
+| odtworzenie moda w grze | nie wykazano (rozdz. 8) | nie wykazano (rozdz. 8) |
 
 ### Proton
 
@@ -173,7 +173,36 @@ Pakiet: `tools/diag/build_nvidia_package.py` tworzy `reports/A1|A3|A7` z danymi 
 
 ## 6. Pamięć (§6)
 
-*Uzupełnione po zakończeniu długich przebiegów: rozdz. 8.*
+Sterownik pozostał bez zmian (620.70.10). Przebiegi po 2 h (60 min pracy z edycjami, 40 min
+ponownych otwarć, 20 min przełączania projektów; `tools/tests/run_memory_soak.sh`). Miarą jest
+przyrost sterty glibc: RSS obejmuje strony plików, które jądro zwalnia pod presją pamięci
+(w przebiegu „pula + 60 Hz” RSS spadł o 2,6 GB przy niezmienionej stercie, bo inne procesy
+zajmowały pamięć).
+
+| Przebieg | sterta – praca | ponowne otwieranie | przełączanie | RSS na ponowne otwarcie |
+|---|---|---|---|---|
+| 60 Hz, bez puli | 142,0 MB/h | 162,8 MB/h | 110,3 MB/h | 17,0 MB |
+| bez limitu, z pulą | 313,4 MB/h | 338,8 MB/h | 796,8 MB/h | 10,4 MB |
+| 60 Hz, z pulą (domyślnie) | 136,3 MB/h | 145,0 MB/h | 85,8 MB/h | 7,1 MB |
+
+**Rozdzielenie (szacunek):** A7 to ok. 19 B na `vkQueueSubmit`. Liczba wysłań z pomiaru limitu
+(rozdz. 1): 1062/s przy 60 Hz i 3496/s bez limitu, czyli ok. 73 MB/h i 239 MB/h dla sterownika.
+W fazie pracy zostaje wtedy 69 MB/h (60 Hz, bez puli), 64 MB/h (60 Hz, z pulą) i 74 MB/h (bez
+limitu). Reszta jest więc prawie stała, ok. 65–75 MB/h, niezależnie od częstotliwości wysyłania:
+to przyrost Kitu, Toolkitu albo portu, nie sterownika. Szacunek zakłada liczbę wysyłań z innego,
+120-sekundowego pomiaru (w przebiegach 2-godzinnych nie było warstwy liczącej obiekty Vulkan).
+
+- Pula zmniejsza przyrost przy ponownym otwieraniu (17,0 → 7,1 MB na otwarcie) i przełączaniu.
+- Limit 60 Hz zmniejsza przyrost w pracy z ok. 313 do ok. 136–142 MB/h.
+- Pamięć GPU procesu Kit: stała (2,8–3,0 GiB) we wszystkich przebiegach.
+- **Renderery natywne (offscreen i okienkowy, po 2 h, czysty Vulkan bez interopu GL):** RSS
+  −0,6 MB/h przy 337 wysłaniach/s i −1,1 MB/h przy 278/s – **brak przyrostu**. Przyrost A7
+  występuje więc w ścieżce z interopem Vulkan–GL (Kit), co zgadza się z reproduktorem A7
+  (`vk_gl_interop_repro.c`). Skrypt `renderer_memory_run.sh` wypisuje „oczekiwany udział
+  sterownika” przy założeniu 19 B na każde wysłanie; dla tych rendererów to założenie nie
+  zachodzi i ujemna „reszta” jest tylko artefaktem rachunku.
+- Pozostałe ok. 65–75 MB/h w Kit wymaga dalszego profilowania sterty (jeprof jak w etapie 8);
+  w tym etapie nie znaleziono jego źródła w kodzie portu.
 
 ## 7. Audyt funkcjonalny względem Windows
 
@@ -191,9 +220,22 @@ Pakiet: `tools/diag/build_nvidia_package.py` tworzy `reports/A1|A3|A7` z danymi 
 | Przechwytywanie gier | natywnie | runtime Windows przez Wine (Proton – nie działa) |
 | Eksport widocznego zbioru, MessageChannel | tak | tak (etap 8) |
 
-## 8. Wyniki uzupełnione po długich przebiegach
+## 8. Odtworzenie moda w grach – wynik
 
-*W trakcie (chain5/chain6).*
+Przebieg z kontrolą (mod, bez moda, drugi raz bez moda; zrzut w tej samej klatce runtime'u):
+
+| Gra | mod vs bez moda | bez moda vs bez moda (kontrola) | ocena |
+|---|---|---|---|
+| UT GOTY (klatka 2400) | 54,0 % pikseli | 73,7 % pikseli | FAIL |
+| Unreal Gold (klatka 1200) | 53,3 % pikseli | 78,2 % pikseli | FAIL |
+
+Dwa przebiegi bez moda różnią się bardziej niż przebieg z modem od przebiegu bez niego: przelot
+kamery w intro obu gier zależy od czasu, nie od numeru klatki. Porównanie zrzutów nie potrafi tu
+pokazać wpływu moda, a runtime nie zapisuje w logu, które zamienniki wczytał. **Wpływ moda na
+obraz w UT i Unreal Gold nie został wykazany.** Przechwycenie, edycja i pakowanie w Toolkicie
+działają; uruchomienie gry z modem kończy się bez błędów. Wpływ moda wykazano wcześniej tylko
+dla RemixSample (etap 8, scena deterministyczna). Dalsze kroki: start na mapie z ustaloną kamerą
+(bez intro) albo zamiana tekstury widocznej przez cały czas (np. interfejs gry).
 
 ## Moje błędy w tym etapie
 

@@ -51,8 +51,8 @@ commits and applies the patches.
 - **Games**: the Windows runtime captures Direct3D 9 games under Wine; the captures open in the
   native Toolkit, where they are edited and packaged as a mod. Tested with RemixSample and with
   two freely available games, Unreal Tournament GOTY and Unreal Gold (OldUnreal patches with the
-  Direct3D 9 renderer, `tools/game/`). The check that the mod changes the game's image is in
-  `docs/etap-9.md`. Proton does not work yet, see Known issues.
+  Direct3D 9 renderer, `tools/game/`). Whether the mod changes the image in these two games could not be shown (their intro camera
+  depends on time), see `docs/etap-9.md`. Proton does not work yet, see Known issues.
 - **Test tooling**:
   - an offscreen and a windowed test renderer;
   - a full regression suite;

@@ -396,10 +396,16 @@ Sprawdzenie: `tools/patches/apply_packman_patches.py --check --strict`.
 | Renderer Omniverse RTX | **działa** (path tracing, PBR, cienie) — patrz `docs/etap-ii.md` |
 | Wybór renderera w GUI | menu „Mechanizm renderowania”, zapis wyboru, restart |
 | ComfyUI | połączenie, workflow i generowanie PBR działają (etap 8) |
-| Pełny cykl remasterowania | **działa**: przechwycenie gry Windows pod Wine → projekt → edycje → PBR z ComfyUI → zapis/odczyt → mod z RTX IO → gra z modem pod Wine (etap 8 §5) |
+| Pełny cykl remasterowania | **działa** dla RemixSample: przechwycenie gry Windows pod Wine → projekt → edycje → PBR z ComfyUI → zapis/odczyt → mod z RTX IO → gra z modem pod Wine (etap 8 §5); dla UT i Unreal Gold zob. niżej |
 | Cache potoków | wersjonowany (identyfikator runtime, stary plik → `.prev`), limit wariantów, czyszczenie z ustawień (etap 8 §1) |
 | Eksport widocznego zbioru, MessageChannel, RemixAPI (kopia obrazu) | **działają** na Linuksie (gniazda abstrakcyjne zamiast okien Windows), etap 8 §2 |
-| DLSS-NR, OpenVR (natywnie) | brak: DLSS-NR to zamknięty model bez SDK dla Linuksa; OpenVR przez OpenComposite nieprzetestowane |
+| DLSS-NR | brak: zamknięty model bez SDK dla Linuksa; niezależny prototyp badawczy nie osiąga celu (`docs/neuronowe-ulepszanie-obrazu.md`) |
+| OpenVR (natywnie) | **działa** przez `libopenvr_api.so` (SteamVR albo OpenComposite); negocjacja rozszerzeń sprawdzona z OpenComposite na Monado z symulowanym HMD (etap 9 §3) |
+| `remixapi_Startup` z oknem natywnym | **działa** (X11/Wayland, `remixapi_LinuxWindow`, `hwndOverride`, tryb bez swapchaina), etap 9 §3 |
+| Limit pętli głównej Toolkitu | 60 Hz domyślnie na Linuksie, preferencja 30/60/120/bez limitu (etap 9 §1) |
+| Pula urządzeń HdRemix | włączona domyślnie, preferencja; ponowne otwarcie 0,22 s zamiast 2,9 s (etap 9 §2) |
+| Gry UT GOTY i Unreal Gold pod Wine | przechwycenie → Toolkit → mod działa; wpływu moda na obraz w grze nie udało się wykazać (klatki niedeterministyczne), etap 9 §3 |
+| Proton | **nie działa** (GE-Proton 10/11: klatka nie dociera do okna), etap 9 §3 |
 | Natywny RemixCategories | **działa** (`RemixCategories.so`, TfType zarejestrowany) |
 | Natywny USDG | **działa** (`usdg.so`, format `usdg` + resolver; własny pakiet 83,9 MB, odczyt i SHA-256 zweryfikowane) |
 | Natywny rdzeń dxvk-remix | **191 modułów kompiluje się natywnie, 0 błędów**; shadery RTX z oryginalnego Slang NVIDIA (przez Wine, domyślnie); natywny publiczny Slang jako alternatywa, `docs/etap-7.md` §6 |
